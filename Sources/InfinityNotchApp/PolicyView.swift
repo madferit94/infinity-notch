@@ -1,0 +1,223 @@
+import SwiftUI
+import ServiceManagement
+import AppKit
+import InfinityCore
+
+struct PolicyView: View {
+    @ObservedObject var model: PanelModel
+    @State private var showsCompactSupport = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Picker("수집 설정", selection: $model.showReception) {
+                Text("프로젝트 설정").tag(false)
+                Text("수신 진단").tag(true)
+            }.pickerStyle(.segmented)
+            if model.showReception { diagnostics } else { settings }
+        }
+    }
+
+    private var diagnostics: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("프로젝트별 마지막 수신").font(.headline)
+                    Spacer()
+                    Button("새로고침") { model.loadPolicy() }.disabled(model.busy)
+                }
+                if let report = model.reception {
+                    Text("원장 반영 대기 \(report.pending)건").font(.caption)
+                    if model.policy.projects.isEmpty { Text("등록된 프로젝트 없음") }
+                    ForEach(model.policy.projects, id: \.root) { project in
+                        Divider()
+                        Text(URL(fileURLWithPath: project.root).lastPathComponent).font(.subheadline.weight(.semibold))
+                            .help(project.root).accessibilityLabel(project.root)
+                        ForEach(report.lines(for: project.root), id: \.self) { Text($0).font(.caption) }
+                    }
+                    Divider()
+                    Text("전체 거절 사유").font(.headline)
+                    Text("보관 중인 로그의 집계입니다. 거절된 경로와 세션 ID는 기록하지 않습니다.").font(.caption)
+                    ForEach(report.drops, id: \.self) { Text($0).font(.caption) }
+                } else { Text("수신 기록 조회 중") }
+                if !model.message.isEmpty { Text(model.message).font(.caption) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var settings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("프로젝트 추가…") { chooseFolder() }
+                    Button(model.policy.paused ? "수집 재개" : "전체 일시정지") {
+                        let paused = !model.policy.paused
+                        model.updatePolicy { $0.paused = paused }
+                    }
+                }
+                Button {
+                    showsCompactSupport.toggle()
+                } label: {
+                    Label("Compact Snap 지원 여부", systemImage: showsCompactSupport ? "chevron.down" : "chevron.right")
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsCompactSupport ? "펼쳐짐" : "접힘")
+                .accessibilityIdentifier("compact-support-toggle")
+                if showsCompactSupport {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Compact Snap · 미지원").font(.callout.weight(.semibold))
+                            .accessibilityIdentifier("compact-unsupported")
+                        Text("이 버전은 에이전트 세션 압축을 지원하지 않습니다. 지금까지의 작업은 Quick Snap으로 위키에 저장할 수 있습니다.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                SnapSizeControl(model: model)
+                PaseoLinkRow(model: model, link: model.paseoLink)
+                LoginItemRow()
+                HStack {
+                    Text("표시 화면")
+                    ForEach(PanelDisplayMode.allCases, id: \.self) { mode in
+                        Button(mode.title) { model.setDisplays(mode) }.disabled(model.displays == mode)
+                    }
+                }
+                Text("선택한 폴더와 하위 폴더에 적용됩니다. 겹치는 경로는 가장 안쪽 설정을 따릅니다.").font(.caption)
+                if model.policy.projects.isEmpty { CollectionNotice() }
+                ForEach(model.policy.projects, id: \.root) { project in
+                    Divider()
+                    Text(project.root).font(.caption)
+                    Text(project.excluded == true ? "수집 제외" :
+                        (project.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") +
+                        " · " + (project.mode == .allSessions ? "모든 세션" : "지정 세션") +
+                        (project.wikiEnabled ? "" : " · 위키 저장 꺼짐(상태 보기만)"))
+                    HStack {
+                        Button("범위·텍스트 변경…") { configure(project) }
+                        Button("내보내기…") { model.exportProject(projectRoot: project.root) }
+                            .help("이 프로젝트의 위키·메모·인계 문서·스냅 세대·원본 이벤트를 선택한 폴더에 복사합니다. 원본은 바뀌지 않습니다.")
+                        Button("훅 설치·제거…") { model.manageHooks(projectRoot: project.root) }
+                            .disabled(project.excluded == true)
+                            .help("이 프로젝트에만 Codex·Claude Code 훅을 설치하거나 제거합니다. 설치 전 미리보기를 보여 줍니다.")
+                        Button(project.wikiEnabled ? "위키 저장 끄기" : "위키 저장 켜기") {
+                            model.updatePolicy { policy in
+                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
+                                    policy.projects[i].wiki = project.wikiEnabled ? false : nil
+                                }
+                            }
+                        }.help("끄면 요청·응답·명령을 저장하지 않고 세션 상태만 표시합니다. 스냅도 하지 않습니다.")
+                        Button(project.excluded == true ? "허용" : "제외") {
+                            model.updatePolicy { policy in
+                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
+                                    policy.projects[i].excluded = project.excluded != true
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(model.message).font(.caption)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.disabled(model.busy || !model.ready)
+    }
+
+    func chooseFolder() {
+        let picker = NSOpenPanel()
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.prompt = "범위 설정"
+        guard picker.runModal() == .OK, let root = picker.url?.standardizedFileURL.resolvingSymlinksInPath().path else { return }
+        configure(model.policy.projects.first { $0.root == root } ?? Policy.Project(root: root, textMode: .metadataOnly))
+    }
+
+    func configure(_ project: Policy.Project) {
+        let alert = NSAlert()
+        alert.messageText = "프로젝트 수집 설정"
+        alert.informativeText = project.root + "\n지정 세션은 공급자:ID 형식으로 쉼표로 구분하세요. 공급자는 codex, claude, antigravity, hermes입니다. Paseo 경유 세션에도 원래 공급자를 사용하세요. 빈 목록은 모두 차단합니다."
+        let text = NSPopUpButton()
+        text.addItems(withTitles: ["메타데이터만", "마스킹한 요청·응답·명령 포함"])
+        text.selectItem(at: project.textMode == .metadataOnly ? 0 : 1)
+        let scope = NSPopUpButton()
+        scope.addItems(withTitles: ["모든 세션", "지정 세션만"])
+        scope.selectItem(at: project.mode == .allSessions ? 0 : 1)
+        let ids = NSTextField(string: (project.allowedSessions ?? model.policy.sessionsAllow).joined(separator: ", "))
+        let stack = NSStackView(views: [text, scope, ids])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.frame = NSRect(x: 0, y: 0, width: 320, height: 90)
+        ids.widthAnchor.constraint(equalToConstant: 315).isActive = true
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "저장")
+        alert.addButton(withTitle: "취소")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        var updated = project
+        updated.mode = scope.indexOfSelectedItem == 0 ? .allSessions : .listedSessions
+        updated.textMode = text.indexOfSelectedItem == 0 ? .metadataOnly : .scanned
+        let values = ids.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard updated.mode == .allSessions || values.allSatisfy({ key in
+            let parts = key.components(separatedBy: ":")
+            return parts.count == 2 && HookAdapter(rawValue: parts[0]) != nil && CommonEvent.safeIdentifier(parts[1])
+        }) else { model.message = "세션 식별자 형식을 확인하세요."; return }
+        updated.allowedSessions = values
+        model.updatePolicy { policy in
+            policy.projects.removeAll { $0.root == project.root }
+            policy.projects.append(updated)
+        }
+    }
+}
+
+struct PaseoLinkRow: View {
+    @ObservedObject var model: PanelModel
+    @ObservedObject var link: PaseoLinkState
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Paseo 상태 연결", isOn: Binding(get: { link.enabled }, set: { model.setPaseoLink($0) }))
+                .accessibilityIdentifier("paseo-link-toggle")
+            Text("켜면 10초마다 로컬 Paseo의 에이전트 목록·상태·승인 대기 개수만 읽습니다(paseo ls, paseo permit ls). 대화 내용과 승인 요청 내용은 읽지 않습니다. 허용한 프로젝트의 세션만 표시합니다.")
+                .font(.caption2).foregroundStyle(.secondary)
+            if link.enabled { Text(link.summary).font(.caption2).accessibilityIdentifier("paseo-link-summary") }
+        }
+    }
+}
+
+/// Login item via SMAppService.mainApp (macOS 13+). Off unless the user turns it on here.
+/// macOS may ask for approval in System Settings › General › Login Items.
+struct LoginItemRow: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var error: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("로그인 시 자동 실행", isOn: Binding(get: { status == .enabled || status == .requiresApproval }, set: { on in
+                do {
+                    if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                    error = nil
+                } catch { self.error = "변경 실패 · 시스템 설정 › 일반 › 로그인 항목을 확인하세요." }
+                status = SMAppService.mainApp.status
+            })).accessibilityIdentifier("login-item-toggle")
+            Text(error ?? Self.describe(status)).font(.caption2).foregroundStyle(.secondary)
+        }.onAppear { status = SMAppService.mainApp.status }
+    }
+    static func describe(_ s: SMAppService.Status) -> String {
+        switch s {
+        case .enabled: return "켜짐 · 다음 로그인부터 자동으로 실행됩니다."
+        case .requiresApproval: return "승인 필요 · 시스템 설정 › 일반 › 로그인 항목에서 허용하세요."
+        case .notRegistered: return "꺼짐"
+        case .notFound: return "이 위치의 앱은 등록할 수 없습니다. 앱을 고정 위치에 둔 뒤 다시 시도하세요."
+        @unknown default: return "상태 미상"
+        }
+    }
+}
+
+/// First-run notice (USER_BRIEF §18): what is collected, what never is, and where it is kept.
+struct CollectionNotice: View {
+    static let lines = [
+        "아직 수집하는 프로젝트가 없습니다. 프로젝트를 추가하기 전에는 아무것도 저장하지 않습니다.",
+        "수집하는 것: 허용한 프로젝트에서 새로 시작한 세션의 상태, 요청·마지막 응답·실행한 명령(비밀값 마스킹), 변경한 파일 경로.",
+        "수집하지 않는 것: 도구 출력 본문, 파일 내용, 환경 변수, 기존 대화 기록, 키 입력과 화면.",
+        "\"메타데이터만\"을 고르면 요청·응답·명령 문장도 저장하지 않습니다. \"위키 저장 끄기\"는 세션 상태만 표시합니다.",
+        "저장 위치: 이 Mac의 Brain 폴더(Markdown과 SQLite). 외부로 보내지 않고, 모델도 호출하지 않습니다.",
+        "훅은 프로젝트 줄의 \"훅 설치·제거…\"에서 미리보기를 확인한 뒤에만 설치됩니다. \"전체 일시정지\"로 언제든 멈출 수 있습니다.",
+    ]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Self.lines, id: \.self) { Text($0).font(.caption).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(8).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityIdentifier("collection-notice")
+    }
+}

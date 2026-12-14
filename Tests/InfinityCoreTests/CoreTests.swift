@@ -1,0 +1,2093 @@
+import Foundation
+import CoreGraphics
+import Testing
+@testable import InfinityCore
+
+private struct Fixture {
+    let dir: URL
+    let brain: URL
+    let store: Store
+    let snap: SnapCoordinator
+    init() throws {
+        let root = ProcessInfo.processInfo.environment["INOTCH_TEST_ROOT"] ?? "build/tests"
+        dir = URL(fileURLWithPath: root).appendingPathComponent(UUID().uuidString)
+        brain = dir.appendingPathComponent("brain")
+        try FileManager.default.createDirectory(at: brain, withIntermediateDirectories: true)
+        store = try Store(path: dir.appendingPathComponent("db").path)
+        snap = SnapCoordinator(store: store, brain: brain)
+    }
+    func event(_ text: String = "개발용 예시(MOCK)", at time: Double = 100) -> CommonEvent {
+        CommonEvent(agentType: .codex, sessionId: "MOCK_local", projectId: "p_mock", projectRoot: "/MOCK_Project",
+                    eventType: .promptSubmitted, timestamp: Date(timeIntervalSince1970: time), origin: .devMock,
+                    sourceName: "개발용 예시(MOCK)", providerKeys: ["prompt_id": "one"], payload: ["text": text], verification: .userStated)
+    }
+    func save() throws -> SnapResult { try snap.snap(projectId: "p_mock") }
+}
+
+@Test func deliveryReplayAndPossibleDuplicates() throws {
+    let f = try Fixture(), first = f.event()
+    #expect(try f.store.insert(first))
+    #expect(try !f.store.insert(first))
+    #expect(try f.store.insert(f.event()))
+    let stored = try f.store.events(session: first.sessionKey, after: 0)
+    #expect(stored.count == 2)
+    #expect(stored.allSatisfy { $0.dupStatus == "candidate" })
+    var late = f.event(at: 1)
+    late.eventType = .sessionStarted
+    try f.store.insert(late)
+    #expect(try f.store.sessions().first?.status == .running)
+}
+
+@Test func twoDecisionsAndNoOp() throws {
+    let f = try Fixture()
+    try f.store.insert(f.event("[결정 db] SQLite 이유: 로컬"))
+    let first = try f.save()
+    #expect(first.status == .verified)
+    #expect(try f.save().status == .noop)
+    try f.store.insert(f.event("[결정 db] PostgreSQL 이유: 동시성", at: 200))
+    let next = try f.save()
+    #expect(next.status == .verified)
+    let statuses = try f.store.db.query("SELECT statement,status FROM decision_versions ORDER BY first_ts")
+    #expect(statuses.compactMap { $0.str("status") } == ["superseded", "current"])
+    let page = try String(contentsOf: #require(next.handoff))
+    #expect(page.contains("MOCK") && page.contains("PostgreSQL"))
+}
+
+@Test func readOnlyBrainKeepsWatermark() throws {
+    let f = try Fixture(), event = f.event()
+    try f.store.insert(event)
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: f.brain.path)
+    defer { _ = chmod(f.brain.path, 0o700) }
+    #expect(try f.save().status == .failed)
+    #expect(try f.store.watermark(session: event.sessionKey) == 0)
+    #expect(try f.store.eventCount() == 1)
+}
+
+@Test(arguments: [FaultPoint.prepareMidWrite, .afterPrepareBeforeCommit, .afterCommitBeforePublish,
+                  .betweenPublishFiles, .afterPublishRenameBeforeRecord, .beforeVerified])
+func recoverTwice(_ point: FaultPoint) throws {
+    let f = try Fixture(), event = f.event()
+    try f.store.insert(event)
+    f.snap.hooks.fault = { if $0 == point { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.save() }
+    let reopened = try Store(path: f.store.db.path)
+    let restart = SnapCoordinator(store: reopened, brain: f.brain)
+    try restart.recover()
+    try restart.recover()
+    let precommit = [.prepareMidWrite, .afterPrepareBeforeCommit].contains(point)
+    #expect(try reopened.watermark(session: event.sessionKey) == (precommit ? 0 : 1))
+    #expect(try restart.snap(projectId: event.projectId).status == (precommit ? .verified : .noop))
+    #expect(try reopened.db.query("SELECT status FROM snapshots").compactMap { $0.str("status") } == ["verified"])
+}
+
+@Test(arguments: [false, true]) func preserveEdit(race: Bool) throws {
+    let f = try Fixture()
+    try f.store.insert(f.event())
+    #expect(try f.save().status == .verified)
+    let index = f.brain.appendingPathComponent("wiki/index.md")
+    let edit = Data("사용자 편집".utf8)
+    if race {
+        f.snap.hooks.beforeSwap = { url in if url == index { try! edit.write(to: url) } }
+    } else { try edit.write(to: index) }
+    try f.store.insert(f.event("추가", at: 200))
+    let result = try f.save()
+    #expect(result.status == .needsAttention)
+    if race {
+        let files = FileManager.default.enumerator(atPath: f.brain.appendingPathComponent(".inotch/displaced").path)!
+        let paths = files.compactMap { $0 as? String }.filter { $0.hasSuffix("wiki/index.md") }
+        #expect(try paths.contains { try Data(contentsOf: f.brain.appendingPathComponent(".inotch/displaced/" + $0)) == edit })
+    } else { #expect(try Data(contentsOf: index) == edit) }
+}
+
+@Test func unregisteredFileSurvives() throws {
+    let f = try Fixture(), wiki = f.brain.appendingPathComponent("wiki")
+    try FileManager.default.createDirectory(at: wiki, withIntermediateDirectories: true)
+    let url = wiki.appendingPathComponent("index.md")
+    try Data("원본".utf8).write(to: url)
+    try f.store.insert(f.event())
+    #expect(try f.save().status == .needsAttention)
+    #expect(try String(contentsOf: url) == "원본")
+}
+
+@Test func policyAndSecretBoundary() throws {
+    let f = try Fixture(), root = f.dir.path
+    var payload: [String: Any] = ["cwd": root, "session_id": "MOCK_local", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                  "tool_input": ["command": "echo --password MOCK_PRIVATE", "file_path": "/tmp/.env"],
+                                  "tool_response": ["stdout": "MOCK_PRIVATE", "exit_code": 0], "unknown": "MOCK_PRIVATE"]
+    var bytes = try JSONSerialization.data(withJSONObject: payload)
+    let policy = Policy(projects: [.init(root: root)])
+    for (p, reason): (Policy?, DropReason) in [(nil,.noPolicy), (Policy(),.projectNotAllowed),
+        (Policy(paused: true),.paused), (Policy(projects: policy.projects, sessionsDeny: ["codex:MOCK_local"]),.sessionNotAllowed)] {
+        #expect(IngestGate(policy: p).evaluate(agent: .codex, stdin: bytes) == .failure(reason))
+    }
+    let gate = IngestGate(policy: policy)
+    var event = try gate.evaluate(agent: .codex, stdin: bytes).get()
+    event.origin = .devMock
+    #expect(event.payload["files"] == "«sensitive_path»")
+    #expect(event.payload["command"] == "«REDACTED:sensitive_command»")
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    let url = try spool.write(event)
+    try f.store.insert(spool.read(url))
+    payload["hook_event_name"] = "UserPromptSubmit"
+    payload["prompt"] = "api_key=MOCK_PRIVATE"
+    bytes = try JSONSerialization.data(withJSONObject: payload)
+    event = try gate.evaluate(agent: .codex, stdin: bytes).get()
+    event.origin = .devMock
+    try f.store.insert(event)
+    #expect(try f.snap.snap(projectId: event.projectId).status == .verified)
+    let files = FileManager.default.enumerator(at: f.dir, includingPropertiesForKeys: [.isRegularFileKey])!
+    for case let file as URL in files where (try file.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true {
+        #expect(try Data(contentsOf: file).range(of: Data("MOCK_PRIVATE".utf8)) == nil)
+    }
+}
+
+
+@Test func cliPolicyAndSilentIngest() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("support")
+    let policy = support.appendingPathComponent("policy.json")
+    let helper = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["INOTCH_TEST_CLI"]))
+    let spool = Spool(dir: support.appendingPathComponent("spool"))
+    let input = try JSONSerialization.data(withJSONObject: [
+        "cwd": f.dir.path, "hook_event_name": "UserPromptSubmit", "session_id": "MOCK_local", "prompt": "secret=MOCK_PRIVATE"
+    ])
+    func call(_ args: [String], _ bytes: Data = Data()) throws -> String {
+        let p = Process(), stdin = Pipe(), stdout = Pipe()
+        p.executableURL = helper; p.arguments = args
+        p.environment = ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path]
+        p.standardInput = stdin; p.standardOutput = stdout
+        try p.run()
+        try stdin.fileHandleForWriting.write(contentsOf: bytes)
+        try stdin.fileHandleForWriting.close()
+        let result = stdout.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+        return String(decoding: result, as: UTF8.self)
+    }
+    let args = ["ingest-mock", "--agent", "claude"]
+    #expect(try call(args, input) == "")
+    #expect(spool.pending().isEmpty)
+    try Policy(projects: [.init(root: f.dir.path)]).save(to: policy)
+    _ = try call(["pause"])
+    #expect(try call(args, input) == "")
+    #expect(spool.pending().isEmpty)
+    _ = try call(["resume"])
+    #expect(try call(args, input) == "")
+    let event = try spool.read(#require(spool.pending().first))
+    #expect(event.origin == .devMock && event.agentType == .claude)
+    #expect(event.payload["text"]?.contains("MOCK_PRIVATE") == false)
+    #expect(try call(["doctor"]).contains("대기 이벤트 1개"))
+    let drops = try String(contentsOf: support.appendingPathComponent("drops.log"))
+    #expect(drops.contains("no_policy") && drops.contains("paused"))
+    #expect(!drops.contains("MOCK") && !drops.contains(f.dir.path))
+}
+
+@Test func conflictAndLateDecision() throws {
+    let f = try Fixture()
+    for (t, text) in [(10.0, "A"), (10.5, "B"), (100.0, "C")] {
+        try f.store.insert(f.event("[결정 db] " + text + " 이유: 설계", at: t))
+    }
+    #expect(try f.save().status == .verified)
+    try f.store.insert(f.event("[결정 db] D 이유: 과거", at: 20))
+    #expect(try f.save().status == .verified)
+    let rows = try f.store.db.query("SELECT statement,status,pending_reason FROM decision_versions")
+    #expect(rows.filter { $0.str("pending_reason") == "same_snap_conflict" }.count == 2)
+    #expect(rows.first { $0.str("status") == "current" }?.str("statement") == "C")
+    #expect(rows.first { $0.str("statement") == "D" }?.str("pending_reason") == "late_arrival")
+}
+
+@Test func projectPolicyOverridesAndPreservesPause() throws {
+    let f = try Fixture()
+    let file = f.dir.appendingPathComponent("policy.json")
+    var inner = Policy.Project(root: f.dir.path + "/inner", mode: .listedSessions, textMode: .metadataOnly)
+    inner.allowedSessions = ["codex:MOCK_one"]
+    try Policy.update(at: file) { $0.projects = [.init(root: f.dir.path), inner] }
+    func evaluate(_ session: String) throws -> Result<CommonEvent, DropReason> {
+        let data = try JSONSerialization.data(withJSONObject: ["session_id": session, "cwd": inner.root, "prompt": "MOCK private", "hook_event_name": "UserPromptSubmit"])
+        return IngestGate(policy: try Policy.current(at: file)).evaluate(agent: .codex, stdin: data)
+    }
+    #expect(try evaluate("MOCK_two") == .failure(.sessionNotAllowed))
+    let event = try evaluate("MOCK_one").get()
+    #expect(event.payload["text"] == nil)
+    try Policy.update(at: file) { $0.paused = true }
+    try Policy.update(at: file) { $0.projects[1].excluded = true }
+    #expect(try evaluate("MOCK_one") == .failure(.paused))
+    try Policy.update(at: file) { $0.paused = false }
+    #expect(try evaluate("MOCK_one") == .failure(.projectNotAllowed))
+}
+
+@Test func immutableHandoffAndSourceHistory() throws {
+    let f = try Fixture()
+    var scope = Policy.Project(root: f.dir.path), first = f.event()
+    scope.terminalReadAllowed = true
+    let policy = Policy(projects: [scope])
+    first.projectRoot = scope.root; first.projectId = ProjectIdentity.projectId(root: scope.root)
+    try f.store.insert(first)
+    #expect(try f.store.recentSources(session: first.sessionKey).first?.generation == nil)
+    #expect(try f.snap.verifiedHandoff(project: scope, policy: policy) == nil)
+    let result = try f.snap.snap(projectId: first.projectId)
+    #expect(result.status == .verified)
+    let reopened = try Store(path: f.store.db.path)
+    let snap = SnapCoordinator(store: reopened, brain: f.brain)
+    let source = try #require(reopened.recentSources(session: first.sessionKey).first)
+    let candidate = try snap.verifiedHandoff(project: scope, policy: policy)
+    let handoff = try #require(candidate)
+    #expect(source.state == "verified" && source.id == first.deliveryId)
+    #expect(source.generation == result.genDir?.lastPathComponent && handoff.snapshot == result.snapId)
+    let command = handoff.command(helper: "/MOCK's folder/inotch", paths: RuntimePaths(environment: [
+        "INOTCH_SUPPORT": f.dir.path, "INOTCH_BRAIN": f.brain.path]))
+    #expect(command.contains("개발용 예시(MOCK)") && handoff.includesMock)
+    #expect(command.contains("handoff --expect-project") && !command.contains("--add-dir") && !command.contains("/snapshots/"))
+    try Data("편집".utf8).write(to: #require(result.handoff))
+    #expect(throws: (any Error).self) { try snap.verifiedHandoff(project: scope, policy: policy) }
+}
+
+@Test func verifiedSourceTracksExactLinesAcrossSessionsAndSnaps() throws {
+    let f = try Fixture(), first = f.event("첫 줄\n같은 이벤트")
+    var other = f.event()
+    other.sessionId = "MOCK_other"
+    try f.store.insert(first)
+    try f.store.insert(other)
+    try f.store.insert(f.event("두 번째 줄", at: 80))
+    let pending = try #require(f.store.recentSources(session: first.sessionKey).first)
+    #expect(try f.snap.verifiedSource(pending) == nil)
+    #expect(try f.save().status == .verified)
+    try f.store.insert(f.event("다음 저장", at: 500))
+    #expect(try f.save().status == .verified)
+    let reopened = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    let sources = try reopened.store.recentSources(session: first.sessionKey)
+    let matches = try sources.map { source in
+        let candidate = try reopened.verifiedSource(source)
+        return try #require(candidate)
+    }
+    #expect(matches.map(\.line) == [1, 2, 1])
+    #expect(matches[1].file == matches[2].file && matches[0].file != matches[1].file)
+    let borrowed = SourceRecord(event: sources[2].event, generation: sources[0].generation, state: "verified")
+    #expect(try reopened.verifiedSource(borrowed) == nil)
+    var mismatched = sources[1].event
+    mismatched.payload = ["text": "다른 내용"]
+    let wrong = SourceRecord(event: mismatched, generation: sources[1].generation, state: "verified")
+    #expect(throws: (any Error).self) { try reopened.verifiedSource(wrong) }
+}
+
+@Test func verifiedSourceRejectsAlteredFilesAndSymlinks() throws {
+    let f = try Fixture(), event = f.event()
+    try f.store.insert(event)
+    #expect(try f.save().status == .verified)
+    let source = try #require(f.store.recentSources(session: event.sessionKey).first)
+    let candidate = try f.snap.verifiedSource(source)
+    let match = try #require(candidate)
+    let file = match.file
+    let saved = try Data(contentsOf: file)
+    try Data("편집".utf8).write(to: file)
+    #expect(throws: (any Error).self) { try f.snap.verifiedSource(source) }
+    let elsewhere = f.dir.appendingPathComponent("MOCK_copy")
+    try saved.write(to: elsewhere)
+    try FileManager.default.removeItem(at: file)
+    #expect(throws: (any Error).self) { try f.snap.verifiedSource(source) }
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+    #expect(throws: (any Error).self) { try f.snap.verifiedSource(source) }
+    try FileManager.default.removeItem(at: file)
+    try saved.write(to: file)
+    let manifest = f.brain.appendingPathComponent("snapshots")
+        .appendingPathComponent(try #require(source.generation)).appendingPathComponent("manifest.json")
+    try Data("{}".utf8).write(to: manifest)
+    #expect(throws: (any Error).self) { try f.snap.verifiedSource(source) }
+}
+
+@Test(arguments: [false, true]) func keepConflictAcrossRestart(race: Bool) throws {
+    let f = try Fixture()
+    try f.store.insert(f.event())
+    #expect(try f.save().status == .verified)
+    let index = f.brain.appendingPathComponent("wiki/index.md")
+    let edit = Data("사용자 편집".utf8)
+    if race { f.snap.hooks.beforeSwap = { if $0 == index { try! edit.write(to: $0) } } }
+    else { try edit.write(to: index) }
+    try f.store.insert(f.event("다음", at: 200))
+    #expect(try f.save().status == .needsAttention)
+    let restart = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    try restart.recover()
+    let list = try restart.publicationConflicts()
+    let conflict = try #require(list.first)
+    let kept = try restart.keepUserFile(conflict)
+    #expect(kept.status == .verified && kept.generationOnly == ["wiki/index.md"])
+    let fixed = try Data(contentsOf: index)
+    let userFile = race ? f.brain.appendingPathComponent(".inotch/kept-edits/" + conflict.snap + "/" + conflict.path) : index
+    #expect(try Data(contentsOf: userFile) == edit)
+    try f.store.insert(f.event("새 사건", at: 300))
+    let next = try f.save()
+    #expect(next.status == .verified && next.generationOnly == ["wiki/index.md"])
+    #expect(try Data(contentsOf: index) == fixed)
+}
+
+@Test func projectHookTemplatesMatchAdapter() throws {
+    for adapter in [HookAdapter.codex, .claude] {
+        let data = try adapter.template(helper: "/MOCK's bin/inotch", support: "/MOCK support")
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: [String: [[String: [[String: Any]]]]]]
+        let hooks = try #require(object?["hooks"])
+        #expect(Set(hooks.keys) == Set(adapter.events.keys))
+        #expect((hooks["PostToolUseFailure"] != nil) == (adapter == .claude))
+        #expect((hooks["Interrupt"] != nil) == (adapter == .codex))
+        let root = "/MOCK_project"
+        let gate = IngestGate(policy: Policy(projects: [.init(root: root)]))
+        for (name, type) in adapter.events {
+            let handlers = try #require(hooks[name]?.first?["hooks"])
+            #expect(handlers.count == 1 && handlers[0]["type"] as? String == "command")
+            #expect(handlers[0]["command"] as? String == "/usr/bin/env 'INOTCH_SUPPORT=/MOCK support' '/MOCK'\\''s bin/inotch' ingest --agent " + adapter.rawValue)
+            let input = try JSONSerialization.data(withJSONObject: ["cwd": root, "session_id": "MOCK_local", "hook_event_name": name])
+            #expect(try gate.evaluate(agent: AgentType(rawValue: adapter.rawValue)!, stdin: input).get().eventType == type)
+        }
+    }
+}
+
+@Test func virtualAndPhysicalNotchGeometry() {
+    let external = CGRect(x: -1920, y: 300, width: 1920, height: 1080)
+    let virtual = PanelGeometry(screen: external, inset: 0, left: nil, right: nil, menuHeight: 24, expanded: true)
+    #expect(virtual.frame.midX == external.midX && virtual.frame.maxY == external.maxY && virtual.bar == 24)
+    let notched = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+    let leftArea = CGRect(x: 0, y: 968, width: 720, height: 32)
+    let rightArea = CGRect(x: 905, y: 968, width: 695, height: 32)
+    let physical = PanelGeometry(screen: notched, inset: 32, left: leftArea, right: rightArea, menuHeight: 22, expanded: false)
+    #expect(physical.gap == 185 && physical.frame.midX == 812.5 && physical.frame.height == 32)
+    let displays: [(CGRect, CGFloat, CGRect?, CGRect?)] = [(notched, 32, leftArea, rightArea), (external, 0, nil, nil)]
+    for (screen, inset, left, right) in displays {
+        func layout(expanded: Bool, sessions: Bool) -> PanelGeometry {
+            PanelGeometry(screen: screen, inset: inset, left: left, right: right,
+                          menuHeight: 24, expanded: expanded, sessionWings: sessions)
+        }
+        let solo = layout(expanded: false, sessions: false)
+        let group = layout(expanded: false, sessions: true)
+        #expect(group.gap == solo.gap && group.frame.midX == solo.frame.midX)
+        #expect(group.frame.maxY == screen.maxY && group.frame.width - solo.frame.width == 124)
+        #expect(layout(expanded: true, sessions: true).frame == layout(expanded: true, sessions: false).frame)
+    }
+}
+
+@Test func inferredDecisionRequiresEvidenceAndStaysPending() throws {
+    struct MockProvider: SemanticDecisionProvider {
+        let valid: Bool
+        func propose(from input: [SemanticInput]) throws -> [DecisionProposal] {
+            [DecisionProposal(topic: "db", statement: "개발용 예시(MOCK) 추정", reason: "api_key=MOCK_PRIVATE",
+                              sources: valid ? input.map(\.deliveryId) : ["missing"])]
+        }
+    }
+    let f = try Fixture()
+    let e = f.event("로컬 파일에서 작업을 이어갑니다.")
+    try f.store.insert(e)
+    f.snap.semanticProvider = MockProvider(valid: false)
+    #expect(try f.save().status == .failed)
+    #expect(try f.store.watermark(session: e.sessionKey) == 0)
+    f.snap.semanticProvider = MockProvider(valid: true)
+    #expect(try f.save().status == .verified)
+    let reopened = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    try f.store.insert(f.event("후속 작업", at: 200))
+    #expect(try reopened.snap(projectId: e.projectId).status == .verified)
+    let rows = try reopened.store.db.query("SELECT status, pending_reason, reason, sources_json FROM decision_versions")
+    #expect(rows.count == 1 && rows[0].str("pending_reason") == "semantic_inference")
+    #expect(rows[0].str("status") == "pending" && rows[0].str("reason")?.contains("MOCK_PRIVATE") == false)
+    #expect(rows[0].str("sources_json")?.contains(e.deliveryId) == true)
+}
+
+@Test func localCandidatesRespectPreviousSnapshotsAndKeepDistinctReasons() throws {
+    let f = try Fixture()
+    f.snap.semanticProvider = nil
+    try f.store.insert(f.event("[결정 db] SQLite 이유: 오프라인 조회"))
+    try f.store.insert(f.event("We decided to use an older database.", at: 110))
+    let first = try f.save()
+    #expect(first.status == .verified)
+    let previousIndex = try #require(first.genDir).appendingPathComponent("context.json")
+    let frozen = try Data(contentsOf: previousIndex)
+
+    let store = try Store(path: f.store.db.path)
+    let reopened = SnapCoordinator(store: store, brain: f.brain)
+    let one = f.event("We decided to keep SQLite because recovery is simple.", at: 200)
+    var two = f.event("We decided to keep SQLite because recovery is simple.", at: 300)
+    two.sessionId = "MOCK-second"
+    let three = f.event("We decided to keep SQLite because the app works offline.", at: 400)
+    try store.insert(one)
+    #expect(try reopened.snap(projectId: one.projectId).status == .verified)
+    try store.insert(two)
+    try store.insert(three)
+    #expect(try reopened.snap(projectId: one.projectId).status == .verified)
+    let rows = try store.db.query("SELECT statement,reason,status,pending_reason,sources_json FROM decision_versions")
+    #expect(rows.count == 3)
+    let confirmed = try #require(rows.first { $0.str("status") == "current" })
+    #expect(confirmed.str("statement") == "SQLite" && confirmed.str("reason") == "오프라인 조회")
+    let inferred = rows.filter { $0.str("status") == "pending" && $0.str("pending_reason") == "semantic_inference" }
+    #expect(inferred.count == 2 && inferred.allSatisfy { $0.str("statement") == "We decided to keep SQLite" })
+    for (reason, ids) in [("recovery is simple", [one.deliveryId, two.deliveryId]),
+                          ("the app works offline", [three.deliveryId])] {
+        let json = try #require(inferred.first { $0.str("reason") == reason }?.str("sources_json"))
+        #expect(try JSONDecoder().decode([String].self, from: Data(json.utf8)).sorted() == ids.sorted())
+    }
+    #expect(try Data(contentsOf: previousIndex) == frozen)
+    #expect(try reopened.snap(projectId: one.projectId).status == .noop)
+}
+
+@Test func sharedProviderSessionSeparatesProjects() throws {
+    let f = try Fixture(), a = f.event("내용-A")
+    var b = f.event("내용-B")
+    b.projectId = "p_second"
+    b.projectRoot = "/MOCK_Second"
+    try f.store.insert(a)
+    try f.store.insert(b)
+    #expect(try f.store.sessions().count == 2)
+    for (event, forbidden) in [(a, "내용-B"), (b, "내용-A")] {
+        let snap = try f.snap.snap(projectId: event.projectId)
+        #expect(snap.status == .verified && snap.eventCount == 1)
+        let dir = try #require(snap.genDir)
+        let raw = try String(contentsOf: dir.appendingPathComponent("raw/codex/MOCK_local.jsonl"))
+        #expect(raw.contains(event.deliveryId) && !raw.contains(forbidden))
+        let md = try String(contentsOf: dir.appendingPathComponent("handoff.md"))
+        #expect(!md.contains(forbidden))
+    }
+}
+
+@Test func corruptStoredEventDoesNotConsumeWatermark() throws {
+    let f = try Fixture(), e = f.event()
+    try f.store.insert(e)
+    try f.store.db.run("UPDATE events SET event_json='{}'")
+    #expect(try f.save().status == .failed)
+    #expect(try f.store.watermark(session: e.sessionKey) == 0)
+}
+
+@Test func unreadableSpoolDoesNotBlockLaterFile() throws {
+    let f = try Fixture(), spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    let good = f.event()
+    _ = try spool.write(good)
+    let bad = spool.dir.appendingPathComponent("0-damaged.json")
+    try AtomicFile.write(Data("{".utf8), to: bad, permissions: 0o600)
+    let rejected = spool.drain(into: f.store)
+    #expect(rejected == 1)
+    #expect(spool.pending().map(\.path) == [bad.path])
+    #expect(try f.store.eventExists(deliveryId: good.deliveryId))
+    try AtomicFile.write(try Spool.encoder.encode(good), to: bad, permissions: 0o600)
+    let retried = spool.drain(into: f.store)
+    #expect(retried == 0 && spool.pending().isEmpty)
+    #expect(try f.store.eventCount() == 1)
+}
+
+@Test func stoneEvidencePersistsAndBackfills() throws {
+    let f = try Fixture()
+    let prompt = f.event("[결정 db] SQLite 이유: 로컬")
+    var tool = f.event()
+    tool.eventType = .toolCompleted
+    tool.payload = ["tool_name": "Bash"]
+    try f.store.insert(prompt)
+    try f.store.insert(tool)
+    #expect(try f.store.stoneStates(session: prompt.sessionKey) == [.mind: .active, .soul: .active, .power: .active])
+    #expect(try f.save().status == .verified)
+    try f.store.db.exec("DELETE FROM event_stones; DELETE FROM meta WHERE k='stone_index_v2'")
+    let reopened = try Store(path: f.store.db.path)
+    #expect(try reopened.stoneStates(session: prompt.sessionKey) == [.mind: .synced, .soul: .synced, .power: .synced])
+    tool.deliveryId = CommonEvent.newDeliveryId()
+    tool.payload["exit_code"] = "0"
+    try reopened.insert(tool)
+    #expect(try reopened.stoneStates(session: prompt.sessionKey)[.reality] == .active)
+}
+
+@Test(arguments: [false, true]) func archiveAndRepublishAfterCrash(newEditDuringRestart: Bool) throws {
+    let f = try Fixture()
+    try f.store.insert(f.event())
+    #expect(try f.save().status == .verified)
+    let wiki = f.brain.appendingPathComponent("wiki"), target = wiki.appendingPathComponent("index.md")
+    try Data("내 편집".utf8).write(to: target)
+    try f.store.insert(f.event("다음 스냅", at: 200))
+    #expect(try f.save().status == .needsAttention)
+    let conflicts = try f.snap.publicationConflicts()
+    let first = try #require(conflicts.first)
+    f.snap.hooks.fault = { if $0 == .afterEditArchive { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.snap.archiveEditAndRepublish(first) }
+    if newEditDuringRestart { try Data("추가 편집".utf8).write(to: target) }
+    let restarted = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    try restarted.recover()
+    if newEditDuringRestart {
+        #expect(try String(contentsOf: target) == "추가 편집")
+        #expect(try restarted.snapshotStatus(first.snap) == "needs_attention")
+    } else {
+        #expect(try restarted.snapshotStatus(first.snap) == "verified")
+        #expect(try String(contentsOf: target).contains(first.snap))
+    }
+    let files = try FileManager.default.contentsOfDirectory(at: wiki, includingPropertiesForKeys: nil)
+    let archive = try #require(files.first { $0.lastPathComponent.hasPrefix("index.edited-") })
+    #expect(try String(contentsOf: archive) == "내 편집")
+}
+
+@Test func privacyBoundariesAndPolicyPermissions() throws {
+    let f = try Fixture()
+    let policy = Policy(projects: [.init(root: f.dir.path)])
+    let file = f.dir.appendingPathComponent("policy.json")
+    try policy.save(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    #expect(Policy.load(from: file) == .failure(.badPermissions))
+    try AtomicFile.write(Data("{}".utf8), to: file, permissions: 0o600)
+    #expect(Policy.load(from: file) == .failure(.invalid))
+    var other = policy
+    other.policyVersion += 1
+    try other.save(to: file)
+    #expect(Policy.load(from: file) == .failure(.unknownVersion))
+    let gate = IngestGate(policy: policy)
+    #expect(gate.evaluate(agent: .claude, stdin: Data(repeating: 65, count: IngestGate.maxInputBytes + 1)) == .failure(.oversize))
+    for line in ["Authorization: Basic MOCK_PRIVATE", "Proxy-Authorization: Digest a=MOCK_PRIVATE",
+                 "PASS=MOCK_PRIVATE", "password=\"test MOCK_PRIVATE\"", "token='test MOCK_PRIVATE'",
+                 String(repeating: "x ", count: 4090) + "password=\"MOCK_PRIVATE long value\""] {
+        let data = try JSONSerialization.data(withJSONObject: ["cwd": f.dir.path, "session_id": "MOCK_local",
+            "hook_event_name": "UserPromptSubmit", "prompt": line, "unknown": "MOCK_PRIVATE"])
+        let e = try gate.evaluate(agent: .claude, stdin: data).get()
+        let stored = try Spool.encoder.encode(e)
+        #expect(e.redactionCount > 0 && stored.range(of: Data("MOCK_PRIVATE".utf8)) == nil)
+        #expect((e.payload["text"]?.utf8.count ?? 0) <= IngestGate.maxTextBytes)
+    }
+}
+
+@Test func flashRequiresPersistedVerifiedReceipt() throws {
+    let f = try Fixture(), event = f.event()
+    try f.store.insert(event)
+    let initial = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
+    #expect(initial.frame(at: 100, reduced: false).phase == .hold)
+    var intercepted = false
+    f.snap.hooks.fault = { point in
+        guard point == .beforeVerified else { return }
+        let id = try #require(f.store.db.query("SELECT snap_id FROM snapshots").first?.str("snap_id"))
+        var premature = initial
+        premature.finish(SnapResult(status: .verified, snapId: id), ledger: f.snap, at: 1)
+        #expect(premature.frame(at: 1.12, reduced: false).phase == .attention)
+        intercepted = true
+    }
+    let result = try f.save()
+    #expect(intercepted && result.status == .verified)
+    var playback = initial
+    playback.finish(result, ledger: f.snap, at: 1)
+    #expect(playback.frame(at: 0.99, reduced: false).phase == .hold)
+    #expect(playback.frame(at: 1.04, reduced: false).phase == .release)
+    #expect(playback.frame(at: 1.12, reduced: false).phase == .flash)
+    #expect(playback.frame(at: 1.4, reduced: false).phase == .returning)
+    #expect(playback.frame(at: 2, reduced: false).phase == .complete)
+    #expect(playback.frame(at: 1.12, reduced: true).phase == .complete)
+    for (outcome, phase): (SnapStatus, SnapPhase) in [(.failed,.failed), (.noop,.noop), (.needsAttention,.attention)] {
+        var rejected = initial
+        rejected.finish(SnapResult(status: outcome), ledger: f.snap, at: 1)
+        rejected.finish(result, ledger: f.snap, at: 2)
+        for delta in [0,0.12,0.4,2] { #expect(rejected.frame(at: 1+delta, reduced: false).phase == phase) }
+    }
+}
+
+@Test func duplicateSpoolDeliveryDoesNotRelightStones() throws {
+    let f = try Fixture()
+    let spool = Spool(dir: f.dir.appendingPathComponent("collection-test"))
+    let event = f.event()
+    var receipts: [String] = []
+    for _ in 0..<2 {
+        _ = try spool.write(event)
+        let failures = spool.drain(into: f.store) { receipts.append($0.deliveryId) }
+        #expect(failures == 0)
+    }
+    #expect(receipts == [event.deliveryId])
+    #expect(try f.store.eventCount() == 1)
+}
+
+@Test func releaseRequiresSelectedSessionRange() throws {
+    let f = try Fixture()
+    let event = f.event()
+    try f.store.insert(event)
+    let saved = try f.save()
+    var wrong = SnapSequence(started: 0, session: "claude:MOCK_other", participants: [.soul])
+    wrong.finish(saved, ledger: f.snap, at: 0.1)
+    #expect(wrong.frame(at: 0.7, reduced: false).phase == .attention)
+    var missing = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
+    missing.finish(SnapResult(status: .verified), ledger: f.snap, at: 0.1)
+    #expect(missing.frame(at: 0.7, reduced: true).phase == .attention)
+    var quick = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
+    quick.finish(saved, ledger: f.snap, at: 0.1)
+    #expect(quick.frame(at: 0.5, reduced: false).phase == .hold)
+    #expect(quick.frame(at: 0.60, reduced: false).phase == .release)
+    #expect(quick.frame(at: 0.09, reduced: true).phase == .hold)
+}
+
+@Test func displayPreferenceIsLocalToSupportAndSurvivesReopen() throws {
+    let fixture = try Fixture()
+    let local = fixture.dir.appendingPathComponent("display-test")
+    let other = fixture.dir.appendingPathComponent("other-support")
+    #expect(try PanelDisplayMode.load(from: local) == .builtIn)
+    for mode in PanelDisplayMode.allCases {
+        try mode.save(to: local)
+        #expect(try PanelDisplayMode.load(from: local) == mode)
+        #expect(try PanelDisplayMode.load(from: other) == .builtIn)
+    }
+    try Data("invalid".utf8).write(to: local.appendingPathComponent("display.json"))
+    #expect(throws: DecodingError.self) { try PanelDisplayMode.load(from: local) }
+    try PanelDisplayMode.primary.save(to: local)
+    #expect(try PanelDisplayMode.load(from: local) == .primary)
+}
+
+@Test func sourcePreviewRespectsTextModeAndFindsGenerationFile() throws {
+    let f = try Fixture()
+    var prompt = f.event("위키 저장\npassword=MOCK_PRIVATE")
+    let record = SourceRecord(event: prompt, generation: nil, state: nil)
+    let excerpt = try #require(record.excerpt)
+    #expect(excerpt.contains("위키 저장") && !excerpt.contains("MOCK_PRIVATE") && !excerpt.contains("\n"))
+    #expect(record.rawFile(in: f.brain) == nil)
+    prompt.payload = ["text_length": "42"]
+    #expect(SourceRecord(event: prompt, generation: nil, state: nil).excerpt == nil)
+    try f.store.insert(prompt)
+    var tool = f.event()
+    tool.eventType = .toolCompleted
+    tool.payload = ["tool_name": "Bash", "exit_code": "0"]
+    try f.store.insert(tool)
+    #expect(try f.save().status == .verified)
+    let latest = try #require(f.store.recentSources(session: tool.sessionKey).first)
+    #expect(latest.excerpt == "Bash · 종료 코드 0")
+    let file = try #require(latest.rawFile(in: f.brain))
+    let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+    let ids = try lines.map { try Spool.decoder.decode(CommonEvent.self, from: Data($0.utf8)).deliveryId }
+    #expect(Set(ids) == Set([prompt.deliveryId, tool.deliveryId]))
+}
+
+@Test func allSixGauntletSettingsRespectSessionEvidence() throws {
+    let f = try Fixture()
+    for type in [EventType.sessionStarted, .promptSubmitted, .toolCompleted, .turnStopped] {
+        var e = f.event("[결정 art] 여섯 장착점")
+        e.eventType = type
+        if type == .toolCompleted { e.payload = ["exit_code": "0"] }
+        try f.store.insert(e)
+    }
+    let session = f.event().sessionKey
+    let before = try f.store.stoneStates(session: session)
+    let participants = Stone.allCases.filter { before[$0] == .active }
+    #expect(participants.count == 6)
+    var sequence = SnapSequence(started: 0, session: session, participants: participants)
+    let waiting = sequence.frame(at: 90, reduced: false)
+    #expect(waiting.phase == .hold)
+    for stone in participants {
+        #expect(gauntletTravel(state: before[stone]!, participates: true, frame: waiting) == 1)
+    }
+    sequence.finish(try f.save(), ledger: f.snap, at: 100)
+    #expect(sequence.outcome == .verified)
+    let after = try f.store.stoneStates(session: session)
+    for stone in Stone.allCases {
+        #expect(after[stone] == .synced)
+        for frame in [sequence.frame(at: 100.4, reduced: false), sequence.frame(at: 104, reduced: true)] {
+            #expect(gauntletTravel(state: after[stone]!, participates: true, frame: frame) == 1)
+        }
+        #expect(gauntletTravel(state: after[stone]!, participates: false, frame: nil) == 1)
+    }
+    #expect(gauntletTravel(state: .dormant, participates: false, frame: waiting) == nil)
+    var interrupted = SnapSequence(started: 0, session: session, participants: [.power])
+    interrupted.fail(at: 1)
+    #expect(gauntletTravel(state: .error, participates: true, frame: interrupted.frame(at: 3, reduced: false)) == 0)
+}
+
+@Test func articulatedFlickRequiresVerifiedReceipt() throws {
+    let f = try Fixture()
+    let event = f.event()
+    try f.store.insert(event)
+    let waiting = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
+    for (time, pose) in [(0.1, GauntletPose.receive), (0.4, .closing), (60, .hold)] {
+        #expect(waiting.frame(at: time, reduced: false).gauntletPose == pose)
+    }
+    var rejected = waiting
+    rejected.finish(SnapResult(status: .verified, snapId: "missing"), ledger: f.snap, at: 1)
+    #expect(rejected.frame(at: 1.02, reduced: false).gauntletPose == .hold)
+    var verified = waiting
+    verified.finish(try f.save(), ledger: f.snap, at: 1)
+    #expect(verified.frame(at: 1.02, reduced: false).gauntletPose == .flick)
+    #expect(verified.frame(at: 1.06, reduced: false).gauntletPose == .release)
+    #expect(verified.frame(at: 1.02, reduced: true).gauntletPose == .rest)
+}
+
+@Test func snapActionSizePersistsAndFitsTheSelectedDisplay() throws {
+    let f = try Fixture()
+    #expect(try SnapActionSize.load(from: f.dir) == .standard)
+    #expect(SnapActionSize(-999).points == 160)
+    #expect(SnapActionSize(9999).points == 800)
+    let picked = SnapActionSize(640)
+    try picked.save(to: f.dir)
+    #expect(try SnapActionSize.load(from: f.dir) == picked)
+    try SnapActionSize.fitScreen.save(to: f.dir)
+    #expect(try SnapActionSize.load(from: f.dir) == .fitScreen)
+    let big = SnapActionSize.fitScreen.frame(screen: CGRect(x:0,y:0,width:1920,height:1200),
+                                             notch: CGRect(x:910,y:1176,width:100,height:24))
+    #expect(big.width == 1176 && big.maxY == 1176)
+    let frame = picked.frame(screen: CGRect(x:-700,y:-150,width:600,height:500),
+                             notch: CGRect(x:-610,y:320,width:120,height:30))
+    #expect(frame.width == 470 && frame.height == 470)
+    #expect(frame.minX >= -700 && frame.maxX <= -100 && frame.maxY == 320 && frame.minY == -150)
+}
+
+@Test func externalActionCannotReleaseBeforeSlowReceipt() throws {
+    let f = try Fixture()
+    let event = f.event()
+    try f.store.insert(event)
+    var flow = SnapSequence(started: 12, session: event.sessionKey, participants: [.soul])
+    #expect(flow.actionFrame(at: 800, reduced: false).phase == .hold)
+    flow.finish(try f.save(), ledger: f.snap, at: 16)
+    #expect(flow.actionFrame(at: 15.99, reduced: false).phase == .hold)
+    #expect(flow.actionFrame(at: 16.025, reduced: false).phase == .release)
+    #expect(flow.actionFrame(at: 16.02, reduced: true).phase == .complete)
+    var denied = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
+    denied.finish(SnapResult(status: .verified,snapId: "missing"), ledger: f.snap, at: 1)
+    #expect(denied.actionFrame(at: 900, reduced: false).phase == .attention)
+}
+
+@Test func fullGauntletConductsOnlyAfterSeatingAndBeforeRelease() throws {
+    let f = try Fixture(), event = f.event()
+    try f.store.insert(event)
+    let receipt = try f.save()
+    let full = SnapSequence(started: 0, session: event.sessionKey, participants: [.mind],
+                            mounted: Set(Stone.allCases.filter { $0 != .mind }))
+    let first = SnapSequence(started: 0, session: event.sessionKey, participants: Stone.allCases)
+    let five = SnapSequence(started: 0, session: event.sessionKey, participants: [.power,.power],
+                            mounted: [.reality,.mind,.space,.soul])
+    let empty = SnapSequence(started: 0, session: event.sessionKey, participants: [], mounted: Set(Stone.allCases))
+    for sample in [full,first] {
+        #expect(sample.actionFrame(at: 0.90, reduced: false).energyProgress == nil)
+        let early = try #require(sample.actionFrame(at: 1.1, reduced: false).energyProgress)
+        let late = try #require(sample.actionFrame(at: 1.9, reduced: false).energyProgress)
+        #expect(early < late)
+        #expect(sample.actionFrame(at: 20, reduced: false).phase == .hold)
+        #expect(sample.actionFrame(at: 20, reduced: false).energyProgress == nil)
+        #expect(sample.actionFrame(at: 1.3, reduced: true).energyProgress == nil)
+    }
+    for sample in [five,empty] { #expect(sample.frame(at: 0.7, reduced: false).energyProgress == nil) }
+    for outcome: SnapStatus in [.failed,.noop,.needsAttention] {
+        var aborted = full
+        aborted.finish(SnapResult(status: outcome), ledger: f.snap, at: 0.1)
+        #expect(aborted.actionFrame(at: 1.4, reduced: false).energyProgress == nil)
+    }
+    var quick = full
+    quick.finish(receipt, ledger: f.snap, at: 0.1)
+    #expect(quick.actionFrame(at: 1.4, reduced: false).phase == .hold)
+    #expect(quick.actionFrame(at: quick.earliestActionRelease+0.04, reduced: false).phase == .release)
+    #expect(quick.actionFrame(at: 1.4, reduced: true).phase == .complete)
+}
+
+@Test func sixthStoneSeatsWithHandOpenBeforePinch() throws {
+    let started = 8.0
+    for seated in [Set<Stone>(), Set(Stone.allCases.filter { $0 != .mind })] {
+        let incoming = Stone.allCases.filter { !seated.contains($0) }
+        let sequence = SnapSequence(started: started, session: "mock", participants: incoming,
+                                    mounted: seated, seatingSoundDuration: 2)
+        let seat = try #require(sequence.seatingSoundTime(reducedMotion: false))
+        let approach = sequence.actionFrame(at: seat - 0.01, reduced: false)
+        #expect(approach.gauntletPose == .receive)
+        for elapsed in [0.01, 0.5, 1.15] {
+            let open = sequence.actionFrame(at: seat + elapsed, reduced: false)
+            #expect(open.gauntletPose == .receive && open.gripProgress == 0)
+            for stone in Stone.allCases {
+                #expect(gauntletTravel(state: seated.contains(stone) ? .synced : .active,
+                                       participates: incoming.contains(stone), frame: open) == 1)
+            }
+        }
+        let closing = sequence.actionFrame(at: seat + 1.6, reduced: false)
+        #expect(closing.gauntletPose == .closing)
+        #expect(sequence.actionFrame(at: seat + 1.6, reduced: true).gripProgress == 0)
+        #expect(sequence.actionFrame(at: seat + 5, reduced: false).gauntletPose == .hold)
+        #expect(sequence.snapSoundTime(reducedMotion: false) == nil)
+    }
+}
+
+@Test func projectGestureRequiresReceiptForEveryIncludedSession() throws {
+    let f = try Fixture(), first = f.event("개발용 예시(MOCK) 첫 세션")
+    var second = f.event("개발용 예시(MOCK) 둘째 세션")
+    second.agentType = .claude
+    try f.store.insert(first)
+    try f.store.insert(second)
+    let expected: Set<String> = [first.sessionKey, second.sessionKey]
+    let start = SnapSequence(started: 1, session: first.sessionKey, participants: [.soul], expectedSessions: expected)
+    let partial = try f.snap.snap(projectId: first.projectId, sessionKeys: [first.sessionKey])
+    var playback = start
+    playback.finish(partial, ledger: f.snap, at: 2)
+    #expect(playback.outcome == .needsAttention)
+    try f.store.insert(f.event("개발용 예시(MOCK) 추가", at: 200))
+    let complete = try f.snap.snap(projectId: first.projectId, sessionKeys: Array(expected))
+    playback = start
+    playback.finish(complete, ledger: f.snap, at: 3)
+    #expect(playback.outcome == .verified)
+}
+
+@Test func snapSoundTracksVerifiedRelease() throws {
+    let f = try Fixture(), event = f.event("개발용 예시(MOCK) 스냅 효과음")
+    try f.store.insert(event)
+    let receipt = try f.snap.snap(projectId: event.projectId, sessionKeys: [event.sessionKey])
+    let initial = SnapSequence(started: 0, session: event.sessionKey, participants: Stone.allCases)
+    #expect(initial.snapSoundTime(reducedMotion: false) == nil)
+    for outcome in [SnapStatus.failed, .noop, .needsAttention, .verified] {
+        var sequence = initial
+        sequence.finish(SnapResult(status: outcome), ledger: f.snap, at: 0.2)
+        #expect(sequence.snapSoundTime(reducedMotion: false) == nil)
+        #expect(sequence.snapSoundTime(reducedMotion: true) == nil)
+    }
+    for finished in [0.2, 5.0] {
+        var sequence = initial
+        sequence.finish(receipt, ledger: f.snap, at: finished)
+        let release = try #require(sequence.snapSoundTime(reducedMotion: false))
+        #expect(sequence.actionFrame(at: release + 0.001, reduced: false).phase == .release)
+        #expect(release >= finished)
+        #expect(sequence.snapSoundTime(reducedMotion: true) == finished)
+    }
+}
+
+@Test func fullSeatingCuePrecedesVerifiedSnap() throws {
+    let f = try Fixture(), event = f.event("개발용 예시(MOCK) 장착")
+    try f.store.insert(event)
+    let receipt = try f.snap.snap(projectId: event.projectId, sessionKeys: [event.sessionKey])
+    let prior = Set(Stone.allCases.filter { $0 != .soul })
+    for mounted in [Set<Stone>(), prior] {
+        var playback = SnapSequence(started: 10, session: event.sessionKey, participants: [.soul], mounted: mounted, seatingSoundDuration: 2)
+        let normal = playback.seatingSoundTime(reducedMotion: false)
+        #expect((normal != nil) == (mounted == prior))
+        #expect(playback.snapSoundTime(reducedMotion: false) == nil)
+        for outcome in [SnapStatus.failed, .needsAttention, .noop] {
+            var stopped = playback
+            stopped.finish(SnapResult(status: outcome), ledger: f.snap, at: 10.15)
+            #expect(stopped.seatingSoundTime(reducedMotion: false) == nil)
+            #expect(stopped.snapSoundTime(reducedMotion: true) == nil)
+        }
+        playback.finish(receipt, ledger: f.snap, at: 10.15)
+        if let normal {
+            #expect(playback.actionFrame(at: normal - 0.001, reduced: false).phase == .receive)
+            #expect(playback.actionFrame(at: normal + 0.001, reduced: false).phase == .hold)
+            for reduced in [false,true] {
+                let seated = try #require(playback.seatingSoundTime(reducedMotion: reduced))
+                let release = try #require(playback.snapSoundTime(reducedMotion: reduced))
+                #expect(abs(release - seated - 2) < 0.00001)
+                #expect(playback.actionFrame(at: release - 0.001, reduced: reduced).phase == .hold)
+                #expect(playback.actionFrame(at: release + 0.001, reduced: reduced).phase == (reduced ? .complete : .release))
+            }
+        }
+    }
+}
+
+@Test func providerHooksRespectBoundaries() throws {
+    let f = try Fixture(), root = f.dir.path
+    let policy = Policy(projects: [.init(root: root)])
+    func read(_ agent: AgentType, _ obj: [String: Any], _ p: Policy) throws -> Result<CommonEvent,DropReason> {
+        IngestGate(policy:p).evaluate(agent:agent, stdin:try JSONSerialization.data(withJSONObject:obj))
+    }
+    let ag: [String:Any] = ["hookEventName":"PostToolUse", "conversationId":"MOCK-ag", "cwd":root,
+                            "workspacePaths":[root], "error":"PRIVATE_BODY", "transcriptPath":"PRIVATE_BODY",
+                            "toolCall":["name":"run_command","id":"MOCK-call","args":["CommandLine":"echo --password PRIVATE_BODY"]]]
+    let failed = try read(.antigravity, ag, policy).get()
+    #expect(failed.eventType == .toolFailed && failed.providerKeys["tool_use_id"] == "MOCK-call")
+    #expect(failed.payload["command"] == "«REDACTED:sensitive_command»" && failed.payload["exit_code"] == nil)
+    #expect(try !String(decoding:Spool.encoder.encode(failed),as:UTF8.self).contains("PRIVATE_BODY"))
+    var mixed = ag
+    mixed["workspacePaths"] = [root,"/MOCK-excluded"]
+    #expect(try read(.antigravity,mixed,policy) == .failure(.projectNotAllowed))
+    var repeated = ag
+    repeated["hookEventName"] = "PreInvocation"
+    repeated["invocationNum"] = 2
+    #expect(try read(.antigravity,repeated,policy) == .failure(.ignoredObservation))
+    let hermes: [String:Any] = ["hook_event_name":"post_llm_call","session_id":"MOCK-h","cwd":root,"extra":[
+        "assistant_response":"개발용 예시(MOCK) 답변", "conversation_history":["PRIVATE_BODY"],
+        "result":"PRIVATE_BODY", "conversation_id":"MOCK-parent", "turn_id":"MOCK-turn"] as [String:Any]]
+    let stop = try read(.hermes,hermes,policy).get()
+    #expect(stop.eventType == .turnStopped && stop.sessionId == "MOCK-h" && stop.verification == .agentClaim)
+    #expect(stop.payload["last_assistant_message"] == "개발용 예시(MOCK) 답변")
+    #expect(try !String(decoding:Spool.encoder.encode(stop),as:UTF8.self).contains("PRIVATE_BODY"))
+    let metadata = Policy(projects:[.init(root:root,textMode:.metadataOnly)])
+    #expect(try read(.hermes,hermes,metadata).get().payload["last_assistant_message"] == nil)
+    #expect(try read(.hermes,hermes,Policy(projects:policy.projects,sessionsDeny:["hermes:MOCK-h"])) == .failure(.sessionNotAllowed))
+}
+
+@Test(arguments: [false, true]) func paseoNativeHandleIsMetadata(linkFirst: Bool) throws {
+    let f = try Fixture(), root = f.dir.path
+    let policy = Policy(projects:[.init(root:root)])
+    let native = ["provider":"claude","sessionId":"MOCK-handle"]
+    var snapshot: [String:Any] = ["id":"MOCK-paseo","provider":"claude","cwd":root,"persistence":native,"runtimeInfo":native]
+    func link(_ p: Policy) throws -> Result<CommonEvent,DropReason> {
+        IngestGate(policy:p).evaluate(agent:.paseo, stdin:try JSONSerialization.data(withJSONObject:snapshot))
+    }
+    #expect(try link(Policy(projects:policy.projects,sessionsDeny:["claude:MOCK-handle"])) == .failure(.sessionNotAllowed))
+    var metadata = try link(policy).get()
+    metadata.origin = .devMock
+    var event = f.event()
+    event.agentType = .claude
+    event.sessionId = metadata.sessionId
+    event.projectRoot = root
+    event.projectId = metadata.projectId
+    for item in linkFirst ? [metadata,event] : [event,metadata] { try f.store.insert(item) }
+    metadata.deliveryId = CommonEvent.newDeliveryId()
+    #expect(try !f.store.insert(metadata))
+    let reopened = try Store(path:f.store.db.path)
+    let sessions = try reopened.sessions()
+    #expect(sessions.count == 1 && sessions.first?.viaPaseo == true && sessions.first?.unsnappedCount == 1)
+    #expect(try reopened.eventCount() == 1)
+    snapshot["runtimeInfo"] = ["provider":"claude","sessionId":"MOCK-other"]
+    #expect(try link(policy) == .failure(.unidentified))
+    snapshot["runtimeInfo"] = nil
+    snapshot["persistence"] = NSNull()
+    #expect(try link(policy) == .failure(.unidentified))
+}
+
+@Test func providerTemplatesMatchNativeFormats() throws {
+    let params = ("/MOCK helper/inotch", "/MOCK support")
+    let ag = try JSONSerialization.jsonObject(with: HookAdapter.antigravity.template(helper:params.0,support:params.1)) as? [String:[String:Any]]
+    let group = try #require(ag?["infinity-notch"])
+    #expect(Set(group.keys) == Set(HookAdapter.antigravity.events.keys))
+    let tools = try #require(group["PostToolUse"] as? [[String:Any]])
+    #expect(tools.first?["matcher"] as? String == "*")
+    let hooks = try #require(group["Stop"] as? [[String:Any]])
+    #expect((hooks.first?["command"] as? String)?.contains("ingest --agent antigravity") == true)
+    let hermes = try JSONSerialization.jsonObject(with: HookAdapter.hermes.template(helper:params.0,support:params.1)) as? [String:[String:[[String:Any]]]]
+    let entries = try #require(hermes?["hooks"])
+    #expect(Set(entries.keys) == Set(HookAdapter.hermes.events.keys))
+    #expect(entries.values.allSatisfy { ($0.first?["command"] as? String)?.hasSuffix("ingest --agent hermes") == true })
+}
+
+@Test func graphLinksOnlyVerifiedProjectEvidence() throws {
+    let f = try Fixture()
+    let text = "[결정 storage] SQLite 이유: 로컬"
+    try f.store.insert(f.event(text))
+    var other = f.event(text, at: 101)
+    other.agentType = .claude
+    try f.store.insert(other)
+    try f.store.insert(f.event(text, at: 102))
+    #expect(try f.store.brainGraph(project: "p_mock").nodes.isEmpty)
+    #expect(try f.save().status == .verified)
+    other = f.event(text, at: 104)
+    other.projectId = "p_other"
+    other.projectRoot = "/Other"
+    try f.store.insert(other)
+    #expect(try f.snap.snap(projectId: "p_other").status == .verified)
+    let graph = try f.store.brainGraph(project: "p_mock")
+    #expect(graph.nodes.filter { $0.kind == "decision" }.count == 1)
+    #expect(graph.nodes.filter { $0.kind == "session" }.count == 2)
+    #expect(graph.links.map { $0.evidence.count }.sorted() == [1, 2])
+    #expect(graph.links.flatMap(\.evidence).allSatisfy { $0.mock && $0.excerpt.contains("SQLite") })
+    #expect(try f.store.brainGraph(project: "p_other").links.flatMap(\.evidence).map(\.id) == [other.deliveryId])
+    #expect(try f.store.brainGraph(project: "unknown").nodes.isEmpty)
+}
+
+@Test func graphWaitsForPublicationRecovery() throws {
+    let f = try Fixture()
+    try f.store.insert(f.event("[할일 handoff] 인계 확인"))
+    f.snap.hooks.fault = { if $0 == .beforeVerified { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.save() }
+    let before = try f.store.brainGraph(project: "p_mock")
+    #expect(before.awaitingVerification && before.links.isEmpty)
+    f.snap.hooks.fault = nil
+    try f.snap.recover()
+    let after = try f.store.brainGraph(project: "p_mock")
+    #expect(!after.awaitingVerification && after.nodes.contains { $0.kind == "todo" })
+}
+
+@Test func codexEditBodiesStayOutOfSpoolLedgerAndWiki() throws {
+    let f = try Fixture(), root = f.dir.path
+    let patch = """
+        *** Begin Patch
+        *** Update File: Sources/Old.swift
+        *** Move to: Sources/New.swift
+        @@
+        -MOCK_PRIVATE_DELETED
+        +MOCK_PRIVATE_ADDED
+        *** Add File: .env
+        +MOCK_PRIVATE_SECRET
+        *** End Patch
+        """
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    for mode: Policy.TextMode in [.scanned, .metadataOnly] {
+        let gate = IngestGate(policy: Policy(projects: [.init(root: root, textMode: mode)]))
+        for phase in ["PreToolUse","PostToolUse"] {
+            let bytes = try JSONSerialization.data(withJSONObject: ["cwd":root, "session_id":"MOCK-edit",
+                "hook_event_name":phase, "tool_name":"apply_patch", "tool_input":["command":patch],
+                "tool_response":["exit_code":0, "stdout":"MOCK_PRIVATE_OUTPUT"]])
+            var event = try gate.evaluate(agent:.codex, stdin:bytes).get()
+            event.origin = .devMock
+            #expect(event.payload["files"] == "Sources/Old.swift\nSources/New.swift\n«sensitive_path»")
+            #expect(event.payload["command"] == nil && event.payload["command_length"] == nil)
+            let file = try spool.write(event)
+            #expect(try !String(contentsOf:file).contains("MOCK_PRIVATE"))
+            #expect(spool.drain(into:f.store) == 0)
+        }
+    }
+    let project = ProjectIdentity.projectId(root:root)
+    let saved = try f.snap.snap(projectId:project)
+    #expect(saved.status == .verified)
+    let outputs = FileManager.default.enumerator(at: f.brain, includingPropertiesForKeys:[.isRegularFileKey])!
+    for case let file as URL in outputs where (try file.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true {
+        #expect(try Data(contentsOf:file).range(of:Data("MOCK_PRIVATE".utf8)) == nil)
+    }
+    let handoff = try String(contentsOf: #require(saved.handoff))
+    #expect(handoff.contains("Sources/New.swift") && !handoff.contains("*** Begin Patch"))
+    #expect(try f.store.db.query("SELECT 1 FROM knowledge_items WHERE kind='command'").isEmpty)
+}
+
+@Test func oldPendingPatchIsSanitizedAndShellCommandsSurvive() throws {
+    let f = try Fixture(), spool = Spool(dir:f.dir.appendingPathComponent("spool"))
+    var old = f.event()
+    old.eventType = .toolCompleted
+    old.payload = ["tool_name":"apply_patch","command":"*** Begin Patch\n*** Add File: note.md\n+MOCK_PRIVATE\n*** End Patch","command_length":"64"]
+    try FileManager.default.createDirectory(at:spool.dir, withIntermediateDirectories:true)
+    let file = spool.dir.appendingPathComponent("old.json")
+    try AtomicFile.write(try Spool.encoder.encode(old),to:file,permissions:0o600)
+    let sanitized = try spool.read(file)
+    #expect(sanitized.payload == ["tool_name":"apply_patch","files":"note.md"])
+    try f.store.insert(sanitized)
+    // Old versions may have already committed an unsnapped event or extracted a command item.
+    let original = String(decoding:try Spool.encoder.encode(old),as:UTF8.self)
+    try f.store.db.run("UPDATE events SET event_json=? WHERE delivery_id=?", [.text(original),.text(old.deliveryId)])
+    try f.store.db.run("INSERT INTO knowledge_items VALUES (?,?,?,?,?,?,?,?,?,?)", [
+        .text("old"),.text(old.projectId),.text("command"),.text("reality"),.text(old.payload["command"]!),
+        .text("{\"tool\":\"apply_patch\"}"),.text("observed"),.text(ISOTime.string(old.timestamp)),
+        .text(ISOTime.string(old.timestamp)),.text("old-snap")])
+    let saved = try f.save()
+    #expect(saved.status == .verified)
+    #expect(try !String(contentsOf:#require(saved.handoff)).contains("MOCK_PRIVATE"))
+    let source = try #require(f.store.recentSources(session:old.sessionKey).first)
+    #expect(try f.snap.verifiedSource(source)?.line == 1)
+    let raw = try #require(source.rawFile(in:f.brain))
+    #expect(try !String(contentsOf:raw).contains("MOCK_PRIVATE"))
+    let gate = IngestGate(policy:Policy(projects:[.init(root:f.dir.path)]))
+    func command(_ name: String,_ text: String) throws -> String? {
+        let json = try JSONSerialization.data(withJSONObject:["cwd":f.dir.path,"session_id":"MOCK-edit",
+            "hook_event_name":"PreToolUse","tool_name":name,"tool_input":["command":text]])
+        return try gate.evaluate(agent:.codex,stdin:json).get().payload["command"]
+    }
+    #expect(try command("Bash","swift test") == "swift test")
+    #expect(try command("Bash","apply_patch <<'PATCH'\n*** Begin Patch\nMOCK_PRIVATE") == nil)
+    #expect(try command("apply_patch","MOCK_PRIVATE malformed edit") == nil)
+    #expect(try command("mcp__editor__write","MOCK_PRIVATE") == nil)
+}
+
+@Test func projectReceiptsSurviveRestartAndOlderPaseoLinks() throws {
+    let f = try Fixture()
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": f.dir.path, "INOTCH_BRAIN": f.brain.path])
+    let dbFile = f.brain.appendingPathComponent("memory.db")
+    #expect(ReceptionReport.load(paths: paths).receipts.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: dbFile.path))
+    let root = f.dir.path, other = root + "/other"
+    let store = try Store(path: dbFile.path)
+    var event = f.event()
+    event.projectId = ProjectIdentity.projectId(root: root)
+    event.projectRoot = root
+    try store.insert(event)
+    var link = CommonEvent(agentType: .codex, sessionId: event.sessionId, projectId: event.projectId,
+        projectRoot: root, eventType: .orchestratorLinked, timestamp: event.timestamp, origin: .devMock,
+        sourceName: "개발용 예시(MOCK)", providerKeys: ["paseo_id": "MOCK-link"])
+    #expect(try store.insert(link))
+    link.timestamp = event.timestamp.addingTimeInterval(20)
+    #expect(try !store.insert(link))
+    link.timestamp = event.timestamp.addingTimeInterval(-5)
+    #expect(try !store.insert(link))
+    let report = ReceptionReport.load(paths: paths)
+    #expect(report.receipts.count == 2 && report.lines(for: other) == ["수신 기록 없음"])
+    #expect(report.receipts.first { $0.provider == .paseo }?.lastReceived == event.timestamp.addingTimeInterval(20))
+    #expect(report.lines(for: root).filter { $0.contains("개발용 예시(MOCK)") }.count == 2)
+    #expect(report.lines(for: root).contains("수신 기록 없음 · Antigravity, Claude Code, Hermes"))
+    #expect(try store.db.query("SELECT * FROM events").count == 1)
+    // Simulate the pre-timestamp schema. Diagnosing it must not migrate it or invent a time.
+    try store.db.exec("ALTER TABLE paseo_links DROP COLUMN last_received")
+    let old = ReceptionReport.load(paths: paths)
+    #expect(old.lines(for: root).contains { $0.contains("Paseo") && $0.contains("시각 미기록") })
+    #expect(try !store.db.query("PRAGMA table_info(paseo_links)").contains { $0.str("name") == "last_received" })
+    let reopened = try Store(path: dbFile.path)
+    #expect(try reopened.db.query("SELECT last_received FROM paseo_links").first?["last_received"] == .null)
+    try reopened.insert(link)
+    #expect(ReceptionReport.load(paths: paths).receipts.first { $0.provider == .paseo }?.lastReceived == link.timestamp)
+}
+
+@Test func rejectedInputsAreAnonymousAndCountedAcrossConcurrentWriters() throws {
+    let f = try Fixture()
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": f.dir.path, "INOTCH_BRAIN": f.brain.path])
+    let log = paths.support.appendingPathComponent("drops.log")
+    let old = "2026-01-01T00:00:00Z hermes paused\n"
+    try AtomicFile.write(Data(old.utf8), to: log.appendingPathExtension("1"), permissions: 0o600)
+    DispatchQueue.concurrentPerform(iterations: 48) { _ in
+        Spool.logDrop(.sessionNotAllowed, agent: .claude, logURL: log, mock: true)
+    }
+    let report = ReceptionReport.load(paths: paths)
+    #expect(report.drops.contains("Claude Code · 개발용 예시(MOCK) · 세션 미허용 48건"))
+    #expect(report.drops.contains("Hermes · 이전 기록 · 입력 구분 없음 · 수집 일시정지 1건"))
+    let lines = try String(contentsOf: log).split(separator: "\n")
+    #expect(lines.count == 48 && lines.allSatisfy { $0.hasSuffix(" claude session_not_allowed mock") })
+    try Data("damaged".utf8).write(to: paths.brain.appendingPathComponent("memory.db"))
+    let broken = ReceptionReport.load(paths: paths)
+    #expect(broken.lines(for: f.dir.path) == ["수신 원장 조회 실패"] && broken.drops == report.drops)
+}
+
+@Test func diagnosticKeepsNormalAndExampleSourcesSeparate() throws {
+    // Test source labels with synthetic rows entirely in memory.
+    let store = try Store(path: ":memory:")
+    let root = "/MOCK", project = ProjectIdentity.projectId(root: root)
+    for (origin, time) in [(EventOrigin.hook, 5.0), (.devMock, 10.0), (.devMock, 1.0)] {
+        try store.insert(CommonEvent(agentType: .codex, sessionId: "MOCK", projectId: project,
+            projectRoot: root, eventType: .sessionStarted, timestamp: Date(timeIntervalSince1970: time),
+            origin: origin, sourceName: "개발용 예시(MOCK)"))
+    }
+    let rows = try ReceptionReport.readReceipts(store.db)
+    #expect(rows.count == 2)
+    #expect(rows.first { $0.origin == .devMock }?.lastReceived == Date(timeIntervalSince1970: 10))
+    let normal = try #require(rows.first { $0.origin == .hook })
+    #expect(normal.lastReceived == Date(timeIntervalSince1970: 5) && normal.label.contains("일반 입력"))
+}
+
+@Test func brainReadsPinnedGenerationAndRechecksSourcePolicy() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root)
+    var policy = Policy(projects: [scope])
+    func record(_ agent: AgentType, _ text: String, time: Double) throws -> CommonEvent {
+        var e = f.event(text, at: time)
+        e.projectId = project; e.projectRoot = scope.root; e.agentType = agent
+        _ = try f.store.insert(e)
+        return e
+    }
+    let first = try record(.codex, "[결정 db] SQLite 이유: 로컬", time: 20)
+    _ = try record(.claude, "[결정 db] SQLite 이유: 로컬", time: 21)
+    let snap = try f.snap.snap(projectId: project)
+    #expect(snap.status == .verified)
+    let original = try f.snap.context(project: scope, policy: policy, query: "sqlite")
+    #expect(original.entries.count == 1 && original.entries.first?.citations.count == 2)
+    #expect(original.entries.first?.citations.allSatisfy { $0.mock && $0.line == 1 && $0.storedText == nil } == true)
+    let later = try record(.codex, "[결정 db] DuckDB 이유: 집계", time: 23)
+    f.snap.hooks.fault = { if $0 == .afterCommitBeforePublish { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.snap.snap(projectId: project) }
+    #expect(try f.snap.context(project: scope, policy: policy).snapshot == original.snapshot)
+    let pending = try f.snap.verifiedGraph(project: scope, policy: policy)
+    #expect(pending.awaitingVerification && pending.nodes.contains(where: { $0.label == "SQLite" }))
+    f.snap.hooks.fault = nil
+    try f.snap.recover()
+    let next = try f.snap.context(project: scope, policy: policy)
+    #expect(next.snapshot != original.snapshot && next.entries.count == 2)
+    let old = try f.snap.context(project: scope, policy: policy, snapshot: original.snapshot, citation: first.deliveryId)
+    #expect(old.entries.first?.state == "current" && old.entries.first?.citations.first?.storedText?.contains("SQLite") == true)
+    #expect(throws: ContextError.sourceMissing) {
+        try f.snap.context(project: scope, policy: policy, snapshot: original.snapshot, citation: later.deliveryId)
+    }
+    policy.sessionsDeny = [first.sessionKey]
+    #expect(try f.snap.context(project: scope, policy: policy).entries.isEmpty)
+    #expect(throws: ContextError.sourceMissing) { try f.snap.context(project: scope, policy: policy, citation: first.deliveryId) }
+    policy.projects[0].textMode = .metadataOnly; policy.sessionsDeny = []
+    #expect(try f.snap.context(project: policy.projects[0], policy: policy).entries.isEmpty)
+    try Data("changed".utf8).write(to: #require(snap.genDir).appendingPathComponent("context.json"))
+    #expect(throws: ContextError.integrity) { try f.snap.context(project: scope, policy: Policy(projects: [scope]), snapshot: original.snapshot) }
+}
+
+@Test func terminalScopeRequiresMostSpecificRootAndOptIn() throws {
+    let f = try Fixture(), nested = f.dir.appendingPathComponent("nested")
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+    var parent = Policy.Project(root: f.dir.path), child = Policy.Project(root: nested.path)
+    let p = ProjectIdentity.projectId(root: parent.root), c = ProjectIdentity.projectId(root: child.root)
+    #expect(throws: ContextError.denied) { try Policy(projects: [parent]).terminalScope(cwd: parent.root, expected: p) }
+    parent.terminalReadAllowed = true
+    var policy = Policy(paused: true, projects: [parent, child])
+    #expect(throws: ContextError.denied) { try policy.terminalScope(cwd: child.root, expected: p) }
+    child.terminalReadAllowed = true; policy.projects[1] = child
+    #expect(throws: ContextError.projectMismatch) { try policy.terminalScope(cwd: child.root, expected: p) }
+    #expect(try policy.terminalScope(cwd: child.root, expected: c) == child)
+    let link = f.dir.appendingPathComponent("alias")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: nested)
+    #expect(try policy.terminalScope(cwd: link.path, expected: c) == child)
+    policy.projects[1].excluded = true
+    #expect(throws: ContextError.denied) { try policy.terminalScope(cwd: link.path, expected: c) }
+}
+
+@Test func reopeningTodoAfterCompletionShowsOpenInBrain() throws {
+    let f = try Fixture()
+    for (n,text) in ["[할일 a] 초안 작성","[완료 a]","[할일 a] 초안 다시 작성"].enumerated() {
+        _ = try f.store.insert(f.event(text, at: Double(n + 1)))
+    }
+    #expect(try f.save().status == .verified)
+    #expect(try f.store.brainGraph(project: "p_mock").nodes.contains { $0.kind == "todo" && $0.status == "open" })
+}
+
+@Test func metadataOnlyFailureRetainsExitCodeWithoutCommandBody() throws {
+    let f = try Fixture()
+    var event = f.event()
+    event.eventType = .toolCompleted
+    event.payload = ["tool_name":"Bash", "command_length":"84", "exit_code":"2"]
+    _ = try f.store.insert(event)
+    let facts = RuleFactsExtractor().extract(try f.store.events(session: event.sessionKey, after: 0))
+    #expect(facts.count == 1 && facts.first?.kind == .error)
+    #expect(facts.first?.content == "Bash 실패" && facts.first?.attrs["exit_code"] == "2")
+    #expect(facts.first?.sourceDeliveryIds == [event.deliveryId])
+}
+
+@Test func legacyGenerationKeepsGraphUntilFirstNewSnap() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    var e = f.event("[결정 db] SQLite 이유: 로컬")
+    e.projectId = ProjectIdentity.projectId(root: scope.root); e.projectRoot = scope.root
+    _ = try f.store.insert(e)
+    let saved = try f.snap.snap(projectId: e.projectId)
+    let dir = try #require(saved.genDir)
+    let file = dir.appendingPathComponent("manifest.json")
+    var manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file))
+    manifest.files.removeAll { $0.gen == "context.json" }
+    let previousFormat = try JSONEncoder().encode(manifest)
+    try previousFormat.write(to: file)
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("context.json"))
+    try f.store.db.run("UPDATE snapshots SET manifest_sha=? WHERE snap_id=?", [.text(Hashing.sha256Hex(previousFormat)), .text(manifest.snapId)])
+    var policy = Policy(projects: [scope])
+    #expect(try f.snap.context(project: scope, policy: policy).state == "legacy_snapshot")
+    #expect(try f.snap.verifiedGraph(project: scope, policy: policy).nodes.contains { $0.label == "SQLite" })
+    policy.sessionsDeny = [e.sessionKey]
+    #expect(try f.snap.verifiedGraph(project: scope, policy: policy).nodes.isEmpty)
+    e.deliveryId = CommonEvent.newDeliveryId(); e.timestamp = e.timestamp.addingTimeInterval(1)
+    _ = try f.store.insert(e)
+    #expect(try f.snap.snap(projectId: e.projectId).status == .verified)
+    #expect(try f.snap.context(project: scope, policy: Policy(projects: [scope])).entries.count == 1)
+}
+
+@Test func contextCitationsStayInProjectWithSameProviderSessionAndTitle() throws {
+    let f = try Fixture()
+    let scopes = ["project-a", "project-b"].map { Policy.Project(root: f.dir.appendingPathComponent($0).path) }
+    let policy = Policy(projects: scopes)
+    var snapshots: [String] = [], ids: [String] = []
+    for (i, scope) in scopes.enumerated() {
+        var e = f.event("[결정 db] SQLite 이유: 프로젝트 " + String(i))
+        e.projectRoot = scope.root; e.projectId = ProjectIdentity.projectId(root: scope.root)
+        _ = try f.store.insert(e)
+        snapshots.append(try #require(f.snap.snap(projectId: e.projectId).snapId))
+        ids.append(e.deliveryId)
+    }
+    for i in scopes.indices {
+        let other = 1 - i
+        let page = try f.snap.context(project: scopes[i], policy: policy, query: "SQLite")
+        #expect(page.entries.count == 1 && page.entries.first?.reason == "프로젝트 " + String(i))
+        #expect(page.entries.first?.citations.map(\.id) == [ids[i]])
+        #expect(throws: ContextError.sourceMissing) { try f.snap.context(project: scopes[i], policy: policy, citation: ids[other]) }
+        #expect(throws: ContextError.snapshotMissing) { try f.snap.context(project: scopes[i], policy: policy, snapshot: snapshots[other]) }
+    }
+}
+
+@Test func gauntletSourcesRespectStoneProjectPolicyAndVerifiedGeneration() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let pid = ProjectIdentity.projectId(root: scope.root)
+    let policy = Policy(projects: [scope])
+    func store(_ type: EventType, _ payload: [String: String], at t: Double) throws -> CommonEvent {
+        var e = f.event(at: t)
+        e.projectId = pid; e.projectRoot = scope.root; e.eventType = type; e.payload = payload
+        _ = try f.store.insert(e)
+        return e
+    }
+    let request = try store(.promptSubmitted, ["text": "개발용 예시(MOCK) · 복구 요청"], at: 1)
+    _ = try store(.turnStopped, ["last_assistant_message": "복구 검사를 할 예정입니다."], at: 2)
+    let first = try #require(f.snap.snap(projectId: pid).snapId)
+    let failed = try store(.toolFailed, ["tool_name":"Bash","exit_code":"2"], at: 3)
+    let second = try #require(f.snap.snap(projectId: pid).snapId)
+    _ = try store(.toolCompleted, ["tool_name":"Bash","exit_code":"0"], at: 4)
+    #expect(try f.snap.stoneRecords(.reality, project: scope, policy: policy, snapshot: first).isEmpty)
+    let result = try f.snap.stoneRecords(.reality, project: scope, policy: policy, snapshot: second, delivery: failed.deliveryId)
+    #expect(result.count == 1 && result.first?.eventType == .toolFailed)
+    #expect(result.first?.citation.line == 1 && result.first?.citation.storedText?.contains("종료 코드 2") == true)
+    #expect(try f.snap.stoneRecords(.soul, project: scope, policy: policy, snapshot: second).map(\.id) == [request.deliveryId])
+    #expect(try f.snap.stoneRecords(.time, project: scope, policy: policy, snapshot: second).count == 3)
+    var denied = policy; denied.sessionsDeny = [failed.sessionKey]
+    #expect(try f.snap.stoneRecords(.reality, project: scope, policy: denied, snapshot: second).isEmpty)
+    denied.sessionsDeny = []; denied.projects[0].mode = .listedSessions
+    #expect(try f.snap.stoneRecords(.time, project: denied.projects[0], policy: denied, snapshot: second).isEmpty)
+    denied.projects[0] = scope; denied.projects[0].textMode = .metadataOnly
+    #expect(try f.snap.stoneRecords(.soul, project: denied.projects[0], policy: denied, snapshot: first).isEmpty)
+    let other = Policy.Project(root: f.dir.appendingPathComponent("other").path)
+    #expect(try f.snap.stoneRecords(.time, project: other, policy: Policy(projects: [other]), snapshot: first).isEmpty)
+    let raw = f.brain.appendingPathComponent(try #require(result.first?.citation.path))
+    try Data("changed".utf8).write(to: raw)
+    #expect(throws: (any Error).self) { try f.snap.stoneRecords(.reality, project: scope, policy: policy, snapshot: second) }
+}
+
+@Test func handoffChecksAllCommittedContributorsAndReturnsOnlyProjectMarkdown() throws {
+    let f = try Fixture()
+    var a = Policy.Project(root: f.dir.appendingPathComponent("MOCK_A").path)
+    var b = Policy.Project(root: f.dir.appendingPathComponent("MOCK_B").path)
+    a.terminalReadAllowed = true; b.terminalReadAllowed = true
+    var policy = Policy(projects: [a,b])
+    func record(_ scope: Policy.Project, session: String, text: String) throws -> SnapResult {
+        var e = f.event(text)
+        e.projectRoot = scope.root; e.projectId = ProjectIdentity.projectId(root: scope.root); e.sessionId = session
+        try f.store.insert(e)
+        return try f.snap.snap(projectId: e.projectId)
+    }
+    let old = try record(a, session: "MOCK_hidden", text: "개발용 예시(MOCK) PrivateRequest")
+    let other = try record(b, session: "MOCK_other", text: "[결정 b] OnlyInB 이유: 개발용 예시(MOCK)")
+    let latest = try record(a, session: "MOCK_visible", text: "[결정 a] OnlyInA 이유: 개발용 예시(MOCK)")
+    let candidate = try f.snap.verifiedHandoff(project: a, policy: policy)
+    let receipt = try #require(candidate)
+    #expect(receipt.snapshot == latest.snapId && receipt.text.contains("PrivateRequest"))
+    #expect(!receipt.text.contains("OnlyInB") && !receipt.text.contains(b.root))
+    #expect(try f.snap.verifiedHandoff(project: a, policy: policy, snapshot: other.snapId) == nil)
+    policy.sessionsDeny = ["codex:MOCK_hidden"]
+    #expect(throws: ContextError.denied) { try f.snap.verifiedHandoff(project: a, policy: policy, snapshot: old.snapId) }
+    #expect(throws: ContextError.denied) { try f.snap.verifiedHandoff(project: a, policy: policy) }
+    #expect(try f.snap.verifiedHandoff(project: b, policy: policy)?.snapshot == other.snapId)
+    a.mode = .listedSessions; a.allowedSessions = ["codex:MOCK_visible"]
+    policy = Policy(projects: [a,b])
+    #expect(throws: ContextError.denied) { try f.snap.verifiedHandoff(project: a, policy: policy) }
+    a.allowedSessions?.append("codex:MOCK_hidden"); policy.projects[0] = a
+    #expect(try f.snap.verifiedHandoff(project: a, policy: policy)?.snapshot == latest.snapId)
+    a.textMode = .metadataOnly; policy.projects[0] = a
+    #expect(throws: ContextError.denied) { try f.snap.verifiedHandoff(project: a, policy: policy) }
+    a.textMode = .scanned; a.terminalReadAllowed = false; policy.projects[0] = a
+    #expect(throws: ContextError.denied) { try f.snap.verifiedHandoff(project: a, policy: policy) }
+}
+
+@Test(arguments: [true,false]) func laterUserReaffirmationSurvivesOutOfOrderDelivery(userReaffirmed: Bool) throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root), policy = Policy(projects: [scope])
+    for (time, title) in [(10, "SQLite"), (30, "SQLite"), (20, "DuckDB")] {
+        var event = f.event("[결정 db] \(title) 이유: 개발용 예시(MOCK)", at: Double(time))
+        event.projectRoot = scope.root; event.projectId = project
+        if time == 30 {
+            event.agentType = .claude
+            if !userReaffirmed {
+                event.eventType = .turnStopped; event.verification = .agentClaim
+                event.payload = ["last_assistant_message":"[결정 db] SQLite 이유: 개발용 예시(MOCK)"]
+            }
+        }
+        try f.store.insert(event)
+        #expect(try f.snap.snap(projectId: project).status == .verified)
+    }
+    let reopened = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    let entries = try reopened.context(project: scope, policy: policy).entries
+    #expect(entries.first(where: { $0.state == "current" })?.title == (userReaffirmed ? "SQLite" : "DuckDB"))
+    #expect(entries.first(where: { $0.title == "SQLite" })?.citations.count == 2)
+    if userReaffirmed { #expect(entries.first(where: { $0.title == "DuckDB" })?.state == "pending") }
+}
+
+@Test func waitingProjectRetainsItsRangeAndHasNoSuccessOrErrorReceipt() throws {
+    let f = try Fixture(), first = f.event()
+    try f.store.insert(first); let firstSnap = try f.save()
+    let slug = try #require(f.store.project(first.projectId)?.slug)
+    let page = f.brain.appendingPathComponent("wiki/projects/" + slug + ".md")
+    try Data("개발용 예시(MOCK) 외부 편집".utf8).write(to: page)
+    try f.store.insert(f.event("추가된 개발용 예시(MOCK)", at: 200))
+    let conflict = try f.save()
+    #expect(firstSnap.status == .verified && conflict.status == .needsAttention)
+    var other = f.event()
+    other.projectId = "p_other"; other.projectRoot = "/MOCK_B"; other.sessionId = "MOCK_B"
+    try f.store.insert(other)
+    #expect(try f.snap.snap(projectId: other.projectId, sessionKeys: []).status == .noop)
+    let blocked = try f.snap.snap(projectId: other.projectId)
+    #expect(blocked.status == .waiting && blocked.waitingForProject == first.projectRoot)
+    #expect(blocked.snapId == nil && blocked.handoff == nil && blocked.eventCount == 0)
+    #expect(try f.store.watermark(session: other.sessionKey) == 0)
+    var playback = SnapSequence(started: 0, session: other.sessionKey, participants: [.soul])
+    playback.finish(blocked, ledger: f.snap, at: 1)
+    #expect(playback.actionFrame(at: 10, reduced: false).phase == .waiting && playback.snapSoundTime(reducedMotion: false) == nil)
+    for item in try f.snap.publicationConflicts() { _ = try f.snap.keepUserFile(item) }
+    let retry = try f.snap.snap(projectId: other.projectId)
+    #expect(retry.status == .verified && retry.eventCount == 1 && retry.snapId != conflict.snapId)
+    #expect(try String(contentsOf: page) == "개발용 예시(MOCK) 외부 편집")
+}
+
+@Test func powerTracksTodoWithoutInventingToolExecutionAndBackfillsOldLedger() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    var event = f.event("[할일 draft] 개발용 예시(MOCK)")
+    event.projectId = ProjectIdentity.projectId(root: scope.root); event.projectRoot = scope.root
+    let policy = Policy(projects: [scope])
+    #expect(try f.store.stoneStates(session: event.sessionKey).isEmpty)
+    try f.store.insert(event)
+    #expect(try f.store.stoneStates(session: event.sessionKey)[.power] == .active)
+    let saved = try f.snap.snap(projectId: event.projectId)
+    try f.store.db.exec("DELETE FROM event_stones WHERE stone='power'; DELETE FROM meta WHERE k='stone_index_v2'; INSERT OR REPLACE INTO meta VALUES ('stone_index_v1','1')")
+    let store = try Store(path: f.store.db.path), snap = SnapCoordinator(store: store, brain: f.brain)
+    #expect(try store.stoneStates(session: event.sessionKey)[.power] == .synced)
+    #expect(try snap.context(project: scope, policy: policy).entries.first?.state == "open")
+    #expect(try snap.stoneRecords(.power, project: scope, policy: policy, snapshot: #require(saved.snapId)).isEmpty)
+    var done = event; done.deliveryId = CommonEvent.newDeliveryId(); done.eventType = .turnStopped
+    done.payload = ["last_assistant_message":"[완료 draft]"]; done.verification = .agentClaim
+    #expect(Stone.triggered(by: done).contains(.power))
+    var tool = event; tool.sessionId = "MOCK_tool"; tool.deliveryId = CommonEvent.newDeliveryId()
+    tool.eventType = .toolStarted; tool.payload = ["tool_name":"Bash"]
+    try store.insert(tool)
+    let update = try snap.snap(projectId: tool.projectId)
+    #expect(try snap.stoneRecords(.power, project: scope, policy: policy, snapshot: #require(update.snapId)).map(\.id) == [tool.deliveryId])
+}
+
+
+@Test func batchedCitationReadsResolveExactLinesAndRecheckDiskOnNextRequest() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root)
+    var policy = Policy(projects: [scope]), expected: [String: Int] = [:]
+    for i in 0..<14 {
+        var e = f.event("[결정 d\(i)] 검수 \(i) 이유: 개발용 예시(MOCK)\n추가 줄", at: Double(i))
+        e.projectRoot = scope.root; e.projectId = project; e.sessionId = i.isMultiple(of: 2) ? "MOCK_even" : "MOCK_odd"
+        try f.store.insert(e)
+        expected[e.deliveryId] = i / 2 + 1
+    }
+    let saved = try f.snap.snap(projectId: project), snapshot = try #require(saved.snapId)
+    let result = try f.snap.context(project: scope, policy: policy)
+    let citations = result.entries.flatMap(\.citations)
+    #expect(citations.count == expected.count)
+    for c in citations { #expect(expected[c.id] == c.line) }
+    let records = try f.snap.stoneRecords(.time, project: scope, policy: policy, snapshot: snapshot)
+    #expect(records.map(\.citation.line) == [7,7,6,6,5,5,4,4,3,3,2,2,1,1])
+    let ref = try #require(citations.first)
+    policy.sessionsDeny = [ref.sessionKey]
+    #expect(try f.snap.context(project: scope, policy: policy).entries.count == 7)
+    let file = f.brain.appendingPathComponent(ref.path)
+    var changed = try Data(contentsOf: file)
+    changed.append(0x0a)
+    try changed.write(to: file)
+    policy.sessionsDeny = []
+    #expect(throws: ContextError.integrity) { try f.snap.context(project: scope, policy: policy) }
+    #expect(throws: ContextError.integrity) { try f.snap.stoneRecords(.time, project: scope, policy: policy, snapshot: snapshot) }
+}
+
+
+@Test func reviewQuestionsFollowExplicitDecisionRelationsAndPinnedSources() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root), policy = Policy(projects: [scope])
+    func record(_ text: String, _ agent: AgentType, _ ts: Double) throws {
+        var e = f.event(text, at: ts)
+        e.projectId = project; e.projectRoot = scope.root; e.agentType = agent
+        try f.store.insert(e)
+    }
+    try record("[결정 store] SQLite 이유: 복구", .codex, 10)
+    try record("[결정 store] SQLite 이유: 복구", .codex, 11)
+    _ = try f.snap.snap(projectId: project)
+    #expect(try f.snap.context(project: scope, policy: policy).review.questions.isEmpty)
+    try record("[결정 store] SQLite 이유: 복구", .claude, 12)
+    let shared = try f.snap.snap(projectId: project)
+    let sharedPage = try f.snap.context(project: scope, policy: policy)
+    let compare = try #require(sharedPage.review.questions.first)
+    #expect(compare.kind == .compareSessions && compare.records[0].citations.count == 3)
+    try record("[결정 store] DuckDB 이유: 집계", .codex, 22)
+    try record("[결정 later] 임시 선택", .codex, 23)
+    _ = try f.snap.snap(projectId: project)
+    let now = try f.snap.context(project: scope, policy: policy)
+    #expect(now.review.questions.map(\.kind) == [.changedDecision, .pendingDecision])
+    let change = try #require(now.review.questions.first)
+    #expect(change.records.map(\.title) == ["SQLite", "DuckDB"])
+    #expect(change.records.map(\.reason) == ["복구", "집계"])
+    let selected = try now.review.selecting(change.id)
+    #expect(selected.questions.map(\.id) == [change.id] && selected.snapshot == now.snapshot)
+    #expect(throws: ContextError.questionMissing) { try now.review.selecting(compare.id) }
+    #expect(change.records[0].supersededBy == change.records[1].id)
+    #expect(now.review.questions.last?.records.first?.title == "임시 선택")
+    let old = try f.snap.context(project: scope, policy: policy, snapshot: shared.snapId)
+    #expect(old.review.questions.map(\.id) == [compare.id])
+    let onlyOld = try f.snap.context(project: scope, policy: policy, query: "SQLite")
+    #expect(onlyOld.entries.first?.supersededBy == nil)
+    var restricted = policy
+    restricted.sessionsDeny = ["claude:MOCK_local"]
+    let allowed = try f.snap.context(project: scope, policy: restricted).review
+    #expect(allowed.questions.map(\.kind) == [.pendingDecision])
+    #expect(allowed.questions.flatMap(\.records).map(\.title) == ["임시 선택"])
+    restricted.projects[0].textMode = .metadataOnly
+    #expect(try f.snap.context(project: restricted.projects[0], policy: restricted).review.questions.isEmpty)
+}
+
+@Test func pinnedQuestionValidatesOtherVisibleSourcesButSkipsPrivateTopics() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root)
+    var policy = Policy(projects: [scope])
+    func insert(_ topic: String, _ text: String, session: String, at time: Double) throws -> CommonEvent {
+        var e = f.event("[결정 \(topic)] \(text)", at: time)
+        e.projectRoot = scope.root
+        e.projectId = project
+        e.sessionId = session
+        try f.store.insert(e)
+        return e
+    }
+    _ = try insert("store", "A 이유: 첫 선택", session: "MOCK_main", at: 1)
+    _ = try insert("store", "B 이유: 두 번째", session: "MOCK_main", at: 3)
+    _ = try insert("store", "C 이유: 세 번째", session: "MOCK_main", at: 5)
+    let other = try insert("other", "별도 질문", session: "MOCK_other", at: 7)
+    let saved = try f.snap.snap(projectId: project)
+    let snapshot = try #require(saved.snapId)
+    let full = try f.snap.context(project: scope, policy: policy, snapshot: snapshot).review
+    let question = try #require(full.questions.first { $0.records.first?.title == "A" })
+    #expect(question.records.last?.title == "B" && question.records.last?.supersededBy != nil)
+    func read(_ id: String) throws -> BrainReview {
+        try f.snap.reviewQuestion(project: scope, policy: policy, snapshot: snapshot, id: id)
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    for q in full.questions {
+        #expect(try encoder.encode(read(q.id)) == encoder.encode(full.selecting(q.id)))
+    }
+    let origin = try #require(try f.store.recentSources(session: other.sessionKey).first)
+    let raw = try #require(origin.rawFile(in: f.brain))
+    let original = try Data(contentsOf: raw)
+    try (original + Data([10])).write(to: raw)
+    #expect(throws: ContextError.integrity) { try read(question.id) }
+    #expect(throws: ContextError.integrity) { try read("unknown/id") }
+    policy.sessionsDeny = [other.sessionKey]
+    #expect(try read(question.id).questions.map(\.id) == [question.id])
+    try original.write(to: raw)
+    policy.sessionsDeny = []
+    var changed = other
+    changed.payload = ["text": "개발용 예시(MOCK) 변경"]
+    let json = String(decoding: try Spool.encoder.encode(changed), as: UTF8.self)
+    try f.store.db.run("UPDATE events SET event_json=? WHERE delivery_id=?", [.text(json), .text(other.deliveryId)])
+    #expect(throws: (any Error).self) { try read(question.id) }
+}
+
+@Test func handoffCommandEvidenceRequiresAnObservedCompletionAndIntegerExit() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root)
+    let gate = IngestGate(policy: Policy(projects: [scope]))
+    func record(_ name: String, command: String, response: [String: Any]) throws -> CommonEvent {
+        let fields: [String: Any] = ["cwd": scope.root, "session_id": "MOCK_tool", "hook_event_name": name,
+            "tool_name": "Bash", "tool_input": ["command": command], "tool_response": response]
+        var event = try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject: fields)).get()
+        event.origin = .devMock
+        event.sourceName = "개발용 예시(MOCK)"
+        try f.store.insert(event)
+        return event
+    }
+    let ok = try record("PostToolUse", command: "swift test", response: ["exit_code": 0, "exitCode": 0])
+    let first = try f.snap.snap(projectId: project)
+    #expect(first.status == .verified)
+    let failed = try record("PostToolUseFailure", command: "swift test", response: ["exit_code": 0])
+    let missing = try record("PostToolUse", command: "missing", response: [:])
+    let bad = try record("PostToolUse", command: "not-a-code", response: ["exit_code": false])
+    let conflict = try record("PostToolUse", command: "conflict", response: ["exit_code": 1, "exitCode": 0])
+    let badAlias = try record("PostToolUse", command: "bad-alias", response: ["exit_code": 0, "exitCode": "0"])
+    let nonzero = try record("PostToolUse", command: "nonzero", response: ["exitCode": 2])
+    #expect([missing, bad, conflict, badAlias].allSatisfy { $0.payload["exit_code"] == nil })
+    #expect(nonzero.payload["exit_code"] == "2")
+    let next = try f.snap.snap(projectId: project)
+    #expect(next.status == .verified)
+    let text = try String(contentsOf: #require(next.handoff))
+    let successful = try #require(text.components(separatedBy: "\n## ").first { $0.contains("→ exit 0") && !$0.hasPrefix("실패") })
+    #expect(successful.contains(ok.deliveryId))
+    for event in [failed, missing, bad, conflict, badAlias, nonzero] {
+        #expect(!successful.contains(event.deliveryId))
+    }
+    let errors = try #require(text.components(separatedBy: "\n## ").first { $0.hasPrefix("실패") })
+    #expect(errors.contains(failed.deliveryId) && errors.contains(nonzero.deliveryId))
+}
+
+@Test func decisionsCiteOnlyExplicitObservedRunsInTheirProjectAndSnapshot() throws {
+    let f = try Fixture(), scope = Policy.Project(root: f.dir.path)
+    let project = ProjectIdentity.projectId(root: scope.root)
+    var policy = Policy(projects: [scope])
+    func run(_ type: EventType, code: String?, session: String = "MOCK_runner") throws -> CommonEvent {
+        var e = f.event()
+        e.projectId = project; e.projectRoot = scope.root; e.sessionId = session
+        e.eventType = type; e.verification = .observed
+        e.payload = ["tool_name": "Bash", "command": "swift test"]
+        e.payload["exit_code"] = code
+        try f.store.insert(e)
+        return e
+    }
+    func claim(_ text: String, assistant: Bool = false) throws -> CommonEvent {
+        let input = ["cwd": scope.root, "session_id": "MOCK_local", "hook_event_name": assistant ? "Stop" : "UserPromptSubmit",
+                     assistant ? "last_assistant_message" : "prompt": text]
+        var e = try IngestGate(policy: policy).evaluate(agent: .codex, stdin: JSONSerialization.data(withJSONObject: input)).get()
+        e.origin = .devMock
+        e.sourceName = "개발용 예시(MOCK)"
+        try f.store.insert(e)
+        return e
+    }
+    let ok = try run(.toolCompleted, code: "0")
+    let bad = try run(.toolFailed, code: "0")
+    let nonzero = try run(.toolCompleted, code: "9")
+    let unknown = try run(.toolCompleted, code: nil)
+    let unrelated = try run(.toolCompleted, code: "0")
+    let start = try run(.toolStarted, code: "0")
+    let late = try run(.toolCompleted, code: "0", session: "MOCK_unpublished")
+    var foreign = f.event()
+    foreign.eventType = .toolCompleted; foreign.verification = .observed
+    foreign.payload = ["tool_name": "Bash", "command": "swift test", "exit_code": "0"]
+    try f.store.insert(foreign)
+    let first = try f.snap.snap(projectId: project, sessionKeys: [ok.sessionKey])
+    #expect(first.status == .verified)
+    let link = "inotch:run:" + ok.deliveryId
+    let refs = [bad, nonzero, unknown, start, foreign, late].map { "inotch:run:" + $0.deliveryId }.joined(separator: " ")
+    let claims = try [claim("[결정 storage] SQLite 이유: 복구 \(link) \(link) \(refs)\n[결정 size] 작게 이유: 간단"),
+                      claim("[결정 storage] SQLite 이유: 재확인 \(link)\n일반 대화 inotch:run:\(unrelated.deliveryId)")]
+    _ = try claim("[결정 suggested] 제안 이유: \(link)", assistant: true)
+    let claimKey = try #require(try f.store.sessionKeys(project: project).first { $0.hasPrefix(claims[0].sessionKey + "#") })
+    let saved = try f.snap.snap(projectId: project, sessionKeys: [claimKey])
+    let snapshot = try #require(saved.snapId)
+    _ = try f.snap.snap(projectId: project)
+    func page(_ snapshot: String? = nil) throws -> ContextResult {
+        try f.snap.context(project: policy.projects[0], policy: policy, snapshot: snapshot)
+    }
+    for generation in [snapshot, try #require(try page().snapshot)] {
+        let result = try page(generation)
+        let links = try #require(result.entries.first { $0.title == "SQLite" }?.linkedRuns)
+        #expect(links.count == 4 && Set(links.map(\.id)) == Set([ok,bad,nonzero,unknown].map(\.deliveryId)))
+        let zero = try #require(links.first { $0.id == ok.deliveryId })
+        #expect(zero.declarations == claims.map(\.deliveryId).sorted() && zero.outcome == .exitedZero && zero.citation.line == 1)
+        #expect(links.first { $0.id == bad.deliveryId }?.outcome == .toolFailed)
+        #expect(links.first { $0.id == nonzero.deliveryId }?.outcome == .exitedNonzero)
+        #expect(links.first { $0.id == unknown.deliveryId }?.outcome == .unknown)
+        #expect(result.entries.filter { $0.title != "SQLite" }.allSatisfy { $0.linkedRuns == nil })
+        let questions = result.review.questions.filter { $0.kind == .citedRunFailed }
+        #expect(questions.count == 1 && questions.first?.records.map(\.title) == ["SQLite"])
+    }
+    let read = try f.snap.context(project: scope, policy: policy, snapshot: snapshot, citation: ok.deliveryId)
+    #expect(read.entries.first?.citations.isEmpty == true && read.entries.first?.linkedRuns?.first?.citation.storedText?.contains("swift test") == true)
+    #expect(throws: ContextError.sourceMissing) {
+        try f.snap.context(project: scope, policy: policy, snapshot: first.snapId, citation: ok.deliveryId)
+    }
+    for denied in [ok.sessionKey, claims[0].sessionKey] {
+        policy.sessionsDeny = [denied]
+        #expect(try !page(snapshot).entries.contains { $0.title == "SQLite" })
+        #expect(throws: ContextError.sourceMissing) {
+            try f.snap.context(project: scope, policy: policy, snapshot: snapshot, citation: ok.deliveryId)
+        }
+    }
+    policy.sessionsDeny = []; policy.projects[0].textMode = .metadataOnly
+    #expect(try page(snapshot).entries.isEmpty)
+    policy.projects = [scope]
+    let claimSource = try #require(try f.store.recentSources(session: claimKey).first)
+    let claimPath = try #require(claimSource.rawFile(in: f.brain))
+    let originalClaim = try Data(contentsOf: claimPath)
+    try (originalClaim + Data([10])).write(to: claimPath)
+    #expect(throws: ContextError.integrity) {
+        try f.snap.context(project: scope, policy: policy, snapshot: snapshot, citation: ok.deliveryId)
+    }
+    try originalClaim.write(to: claimPath)
+    let loc = try #require(read.entries.first?.linkedRuns?.first?.citation.path)
+    try Data("개발용 예시(MOCK) 변경".utf8).write(to: f.brain.appendingPathComponent(loc))
+    #expect(throws: ContextError.integrity) { try page(snapshot) }
+}
+
+// MARK: Paseo status view (development examples, MOCK)
+
+@Test func paseoStatusMapping() {
+    #expect(PaseoStatus.map(["status": "running"]) == .running)
+    #expect(PaseoStatus.map(["status": "idle"]) == .idle)
+    #expect(PaseoStatus.map(["status": "idle", "requiresAttention": true]) == .waitingInput)
+    #expect(PaseoStatus.map(["status": "running", "pendingPermissions": [["id": "MOCK"]]]) == .waitingApproval)
+    #expect(PaseoStatus.map(["status": "closed"]) == .completed)
+    #expect(PaseoStatus.map(["status": "something-new"]) == .unknown)
+    #expect(PaseoStatus.map(["pendingPermissions": []]) == nil)
+    #expect(PaseoStatus.map([:]) == nil)
+}
+
+@Test(arguments: [true, false]) func paseoStatusRowsOnlyApprovalChanges(wiki: Bool) throws {
+    let f = try Fixture(), root = f.dir.path
+    var project = Policy.Project(root: root)
+    project.wiki = wiki ? nil : false
+    let gate = IngestGate(policy: Policy(projects: [project]))
+    let t0 = Date(timeIntervalSince1970: 1_000)
+    func snapshot(_ pid: String, _ provider: String, _ sid: String, at: Date, _ extra: [String: Any] = [:]) throws -> CommonEvent {
+        var agent: [String: Any] = ["id": pid, "provider": provider, "cwd": root, "status": "running",
+                                    "updatedAt": ISOTime.string(at), "persistence": ["provider": provider, "sessionId": sid]]
+        agent.merge(extra) { $1 }
+        let wire: [String: Any] = ["type": "agent_update", "payload": ["kind": "upsert", "agent": agent]]
+        var e = try gate.evaluate(agent: .paseo, stdin: JSONSerialization.data(withJSONObject: wire), now: t0.addingTimeInterval(100)).get()
+        e.origin = .devMock
+        #expect(e.eventType == .statusObserved && e.payload == ["observed_status": e.payload["observed_status"]!])
+        return e
+    }
+    for (pid, provider, sid) in [("MOCK-pa", "codex", "MOCK-a"), ("MOCK-pb", "codex", "MOCK-b"), ("MOCK-pc", "claude", "MOCK-c")] {
+        #expect(try f.store.insert(snapshot(pid, provider, sid, at: t0)))
+    }
+    let before = Dictionary(uniqueKeysWithValues: try f.store.sessions().map { ($0.sessionKey, $0) })
+    #expect(before.count == 3 && before.values.allSatisfy { $0.status == .running && $0.viaPaseo && $0.hasMockEvents })
+    // A repeated identical snapshot changes nothing; an older one cannot regress the row.
+    #expect(try !f.store.insert(snapshot("MOCK-pc", "claude", "MOCK-c", at: t0)))
+    #expect(try !f.store.insert(snapshot("MOCK-pc", "claude", "MOCK-c", at: t0.addingTimeInterval(-30), ["status": "idle"])))
+    try f.store.insert(snapshot("MOCK-pb", "codex", "MOCK-b", at: t0.addingTimeInterval(5), ["pendingPermissions": [["id": "MOCK"]]]))
+    let after = Dictionary(uniqueKeysWithValues: try f.store.sessions().map { ($0.sessionKey, $0) })
+    let changed = after.filter { before[$0.key] != $0.value }.map(\.key)
+    #expect(changed == ["codex:MOCK-b"])
+    #expect(after["codex:MOCK-b"]?.status == .waitingApproval)
+    // Status observations never enter the event ledger, stones or snap ranges.
+    #expect(try f.store.eventCount() == 0)
+    #expect(try f.snap.snap(projectId: ProjectIdentity.projectId(root: root)).status == .noop)
+    #expect(try f.store.db.query("SELECT count(*) AS n FROM paseo_links").first?.int("n") == 3)
+}
+
+@Test func wikiOffKeepsOnlyStatusFromHooks() throws {
+    let f = try Fixture(), root = f.dir.path
+    var project = Policy.Project(root: root)
+    project.wiki = false
+    let gate = IngestGate(policy: Policy(projects: [project]))
+    func hook(_ json: [String: Any]) -> Result<CommonEvent, DropReason> {
+        gate.evaluate(agent: .codex, stdin: try! JSONSerialization.data(withJSONObject: json))
+    }
+    let canary = "MOCK-CANARY-wiki-off"
+    let prompt = try hook(["session_id": "MOCK-a", "cwd": root, "hook_event_name": "UserPromptSubmit",
+                           "prompt": canary + " [결정 k] x 이유: y"]).get()
+    #expect(prompt.eventType == .statusObserved && prompt.payload == ["observed_status": "running"])
+    #expect(prompt.providerKeys.isEmpty)
+    let approval = try hook(["session_id": "MOCK-a", "cwd": root, "hook_event_name": "PermissionRequest", "tool_name": "Bash"]).get()
+    #expect(approval.payload == ["observed_status": "waiting_approval"])
+    // Events without an observable status are ignored rather than stored.
+    #expect(hook(["session_id": "MOCK-a", "cwd": root, "hook_event_name": "PreCompact"]) == .failure(.ignoredObservation))
+    // The spool boundary also carries nothing but the enumerated status.
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    let url = try spool.write(prompt)
+    #expect(!(try Data(contentsOf: url)).contains(Data(canary.utf8)))
+    #expect(spool.drain(into: f.store) == 0)
+    #expect(try f.store.eventCount() == 0 && f.store.sessions().first?.status == .running)
+    var forged = prompt
+    forged.payload["text"] = canary
+    forged.deliveryId = CommonEvent.newDeliveryId()
+    #expect(throws: (any Error).self) { try f.store.insert(forged) }
+    // Turning wiki storage back on restores normal collection.
+    let on = IngestGate(policy: Policy(projects: [.init(root: root)])).evaluate(agent: .codex,
+        stdin: try JSONSerialization.data(withJSONObject: ["session_id": "MOCK-a", "cwd": root, "hook_event_name": "UserPromptSubmit", "prompt": "MOCK"]))
+    #expect(try on.get().eventType == .promptSubmitted)
+}
+
+@Test func policyHidesRevokedSessionsButNotPaused() {
+    var project = Policy.Project(root: "/MOCK/Notch")
+    var p = Policy(projects: [project])
+    #expect(p.showsSession(agent: .codex, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch"))
+    #expect(p.showsSession(agent: .codex, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch/sub"))
+    #expect(!p.showsSession(agent: .codex, sessionId: "MOCK-a", projectRoot: "/MOCK/Other"))
+    p.paused = true
+    #expect(p.showsSession(agent: .codex, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch"))
+    p.sessionsDeny = ["codex:MOCK-a"]
+    #expect(!p.showsSession(agent: .codex, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch"))
+    #expect(p.showsSession(agent: .claude, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch"))
+    project.mode = .listedSessions
+    project.allowedSessions = ["claude:MOCK-b"]
+    p = Policy(projects: [project])
+    #expect(!p.showsSession(agent: .claude, sessionId: "MOCK-a", projectRoot: "/MOCK/Notch"))
+    #expect(p.showsSession(agent: .claude, sessionId: "MOCK-b", projectRoot: "/MOCK/Notch"))
+    project.excluded = true
+    p = Policy(projects: [project])
+    #expect(!p.showsSession(agent: .claude, sessionId: "MOCK-b", projectRoot: "/MOCK/Notch"))
+}
+
+@Test func paseoLinkUsesRealCLIShapes() throws {
+    // Row shape copied from the installed Paseo 0.20.2 CLI (`ls --json` row mapper, `permit ls --json`).
+    let f = try Fixture(), home = f.dir.path, root = home + "/Notch"
+    try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+    let policy = Policy(projects: [.init(root: root)])
+    func row(_ id: String, _ provider: String, status: String = "running", cwd: String = "~/Notch", _ extra: [String: Any] = [:]) -> [String: Any] {
+        ["id": id, "shortId": String(id.prefix(7)), "name": "MOCK title must not be stored", "provider": provider,
+         "thinking": "auto", "status": status, "cwd": cwd, "created": "just now", "createdAt": "2026-12-11T10:00:00.000Z",
+         "updatedAt": "2026-12-11T10:00:01.000Z", "lastUserMessageAt": NSNull(), "archivedAt": NSNull(),
+         "background": false, "labels": [:], "workspaceId": "MOCK-ws"].merging(extra) { $1 }
+    }
+    let list = [row("MOCK-aaaa1111", "codex/gpt-6.2-astra"), row("MOCK-bbbb2222", "codex"),
+                row("MOCK-cccc3333", "claude/opus", status: "idle"),
+                row("MOCK-dddd4444", "codex", cwd: "/MOCK/not-allowed"),
+                row("MOCK-eeee5555", "codex", ["archivedAt": "2026-12-11T09:00:00.000Z"])]
+    let permits: [[String: Any]] = [["id": "MOCK-req", "agentId": "MOCK-bbbb2222", "agentShortId": "MOCK-bb",
+                                     "name": "Bash", "description": "MOCK secret command text"]]
+    let r = try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: list), permits: JSONSerialization.data(withJSONObject: permits),
+                                   policy: policy, mock: true, home: home)
+    #expect(r.events.count == 3 && r.drops[.projectNotAllowed] == 1)
+    #expect(r.present == ["MOCK-aaaa1111", "MOCK-bbbb2222", "MOCK-cccc3333", "MOCK-dddd4444"])
+    let byId = Dictionary(uniqueKeysWithValues: r.events.map { ($0.providerKeys["paseo_id"]!, $0) })
+    #expect(byId["MOCK-aaaa1111"]?.agentType == .codex && byId["MOCK-aaaa1111"]?.sessionId == "paseo-MOCK-aaaa1111")
+    #expect(byId["MOCK-aaaa1111"]?.payload == ["observed_status": "running"] && byId["MOCK-aaaa1111"]?.projectRoot == root)
+    #expect(byId["MOCK-bbbb2222"]?.payload == ["observed_status": "waiting_approval"])
+    #expect(byId["MOCK-cccc3333"]?.agentType == .claude && byId["MOCK-cccc3333"]?.payload == ["observed_status": "idle"])
+    let encoded = String(decoding: try JSONEncoder().encode(r.events), as: UTF8.self)
+    #expect(!encoded.contains("MOCK title") && !encoded.contains("secret command") && !encoded.contains("Bash"))
+    // Empty listings and error-free empty permit output are valid; other shapes are rejected.
+    #expect(try PaseoLink.agents(from: Data("[]".utf8)).isEmpty)
+    #expect(throws: PaseoLink.PollError.unreadable) { try PaseoLink.agents(from: Data("{\"error\":{\"code\":\"X\"}}".utf8)) }
+    // Absent agents: only the vanished placeholder row becomes unknown; its last-seen time is kept.
+    for e in r.events { try f.store.insert(e) }
+    #expect(try f.store.sessions().count == 3)
+    let before = try f.store.sessions().first { $0.sessionId == "paseo-MOCK-bbbb2222" }?.lastEventAt
+    #expect(try f.store.markAbsentPaseoAgents(present: ["MOCK-aaaa1111", "MOCK-cccc3333"], origin: .devMock) == 1)
+    let after = try f.store.sessions().first { $0.sessionId == "paseo-MOCK-bbbb2222" }
+    #expect(after?.status == .unknown && after?.lastEventAt == before)
+    #expect(PaseoLink.Setting.load(from: f.dir).enabled == false)
+}
+
+@Test(arguments: [false, true]) func paseoAgentIdMergesHookAndListing(hookFirst: Bool) throws {
+    let f = try Fixture(), root = f.dir.path
+    let policy = Policy(projects: [.init(root: root)])
+    let gate = IngestGate(policy: policy)
+    let hook = try gate.evaluate(agent: .codex, stdin: JSONSerialization.data(withJSONObject:
+        ["session_id": "MOCK-native", "cwd": root, "hook_event_name": "PermissionRequest", "tool_name": "Bash"]),
+        now: Date(timeIntervalSince1970: 3_000), paseoAgentId: "MOCK-agent-1").get()
+    #expect(hook.providerKeys["paseo_id"] == "MOCK-agent-1")
+    let listing = try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: [
+        ["id": "MOCK-agent-1", "provider": "codex/gpt", "status": "running", "cwd": root]]),
+        permits: nil, policy: policy, mock: true, now: Date(timeIntervalSince1970: 3_010)).events
+    for e in hookFirst ? [hook] + listing : listing + [hook] { try f.store.insert(e) }
+    let rows = try f.store.sessions()
+    #expect(rows.count == 1)
+    #expect(rows.first?.sessionId == "MOCK-native" && rows.first?.viaPaseo == true)
+    // The newer Paseo observation (listing taken at t=3010) wins over the hook's approval wait (t=3000) only when it
+    // reached the native row; a placeholder created before the hook link stays hidden either way.
+    #expect(rows.first?.status == (hookFirst ? .running : .waitingApproval))
+    // A later Paseo observation always reaches the native row now that the link exists.
+    let later = try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: [
+        ["id": "MOCK-agent-1", "provider": "codex", "status": "idle", "cwd": root]]),
+        permits: nil, policy: policy, mock: true, now: Date(timeIntervalSince1970: 3_020)).events
+    for e in later { try f.store.insert(e) }
+    #expect(try f.store.sessions().map(\.status) == [.idle])
+    #expect(try f.store.eventCount() == 1)
+}
+
+@Test func paseoLinkRunsFakeCLIWithTimeout() throws {
+    let f = try Fixture()
+    let cli = f.dir.appendingPathComponent("MOCK-paseo")
+    func script(_ body: String) throws {
+        try ("#!/bin/sh\n" + body).write(to: cli, atomically: true, encoding: .utf8)
+        chmod(cli.path, 0o700)
+    }
+    try script("[ \"$*\" = \"ls -g --background --json\" ] && { echo '[]'; exit 0; }\n[ \"$*\" = \"permit ls --json\" ] && { echo '[]'; exit 0; }\nexit 9\n")
+    #expect(try PaseoLink.agents(from: PaseoLink.run(cli: cli, arguments: PaseoLink.listArguments)).isEmpty)
+    #expect(try PaseoLink.agents(from: PaseoLink.run(cli: cli, arguments: PaseoLink.permitArguments)).isEmpty)
+    #expect(throws: PaseoLink.PollError.exit(9)) { try PaseoLink.run(cli: cli, arguments: ["ls", "--json"]) }
+    try script("sleep 5\n")
+    #expect(throws: PaseoLink.PollError.timeout) { try PaseoLink.run(cli: cli, arguments: PaseoLink.listArguments, timeout: 0.3) }
+    #expect(throws: PaseoLink.PollError.cliMissing) { try PaseoLink.run(cli: f.dir.appendingPathComponent("none"), arguments: []) }
+}
+
+// MARK: project hook installer (temporary folders under build/tests only)
+
+private func installerFixture() throws -> (f: Fixture, installer: HookInstaller, project: String, home: String) {
+    let f = try Fixture()
+    let home = f.dir.appendingPathComponent("MOCK-home").path
+    let project = home + "/work/MOCK-project"
+    try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+    let installer = HookInstaller(support: f.dir.appendingPathComponent("Support"), helper: f.dir.appendingPathComponent("MOCK-inotch").path, home: home)
+    return (f, installer, project, home)
+}
+
+@Test(arguments: HookInstaller.Agent.allCases) func hookInstallerCreatesAndRemovesOnlyItsFile(agent: HookInstaller.Agent) throws {
+    let (_, installer, project, _) = try installerFixture()
+    let plan = try installer.plan(agent, project: project)
+    #expect(!plan.existed && plan.preservedHookGroups == 0 && !plan.alreadyInstalled)
+    #expect(plan.path == project + "/" + agent.relativePath)
+    try installer.apply(plan)
+    let written = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: plan.path))) as? [String: Any]
+    let hooks = try #require(written?["hooks"] as? [String: [[String: Any]]])
+    #expect(Set(hooks.keys) == Set(agent.adapter.events.keys))
+    #expect(hooks.values.allSatisfy { $0.count == 1 && HookInstaller.isOurs($0[0]) })
+    #expect(installer.installed(agent, project: project))
+    #expect(try installer.plan(agent, project: project).alreadyInstalled)
+    try installer.remove(agent, project: project)
+    #expect(!FileManager.default.fileExists(atPath: plan.path))
+    #expect(!FileManager.default.fileExists(atPath: (plan.path as NSString).deletingLastPathComponent))
+    #expect(try installer.loadRecords().isEmpty)
+}
+
+@Test func hookInstallerPreservesExistingSettingsAndBacksUp() throws {
+    let (_, installer, project, _) = try installerFixture()
+    let dir = project + "/.claude", path = dir + "/settings.local.json"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let original = #"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#
+    try Data(original.utf8).write(to: URL(fileURLWithPath: path))
+    let plan = try installer.plan(.claude, project: project)
+    #expect(plan.existed && plan.preservedHookGroups == 1)
+    let record = try installer.apply(plan)
+    let backup = try #require(record.backup)
+    #expect(try String(contentsOfFile: backup, encoding: .utf8) == original)
+    let after = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
+    #expect((after?["permissions"] as? [String: Any])?["allow"] as? [String] == ["Bash(ls)"])
+    #expect(((after?["hooks"] as? [String: Any])?["Stop"] as? [Any])?.count == 2)
+    // Re-planning after install neither duplicates groups nor drops the user's hook.
+    let again = try installer.plan(.claude, project: project)
+    #expect(again.alreadyInstalled && again.preservedHookGroups == 1)
+    try installer.remove(.claude, project: project)
+    let restored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? NSDictionary
+    let expected = try JSONSerialization.jsonObject(with: Data(original.utf8)) as? NSDictionary
+    #expect(restored == expected)
+}
+
+@Test func hookInstallerRefusesUnsafeTargets() throws {
+    let (f, installer, project, home) = try installerFixture()
+    // The home directory and its ancestors would make these the user-level settings files.
+    for refused in [home, (home as NSString).deletingLastPathComponent, "/", "relative/path", home + "/missing"] {
+        #expect(throws: HookInstaller.InstallError.projectNotAllowed) { try installer.plan(.codex, project: refused) }
+    }
+    // Invalid JSON is never overwritten.
+    try FileManager.default.createDirectory(atPath: project + "/.codex", withIntermediateDirectories: true)
+    try Data("{ not json".utf8).write(to: URL(fileURLWithPath: project + "/.codex/hooks.json"))
+    #expect(throws: HookInstaller.InstallError.unreadableSettings) { try installer.plan(.codex, project: project) }
+    // A file changed after the preview is not written.
+    try Data("{}".utf8).write(to: URL(fileURLWithPath: project + "/.codex/hooks.json"))
+    let plan = try installer.plan(.codex, project: project)
+    try Data(#"{"description":"edited"}"#.utf8).write(to: URL(fileURLWithPath: project + "/.codex/hooks.json"))
+    #expect(throws: HookInstaller.InstallError.changedSincePreview) { try installer.apply(plan) }
+    #expect(try String(contentsOfFile: project + "/.codex/hooks.json", encoding: .utf8) == #"{"description":"edited"}"#)
+    // A symlinked settings directory is refused.
+    let other = f.dir.appendingPathComponent("elsewhere").path
+    try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: project + "/.claude", withDestinationPath: other)
+    #expect(throws: HookInstaller.InstallError.unsafePath) { try installer.plan(.claude, project: project) }
+}
+
+@Test func hookCommandFailsOpenAndPassesStdin() throws {
+    let (f, installer, _, _) = try installerFixture()
+    func run(_ command: String) throws -> (Int32, String) {
+        let p = Process(), out = Pipe(), input = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", command]
+        p.standardOutput = out; p.standardInput = input
+        try p.run()
+        input.fileHandleForWriting.write(Data("{\"MOCK\":1}".utf8)); try input.fileHandleForWriting.close()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+    // Helper missing (app moved): exit 0 and no output, so the agent is neither blocked nor fed context.
+    #expect(try run(installer.command(for: .codex)) == (0, ""))
+    // Helper present: receives the agent name, the support path, the marker and stdin.
+    let helper = f.dir.appendingPathComponent("MOCK-inotch")
+    try "#!/bin/sh\nprintf '%s|%s|%s|' \"$*\" \"$INOTCH_SUPPORT\" \"$INOTCH_HOOK\"; cat\n".write(to: helper, atomically: true, encoding: .utf8)
+    chmod(helper.path, 0o700)
+    let (code, output) = try run(installer.command(for: .claude))
+    #expect(code == 0 && output == "ingest --agent claude|\(f.dir.appendingPathComponent("Support").path)|infinity-notch|{\"MOCK\":1}")
+}
+
+
+// MARK: self-review regressions (2026-12-11)
+
+@Test func ambiguousPaseoAgentIdIsNotMerged() throws {
+    let f = try Fixture(), root = f.dir.path
+    let policy = Policy(projects: [.init(root: root)])
+    let gate = IngestGate(policy: policy)
+    func hook(_ sid: String, _ t: Double) throws -> CommonEvent {
+        try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject:
+            ["session_id": sid, "cwd": root, "hook_event_name": "UserPromptSubmit", "prompt": "MOCK"]),
+            now: Date(timeIntervalSince1970: t), paseoAgentId: "MOCK-parent").get()
+    }
+    try f.store.insert(hook("MOCK-parent-native", 1_000))
+    try f.store.insert(hook("MOCK-child-native", 1_010))   // nested `claude -p` inherits the same PASEO_AGENT_ID
+    for e in try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: [["id": "MOCK-parent", "provider": "claude", "status": "idle", "cwd": root]]),
+                                    permits: nil, policy: policy, mock: true, now: Date(timeIntervalSince1970: 1_020)).events {
+        try f.store.insert(e)
+    }
+    let rows = Dictionary(uniqueKeysWithValues: try f.store.sessions().map { ($0.sessionId, $0.status) })
+    // Ambiguous: neither native row takes the Paseo status; the Paseo agent stays visible as its own row.
+    #expect(rows == ["MOCK-parent-native": .running, "MOCK-child-native": .running, "paseo-MOCK-parent": .idle])
+}
+
+@Test func paseoListingUsesObservationTime() throws {
+    let f = try Fixture(), root = f.dir.path
+    let now = Date(timeIntervalSince1970: 10_000)
+    for e in try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: [
+        ["id": "MOCK-a", "provider": "codex", "status": "idle", "cwd": root, "updatedAt": ISOTime.string(Date(timeIntervalSince1970: 1_000))]]),
+        permits: nil, policy: Policy(projects: [.init(root: root)]), mock: true, now: now).events {
+        try f.store.insert(e)
+    }
+    #expect(try f.store.sessions().first?.lastEventAt == now)
+}
+
+@Test func hookInstallerRefusesNonArrayEventValues() throws {
+    let (_, installer, project, _) = try installerFixture()
+    try FileManager.default.createDirectory(atPath: project + "/.codex", withIntermediateDirectories: true)
+    let original = #"{"hooks":{"Stop":{"oops":"not an array"}}}"#
+    try Data(original.utf8).write(to: URL(fileURLWithPath: project + "/.codex/hooks.json"))
+    #expect(throws: HookInstaller.InstallError.unreadableSettings) { try installer.plan(.codex, project: project) }
+    #expect(throws: HookInstaller.InstallError.unreadableSettings) { try installer.remove(.codex, project: project) }
+    #expect(try String(contentsOfFile: project + "/.codex/hooks.json", encoding: .utf8) == original)
+}
+
+@Test func executablePathIsAbsoluteAndExists() throws {
+    let path = try #require(HookInstaller.currentExecutablePath())
+    #expect(path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path))
+}
+
+@Test func notchListFailsClosedWithoutPolicy() {
+    let row = SessionInfo(sessionKey: "codex:MOCK", agentType: .codex, sessionId: "MOCK", projectId: "p", projectRoot: "/MOCK/Notch",
+                          status: .running, lastEventAt: nil, lastPrompt: "MOCK", unsnappedCount: 0, hasMockEvents: true, contextUsage: nil)
+    #expect(Policy.visibleSessions([row], policy: nil).isEmpty)
+    #expect(Policy.visibleSessions([row], policy: Policy(projects: [.init(root: "/MOCK/Notch")])) == [row])
+    #expect(Policy.visibleSessions([row], policy: Policy(projects: [.init(root: "/MOCK/Other")])).isEmpty)
+}
+
+@Test func unconfirmedRuleForPaseoRows() {
+    func row(_ id: String, _ status: SessionStatus, via: Bool = true) -> SessionInfo {
+        SessionInfo(sessionKey: "codex:" + id, agentType: .codex, sessionId: id, projectId: "p", projectRoot: "/MOCK",
+                    status: status, lastEventAt: nil, lastPrompt: nil, unsnappedCount: 0, viaPaseo: via, hasMockEvents: true, contextUsage: nil)
+    }
+    let placeholder = row("paseo-MOCK", .running), native = row("MOCK-native", .running)
+    #expect(PaseoLink.unconfirmed(placeholder, linkEnabled: false, linkStale: false))   // link off: no live claim
+    #expect(!PaseoLink.unconfirmed(placeholder, linkEnabled: true, linkStale: false))
+    #expect(PaseoLink.unconfirmed(placeholder, linkEnabled: true, linkStale: true))
+    #expect(!PaseoLink.unconfirmed(native, linkEnabled: false, linkStale: false))       // hooks still report it
+    #expect(PaseoLink.unconfirmed(native, linkEnabled: true, linkStale: true))
+    #expect(!PaseoLink.unconfirmed(row("paseo-MOCK", .completed), linkEnabled: false, linkStale: true))
+    #expect(!PaseoLink.unconfirmed(row("MOCK-direct", .running, via: false), linkEnabled: true, linkStale: true))
+}
+
+@Test func paseoTimeoutDoesNotHangOnInheritedPipe() throws {
+    let f = try Fixture()
+    let cli = f.dir.appendingPathComponent("MOCK-paseo-hang")
+    // A grandchild keeps stdout open long after the CLI itself is gone.
+    try "#!/bin/sh\n(sleep 20) &\nsleep 20\n".write(to: cli, atomically: true, encoding: .utf8)
+    chmod(cli.path, 0o700)
+    let start = Date()
+    #expect(throws: PaseoLink.PollError.timeout) { try PaseoLink.run(cli: cli, arguments: PaseoLink.listArguments, timeout: 0.5) }
+    #expect(Date().timeIntervalSince(start) < 3)
+}
+
+// MARK: increment 68 — freshness, spool cap
+
+@Test func staleLiveStatusIsNotClaimed() {
+    func row(_ status: SessionStatus, seen: Double?) -> SessionInfo {
+        SessionInfo(sessionKey: "codex:MOCK", agentType: .codex, sessionId: "MOCK", projectId: "p", projectRoot: "/MOCK",
+                    status: status, lastEventAt: seen.map(Date.init(timeIntervalSince1970:)), lastPrompt: nil,
+                    unsnappedCount: 0, hasMockEvents: true, contextUsage: nil)
+    }
+    let now = Date(timeIntervalSince1970: 100_000), env: [String: String] = [:]
+    #expect(!SessionFreshness.stale(row(.running, seen: 100_000 - 599), now: now, environment: env))
+    #expect(SessionFreshness.stale(row(.running, seen: 100_000 - 601), now: now, environment: env))
+    // A long tool run and a user away from the keyboard are normal.
+    #expect(!SessionFreshness.stale(row(.toolExecuting, seen: 100_000 - 3_000), now: now, environment: env))
+    #expect(SessionFreshness.stale(row(.toolExecuting, seen: 100_000 - 3_700), now: now, environment: env))
+    #expect(!SessionFreshness.stale(row(.waitingApproval, seen: 100_000 - 40_000), now: now, environment: env))
+    #expect(SessionFreshness.stale(row(.waitingInput, seen: 100_000 - 44_000), now: now, environment: env))
+    // Finished or unknown rows make no live claim; a live row never seen is not claimed either.
+    for status in [SessionStatus.completed, .error, .disconnected, .unknown] {
+        #expect(!SessionFreshness.stale(row(status, seen: 0), now: now, environment: env))
+    }
+    #expect(SessionFreshness.stale(row(.running, seen: nil), now: now, environment: env))
+    #expect(SessionFreshness.stale(row(.running, seen: 100_000 - 3), now: now, environment: ["INOTCH_STALE_RUNNING": "2"]))
+    #expect(!SessionFreshness.stale(row(.running, seen: 100_000 - 3), now: now, environment: ["INOTCH_STALE_RUNNING": "-1"]))
+}
+
+@Test func spoolRefusesBeyondLimitWithoutDeleting() throws {
+    let f = try Fixture()
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"), limit: 2)
+    let first = try spool.write(f.event("MOCK 1", at: 1)), second = try spool.write(f.event("MOCK 2", at: 2))
+    #expect(throws: Spool.Full.self) { try spool.write(f.event("MOCK 3", at: 3)) }
+    // Compare names: the Korean project path differs in Unicode normalization between the two URL sources.
+    #expect(spool.pending().map(\.lastPathComponent) == [first, second].map(\.lastPathComponent))
+    // Draining makes room again.
+    #expect(spool.drain(into: f.store) == 0 && spool.pending().isEmpty)
+    _ = try spool.write(f.event("MOCK 4", at: 4))
+    #expect(Spool.maxPending == 5_000 && DropReason(rawValue: "spool_full") == .spoolFull)
+}
+
+@Test func projectExportCopiesOnlyThatProject() throws {
+    let f = try Fixture()
+    try f.store.insert(f.event("[결정 storage] SQLite를 쓴다 이유: 로컬 조회", at: 100))
+    var other = f.event("MOCK 다른 프로젝트 요청", at: 110)
+    other.sessionId = "MOCK_other"; other.projectId = "p_other"; other.projectRoot = "/MOCK_Other"
+    try f.store.insert(other)
+    #expect(try f.save().status == .verified)
+    #expect(try f.snap.snap(projectId: "p_other").status == .verified)
+    let slug = try #require(try f.store.project("p_mock")?.slug)
+    try Data("내 메모".utf8).write(to: f.brain.appendingPathComponent("wiki/projects/\(slug).notes.md"))
+    let out = f.dir.appendingPathComponent("out")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let before = try brainHashes(f.brain)
+    let result = try ProjectExport.export(store: f.store, brain: f.brain, projectId: "p_mock", to: out, now: Date(timeIntervalSince1970: 200))
+    #expect(result.snapshots == 1 && result.skipped.isEmpty && result.files >= 5)
+    #expect(try brainHashes(f.brain) == before)   // the Brain is untouched
+    let listing = try JSONSerialization.jsonObject(with: Data(contentsOf: result.folder.appendingPathComponent("export.json"))) as? [String: Any]
+    let files = try #require(listing?["files"] as? [[String: Any]])
+    let paths = Set(files.compactMap { $0["path"] as? String })
+    #expect(paths.contains("wiki/projects/\(slug).md") && paths.contains("wiki/projects/\(slug).notes.md"))
+    #expect(paths.contains { $0.hasPrefix("raw/codex/MOCK_local/") } && paths.contains { $0.hasSuffix("/handoff.md") })
+    // Nothing owned by the other project is copied (its page, handoff, raw file, generation).
+    let otherSlug = try #require(try f.store.project("p_other")?.slug)
+    #expect(!paths.contains { $0.contains("MOCK_other") || $0.contains("/\(otherSlug).") || $0.hasPrefix("handoffs/\(otherSlug)/") })
+    #expect(paths.filter { $0.hasPrefix("snapshots/") && $0.hasSuffix("manifest.json") }.count == 1)
+    for file in files {
+        let data = try Data(contentsOf: result.folder.appendingPathComponent(file["path"] as! String))
+        #expect(Hashing.sha256Hex(data) == file["sha256"] as? String)
+    }
+    #expect(listing?["containsMock"] as? Bool == true)
+    // Refusals: into the Brain, unknown project, project without a snap.
+    #expect(throws: ProjectExport.ExportError.badDestination) { try ProjectExport.export(store: f.store, brain: f.brain, projectId: "p_mock", to: f.brain) }
+    #expect(throws: ProjectExport.ExportError.badDestination) { try ProjectExport.export(store: f.store, brain: f.brain, projectId: "p_mock", to: f.brain.appendingPathComponent("wiki")) }
+    #expect(throws: ProjectExport.ExportError.unknownProject) { try ProjectExport.export(store: f.store, brain: f.brain, projectId: "p_none", to: out) }
+    #expect(throws: ProjectExport.ExportError.destinationExists) {
+        try ProjectExport.export(store: f.store, brain: f.brain, projectId: "p_mock", to: out, now: Date(timeIntervalSince1970: 200))
+    }
+}
+
+private func brainHashes(_ brain: URL) throws -> [String: String] {
+    var out: [String: String] = [:]
+    guard let walker = FileManager.default.enumerator(atPath: brain.path) else { return out }
+    for case let item as String in walker where !item.hasPrefix("memory.db") {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: brain.appendingPathComponent(item).path, isDirectory: &isDir), !isDir.boolValue {
+            out[item] = Hashing.sha256Hex(try Data(contentsOf: brain.appendingPathComponent(item)))
+        }
+    }
+    return out
+}

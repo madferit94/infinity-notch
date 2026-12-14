@@ -1,0 +1,165 @@
+{
+  "label": "개발용 예시(MOCK)",
+  "cases": [
+    {
+      "id": "d01",
+      "text": "연장전 슈팅은 별도로 집계하기로 했습니다. 이유는 정규시간과 분모가 다릅니다.",
+      "role": "user",
+      "statement": "연장전 슈팅은 별도로 집계하기로 했습니다",
+      "reason": "정규시간과 분모가 다릅니다"
+    },
+    {
+      "id": "d02",
+      "text": "결측 좌표는 보간하지 않기로 했어요.",
+      "role": "user",
+      "statement": "결측 좌표는 보간하지 않기로 했어요"
+    },
+    {
+      "id": "d03",
+      "text": "표본 차이 때문에, 관중 수는 주간 합계로 내기로 정했습니다.",
+      "role": "user",
+      "statement": "관중 수는 주간 합계로 내기로 정했습니다",
+      "reason": "표본 차이 때문에"
+    },
+    {
+      "id": "d04",
+      "text": "득점 집계는 UTC로 고정하기로 결정했습니다.",
+      "role": "user",
+      "statement": "득점 집계는 UTC로 고정하기로 결정했습니다"
+    },
+    {
+      "id": "d05",
+      "text": "We chose a weekly rollup because match days vary.",
+      "role": "user",
+      "statement": "We chose a weekly rollup",
+      "reason": "match days vary"
+    },
+    {
+      "id": "d06",
+      "text": "I decided to preserve the original clock.",
+      "role": "user",
+      "statement": "I decided to preserve the original clock"
+    },
+    {
+      "id": "d07",
+      "text": "We agreed to retain extra time.",
+      "role": "user",
+      "statement": "We agreed to retain extra time"
+    },
+    {
+      "id": "d08",
+      "text": "We decided not to count warmups because they precede kickoff.",
+      "role": "user",
+      "statement": "We decided not to count warmups",
+      "reason": "they precede kickoff"
+    },
+    {
+      "id": "b01",
+      "text": "결론은 이렇다. 골키퍼 패스도 분모에 포함한다. 표본 선택 편향을 피하기 위해서다.",
+      "role": "user",
+      "statement": "골키퍼 패스도 분모에 포함한다",
+      "reason": "표본 선택 편향을 피하기 위해서다"
+    },
+    {
+      "id": "b02",
+      "text": "유효 슈팅만 넣겠습니다. 그래야 시즌별 기준이 같습니다.",
+      "role": "user",
+      "statement": "유효 슈팅만 넣겠습니다",
+      "reason": "그래야 시즌별 기준이 같습니다"
+    },
+    {
+      "id": "b03",
+      "text": "Final decision: We will publish totals by half because it keeps stoppage time comparable.",
+      "role": "user",
+      "statement": "We will publish totals by half",
+      "reason": "it keeps stoppage time comparable"
+    },
+    {
+      "id": "b04",
+      "text": "두 안을 검토했습니다. 승부차기는 빼기로 했습니다. 이유는 중복 집계되기 때문입니다.",
+      "role": "user",
+      "statement": "승부차기는 빼기로 했습니다",
+      "reason": "중복 집계되기 때문입니다"
+    },
+    {
+      "id": "n01",
+      "text": "원정 경기만 보기로 했나요?",
+      "role": "user"
+    },
+    {
+      "id": "n02",
+      "text": "If we chose a shorter window, would it help?",
+      "role": "user"
+    },
+    {
+      "id": "n03",
+      "text": "We might discard empty bins.",
+      "role": "user"
+    },
+    {
+      "id": "n04",
+      "text": "We decided to use ten buckets. That decision is withdrawn.",
+      "role": "user"
+    },
+    {
+      "id": "n05",
+      "text": "빈 경기는 빼기로 했습니다. 정정합니다. 아직 미정입니다.",
+      "role": "user"
+    },
+    {
+      "id": "n06",
+      "text": "The guide says “We chose a local clock.”",
+      "role": "user"
+    },
+    {
+      "id": "n07",
+      "text": "\n    We decided to hide the training rows.",
+      "role": "user"
+    },
+    {
+      "id": "n08",
+      "text": "우리 팀에서는 아직 기준선을 정하지 않았습니다.",
+      "role": "user"
+    },
+    {
+      "id": "n09",
+      "text": "I decided to erase the source map.",
+      "role": "assistant"
+    },
+    {
+      "id": "n10",
+      "text": "다음 문장을 번역해 주세요.\n로그를 지우기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "n11",
+      "text": "We haven't agreed to hide empty groups.",
+      "role": "user"
+    },
+    {
+      "id": "n12",
+      "text": "점유율 창을 넓히는 방안을 논의 중입니다.",
+      "role": "user"
+    },
+    {
+      "id": "s01",
+      "text": "다른 프로젝트에서는 경기 영상을 공개하기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "s02",
+      "text": "가상의 축구단은 골대 너비를 바꾸기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "s03",
+      "text": "문법 교재 속 등장인물은 출전을 포기하기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "s04",
+      "text": "The rival team decided to remove its goalkeeper.",
+      "role": "user"
+    }
+  ]
+}

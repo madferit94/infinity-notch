@@ -1,0 +1,177 @@
+import SwiftUI
+import InfinityCore
+
+final class BrainHomeModel: ObservableObject {
+    private unowned let panel: PanelModel
+    @Published private(set) var policy = Policy()
+    @Published private(set) var root: String?
+    @Published private(set) var page: ContextResult?
+    @Published private(set) var questions: [BrainReviewQuestion] = []
+    @Published private(set) var reviewing = false
+    @Published private(set) var source: BrainCitation?
+    @Published private(set) var stone: Stone?
+    @Published private(set) var records: [BrainStoneRecord]?
+    @Published var selected: String?
+    @Published var searchText = ""
+    @Published private(set) var localExample: String?
+    @Published private(set) var receipts: [String] = []
+    @Published var terminal = false
+    @Published var note = ""
+    private var revision = 0
+    private(set) var pageRevision = 0
+    private var lastRequestedRoot: String?
+    private var displayedDiskPolicy: Policy?
+    init(panel: PanelModel) { self.panel = panel }
+    var projects: [Policy.Project] { policy.projects.filter { $0.excluded != true } }
+    var scope: Policy.Project? { projects.first { $0.root == root } }
+    var entry: BrainEntry? { page?.entries.first { $0.id == selected } }
+
+    func reload(root preferred: String? = nil) {
+        revision += 1
+        pageRevision += 1
+        let ticket = pageRevision, desired = preferred ?? root ?? lastRequestedRoot
+        lastRequestedRoot = desired
+        if preferred != nil && preferred != root { selected = nil; stone = nil; terminal = false; reviewing = false; searchText = "" }
+        records = nil
+        page = nil; questions = []; source = nil; receipts = []; note = ""
+        panel.withStorage { [weak self] engine in
+            let disk = Result { try Policy.current(at: engine.paths.policy) }
+            do {
+                let diskPolicy = try disk.get()
+                let (policy, example) = try engine.homePolicy(from: diskPolicy)
+                let projects = policy.projects.filter { $0.excluded != true }
+                let scope = projects.first { $0.root == desired } ?? projects.first
+                let result = try scope.flatMap { try engine.coordinator?.context(project: $0, policy: policy) }
+                let questions = result?.review.questions ?? []
+                let receipts = scope.map { ReceptionReport.load(paths: engine.paths).lines(for: $0.root) } ?? []
+                DispatchQueue.main.async {
+                    guard let self, self.pageRevision == ticket else { return }
+                    self.displayedDiskPolicy = diskPolicy
+                    self.lastRequestedRoot = scope?.root ?? desired
+                    self.localExample = example; self.receipts = receipts
+                    if self.root != scope?.root || scope?.textMode != .scanned { self.searchText = ""; self.reviewing = false }
+                    self.policy = policy; self.root = scope?.root; self.page = result; self.questions = questions
+                    if self.entry == nil { self.selected = nil }
+                    if let stone = self.stone, self.selected == nil, scope?.root == desired { self.showStone(stone) }
+                    else if scope?.root != desired { self.stone = nil }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.pageRevision == ticket else { return }
+                    self.displayedDiskPolicy = try? disk.get()
+                    self.policy = Policy(); self.root = nil; self.localExample = nil
+                    self.selected = nil; self.stone = nil; self.searchText = ""; self.reviewing = false
+                    self.note = "검증된 기록을 읽을 수 없습니다."
+                }
+            }
+        }
+    }
+
+    func checkDisplayedPolicy(_ disk: Policy?, revision: Int) {
+        if revision == pageRevision && displayedDiskPolicy != disk { reload() }
+    }
+
+    func choose(_ id: String?, reviewing: Bool = false) {
+        revision += 1
+        self.reviewing = reviewing; selected = id; source = nil; terminal = false; stone = nil; records = nil; note = ""
+    }
+    func showStone(_ value: Stone) {
+        guard page != nil else { return }
+        choose(nil)
+        stone = value
+        guard value != .space, value != .mind, let snapshot = page?.snapshot else { records = []; return }
+        loadStone(value, snapshot: snapshot, delivery: nil)
+    }
+    func showStoneSource(_ id: String) {
+        guard let stone, let snapshot = page?.snapshot else { return }
+        loadStone(stone, snapshot: snapshot, delivery: id)
+    }
+    private func loadStone(_ stone: Stone, snapshot: String, delivery: String?) {
+        guard let root else { return }
+        revision += 1
+        let ticket = revision
+        panel.withStorage { [weak self] engine in
+            do {
+                let policy = try engine.homePolicy().policy
+                guard let scope = policy.projects.first(where: { $0.root == root }), let snap = engine.coordinator
+                else { throw ContextError.denied }
+                let records = try snap.stoneRecords(stone, project: scope, policy: policy, snapshot: snapshot, delivery: delivery)
+                DispatchQueue.main.async {
+                    guard let self, self.revision == ticket else { return }
+                    if delivery == nil { self.records = records }
+                    else if let item = records.first { self.source = item.citation }
+                    else { self.reload() }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.revision == ticket else { return }
+                    self.records = []; self.source = nil; self.note = "허용 범위와 원본 기록을 확인할 수 없습니다."
+                }
+            }
+        }
+    }
+    func showSource(_ id: String) {
+        guard let root, let snapshot = page?.snapshot else { return }
+        revision += 1
+        let ticket = revision
+        panel.withStorage { [weak self] engine in
+            do {
+                let policy = try engine.homePolicy().policy
+                guard let scope = policy.projects.first(where: { $0.root == root }),
+                      let result = try engine.coordinator?.context(project: scope, policy: policy, snapshot: snapshot, citation: id),
+                      let entry = result.entries.first,
+                      let found = entry.citations.first(where: { $0.id == id }) ?? entry.linkedRuns?.first(where: { $0.id == id })?.citation
+                else { throw ContextError.sourceMissing }
+                DispatchQueue.main.async { guard self?.revision == ticket else { return }; self?.source = found }
+            } catch {
+                DispatchQueue.main.async { guard self?.revision == ticket else { return }; self?.reload() }
+            }
+        }
+    }
+
+    func closeSource() { revision += 1; source = nil }
+    func setRead(_ allowed: Bool) {
+        guard let root, localExample != root else { return }
+        panel.updatePolicy { policy in
+            if let i = policy.projects.firstIndex(where: { $0.root == root && $0.excluded != true }) {
+                policy.projects[i].terminalReadAllowed = allowed
+            }
+        }
+    }
+    func copyGuide(to board: NSPasteboard = .general) {
+        copyCommand(to: board) { helper, project in
+            TerminalGuide.text(helper: helper, paths: RuntimePaths(), project: project)
+        }
+    }
+    func copyQuestion(_ question: BrainReviewQuestion, to board: NSPasteboard) {
+        guard scope?.textMode == .scanned, let snapshot = page?.snapshot,
+              questions.contains(where: { $0.id == question.id }) else { note = "질문을 다시 열어 주세요."; return }
+        copyCommand(to: board) { helper, project in
+            TerminalGuide.question(helper: helper, paths: RuntimePaths(), project: project, snapshot: snapshot, id: question.id)
+        }
+    }
+    private func copyCommand(to board: NSPasteboard, make: (String, String) -> String) {
+        guard let scope, scope.terminalReadAllowed == true,
+              let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch"),
+              FileManager.default.isExecutableFile(atPath: helper.path) else { note = "조회 도구를 확인하세요."; return }
+        board.clearContents()
+        note = board.setString(make(helper.path, ProjectIdentity.projectId(root: scope.root)), forType: .string) ? "현재 터미널 대화에 붙여 넣으세요." : "복사 실패"
+    }
+    func openFiles() { NSWorkspace.shared.activateFileViewerSelecting([RuntimePaths().brain.appendingPathComponent("wiki")]) }
+}
+
+extension PanelModel {
+    func openBrainHome(queryBoard: NSPasteboard = .general) {
+        if homeWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 680),
+                styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
+            w.title = "Infinity Wiki"; w.minSize = NSSize(width: 740, height: 490)
+            w.isReleasedWhenClosed = false; w.appearance = NSAppearance(named: .darkAqua)
+            w.contentView = NSHostingView(rootView: BrainHomeView(home: home, panel: self, queryBoard: queryBoard))
+            w.center(); homeWindow = w
+        }
+        home.reload(root: current?.session.projectRoot)
+        homeWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}

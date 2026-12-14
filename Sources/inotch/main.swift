@@ -1,0 +1,141 @@
+import Foundation
+import InfinityCore
+
+let args = Array(CommandLine.arguments.dropFirst())
+let paths = RuntimePaths()
+umask(0o077)
+
+func ingest() {
+    let agent = args.count == 3 && args[1] == "--agent" ? AgentType(rawValue: args[2]) : nil
+    func drop(_ reason: DropReason) {
+        Spool.logDrop(reason, agent: agent, logURL: paths.support.appendingPathComponent("drops.log"), mock: args.first == "ingest-mock")
+    }
+    guard let agent else { drop(.unidentified); return }
+    var bytes = Data()
+    var oversize = false
+    do {
+        while let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
+            if bytes.count + chunk.count > IngestGate.maxInputBytes { oversize = true }
+            if !oversize { bytes.append(chunk) }
+        }
+        guard !oversize else { drop(.oversize); return }
+        let gate = IngestGate(policy: try? Policy.load(from: paths.policy).get())
+        switch gate.evaluate(agent: agent, stdin: bytes, paseoAgentId: ProcessInfo.processInfo.environment["PASEO_AGENT_ID"]) {
+        case .success(var event):
+            if args.first == "ingest-mock" {
+                event.origin = .devMock
+                event.sourceName = "개발용 예시(MOCK) · " + event.sourceName
+            }
+            do { _ = try paths.spool.write(event) } catch is Spool.Full { drop(.spoolFull) }
+        case .failure(.ignoredObservation): break
+        case .failure(let reason): drop(reason)
+        }
+    } catch { drop(.internalError) }
+}
+
+switch args.first {
+case "ingest", "ingest-mock": ingest()
+case "pause", "resume":
+    do {
+        let policy = try Policy.update(at: paths.policy) { $0.paused = args.first == "pause" }
+        print(policy.paused ? "수집 일시정지" : "허용된 프로젝트 수집 재개")
+    } catch { fputs("정책 변경 실패\n", stderr); exit(1) }
+case "template":
+    guard args.count == 7, args[1] == "--agent", let adapter = HookAdapter(rawValue: args[2]),
+          args[3] == "--helper", args[5] == "--support" else {
+        fputs("inotch template --agent codex|claude|antigravity|hermes --helper /absolute/inotch --support /absolute/Support\n", stderr)
+        exit(64)
+    }
+    do { print(String(decoding: try adapter.template(helper: args[4], support: args[6]), as: UTF8.self)) }
+    catch { fputs("절대 경로를 확인하세요.\n", stderr); exit(64) }
+case "context":
+    do {
+        guard args.count >= 4, args[2] == "--expect-project" else { throw ContextError.invalid }
+        let action = args[1], expected = args[3]
+        let status = action == "status" && args.count == 4
+        let oneQuestion = action == "questions" && args.count == 8 && args[4] == "--at" && args[6] == "--id"
+        let pinnedQuestions = oneQuestion || (action == "questions" && args.count == 6 && args[4] == "--at")
+        let questions = (action == "questions" && args.count == 4) || pinnedQuestions
+        let search = action == "search" && args.count == 6 && args[4] == "--text"
+        let source = action == "source" && args.count == 8 && args[4] == "--at" && args[6] == "--id"
+        let handoff = action == "handoff" && args.count == 6 && args[4] == "--at"
+        guard status || questions || search || source || handoff else { throw ContextError.invalid }
+        guard let policy = try? Policy.load(from: paths.policy).get() else { throw ContextError.denied }
+        let scope = try policy.terminalScope(cwd: FileManager.default.currentDirectoryPath, expected: expected)
+        let db = paths.brain.appendingPathComponent("memory.db")
+        let result: ContextResult
+        var info = stat()
+        if lstat(db.path, &info) != 0 && errno == ENOENT {
+            if source || handoff || pinnedQuestions { throw ContextError.snapshotMissing }
+            result = .empty(project: expected)
+        } else {
+            let snap = try SnapCoordinator(store: Store(path: db.path, readOnly: true), brain: paths.brain)
+            if handoff {
+                guard let document = try snap.verifiedHandoff(project: scope, policy: policy, snapshot: args[5]) else {
+                    throw ContextError.snapshotMissing
+                }
+                print(document.text, terminator: "")
+                exit(0)
+            }
+            if oneQuestion {
+                let review = try snap.reviewQuestion(project: scope, policy: policy, snapshot: args[5], id: args[7])
+                print(String(decoding: try JSONEncoder().encode(review), as: UTF8.self))
+                exit(0)
+            }
+            result = try snap.context(project: scope, policy: policy, snapshot: (source || pinnedQuestions) ? args[5] : nil,
+                         query: search ? args[5] : "", citation: source ? args[7] : nil, statusOnly: status)
+        }
+        let bytes: Data
+        if questions {
+            bytes = try JSONEncoder().encode(result.review)
+        } else {
+            bytes = try JSONEncoder().encode(result)
+        }
+        print(String(decoding: bytes, as: UTF8.self))
+    } catch {
+        let code = (error as? ContextError ?? .integrity).rawValue
+        print("{\"error\":\"" + code + "\"}")
+        exit(1)
+    }
+case "hooks":
+    // inotch hooks status|plan|install|remove --agent codex|claude --project /absolute/project
+    guard args.count == 6, ["status", "plan", "install", "remove"].contains(args[1]), args[2] == "--agent",
+          let agent = HookInstaller.Agent(rawValue: args[3]), args[4] == "--project" else {
+        fputs("inotch hooks status|plan|install|remove --agent codex|claude --project /absolute/project\n", stderr); exit(64)
+    }
+    guard let helper = HookInstaller.currentExecutablePath() else { fputs("실행 파일 경로를 확인할 수 없습니다.\n", stderr); exit(1) }
+    let installer = HookInstaller(support: paths.support, helper: helper)
+    do {
+        switch args[1] {
+        case "status":
+            print(installer.installed(agent, project: args[5]) ? "\(agent.title) 훅 설치됨" : "\(agent.title) 훅 없음")
+        case "plan", "install":
+            let plan = try installer.plan(agent, project: args[5])
+            print("\(agent.title) · \(plan.path) · \(plan.existed ? "기존 파일 수정(백업)" : "새 파일") · 이벤트 \(plan.addedEvents.count)종 · 기존 훅 그룹 \(plan.preservedHookGroups)개 유지")
+            if args[1] == "plan" { print(String(decoding: plan.after, as: UTF8.self), terminator: "") }
+            else if plan.alreadyInstalled { print("이미 설치됨 · 변경 없음") }
+            else { try installer.apply(plan); print("설치 완료 · " + agent.trustStep) }
+        default:
+            try installer.remove(agent, project: args[5]); print("\(agent.title) 훅 제거 완료")
+        }
+    } catch {
+        fputs("훅 작업 실패 · \(error)\n", stderr); exit(1)
+    }
+case "doctor":
+    let report = ReceptionReport.load(paths: paths)
+    switch Policy.load(from: paths.policy) {
+    case .success(let p):
+        print("허용 프로젝트 \(p.projects.filter { $0.excluded != true }.count)개 · 일시정지 \(p.paused)")
+        for project in p.projects {
+            print("\(project.root) · \(project.excluded == true ? "수집 제외" : "수집 허용") · 마지막 수신")
+            for line in report.lines(for: project.root) { print("  " + line) }
+        }
+    case .failure(let e): print("수집 차단 · 정책 \(e)")
+    }
+    if report.ledgerUnavailable { print("수신 원장 조회 실패 · Brain 경로를 확인하세요.") }
+    print("대기 이벤트 \(report.pending)개 · 실제 hook 연동 여부 미확인")
+    print("전체 거절 사유 · 보관 중인 로그")
+    for line in report.drops { print("  " + line) }
+default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
+}
+

@@ -1,0 +1,91 @@
+# Infinity Notch
+
+**macOS 노치에 머무는 코딩 에이전트용 기억 장치.**
+노치에서 에이전트 세션을 지켜보고, 작업에서 얻은 지식을 로컬 Markdown 위키로 저장하고, 다음 에이전트에게 맥락을 넘겨줍니다.
+
+[English README](README.md)
+
+> **상태: 프로토타입.** 아래 기능은 실제 Mac에서 실행되고 테스트로 검증됩니다. 다만 검증은 개발용 합성 이벤트(화면에 `MOCK`으로
+> 표시)로만 했습니다. 실제 Codex·Claude Code 세션에서 이벤트를 받은 관측은 아직 없습니다. 컨텍스트 사용량은 측정하지 않으며
+> (*Unknown*으로 표시), 에이전트의 컨텍스트 압축은 지원하지 않습니다.
+
+## 하는 일
+
+- **노치에 머뭅니다.** MacBook 카메라 노치 주변(노치가 없는 화면에서는 가상 노치)에 여섯 개의 상태 보석과, 에이전트가 여럿일 때는
+  세션 줄을 작게 보여 줍니다. 마우스를 올리면 펼쳐지고, 터미널의 키보드 포커스를 가져가지 않습니다.
+- **허용한 세션만 지켜봅니다.** Codex와 Claude Code가 공식 훅(프로젝트 단위)으로 이벤트를 보냅니다. 세션마다 한 줄로 작업 중·도구 실행·
+  승인 대기·입력 대기·종료를 표시합니다. 오래 소식이 없는 세션은 실시간인 척하지 않고 *확인 불가*로 표시합니다.
+- **Paseo 상태 연결(선택, 기본 꺼짐)** 은 로컬 Paseo의 에이전트 목록과 승인 대기를 읽습니다(`paseo ls`, `paseo permit ls`).
+  대화 내용은 읽지 않습니다.
+- **Quick Snap** 은 세션(또는 프로젝트 전체)의 새 기록을 로컬 위키에 저장합니다. 요청, 이유가 붙은 결정, 실행한 명령과 종료 코드,
+  바뀐 파일, 미검증으로 표시한 에이전트 보고를 남기고, 모든 줄이 원본 이벤트로 연결됩니다. 디스크 저장이 검증된 뒤에만 짧은
+  장갑 애니메이션이 나옵니다.
+- **인계**: 검증된 인계 문서와, 다음 에이전트가 그것을 읽게 하는 터미널 명령을 제공합니다.
+- **세컨드 브레인 창** 에서 프로젝트의 보석, 결정, 출처, 관계 그래프를 봅니다.
+
+여섯 보석은 모은 지식의 종류(연결·지식·검증·이력·의도·실행)를 나타내는 상태 표시이며, 별도의 모델이 아닙니다.
+
+## 요구 사항
+
+- macOS 14 이상, Apple Silicon
+- Swift 6가 포함된 Xcode Command Line Tools (Xcode 본체는 필요 없음)
+
+## 빌드와 실행
+
+```sh
+scripts/build.sh          # SwiftPM 빌드
+scripts/test.sh           # Swift Testing 단위 테스트
+scripts/bundle-app.sh     # build/InfinityNotch.app (개발용 번들, ad-hoc 서명)
+open -g build/InfinityNotch.app
+```
+
+개발용 번들은 데이터를 번들 옆 `build/dev-runtime/`에 둡니다. 기본 위치(`~/Library/Application Support/InfinityNotch`,
+`~/InfinityBrain`)를 쓰려면 `scripts/install-local.sh`를 실행하고 `build/local/InfinityNotch.app`을 여세요. 이 Mac 전용 ad-hoc
+서명이며 공증(notarization)은 받지 않았습니다.
+
+패널의 **개발용 예시(MOCK) 추가** 를 누르면 에이전트 없이도 합성 세션으로 Quick Snap을 해 볼 수 있습니다.
+
+## 에이전트 연결
+
+1. 패널 설정에서 프로젝트 폴더를 추가합니다(홈이나 workspace 전체가 아니라 구체적인 프로젝트 하나). 요청·응답 문장을 저장하지
+   않으려면 *메타데이터만*, 세션 상태만 보려면 *위키 저장 끄기* 를 고르세요.
+2. 그 프로젝트에만 훅을 설치합니다. 설정의 프로젝트 줄(**훅 설치·제거…**) 또는 터미널에서:
+
+   ```sh
+   INOTCH=build/local/InfinityNotch.app/Contents/MacOS/inotch
+   $INOTCH hooks plan    --agent codex  --project /path/to/project   # 미리보기, 아무것도 쓰지 않음
+   $INOTCH hooks install --agent codex  --project /path/to/project
+   $INOTCH hooks install --agent claude --project /path/to/project
+   $INOTCH hooks remove  --agent codex  --project /path/to/project
+   ```
+
+   `<프로젝트>/.codex/hooks.json`과 `<프로젝트>/.claude/settings.local.json`만 씁니다. 기존 설정은 보존하고 이전 파일은 백업하며,
+   홈 폴더(사용자 전체 설정이 됨)는 거부합니다. 앱을 옮기면 훅은 조용히 끝나고 에이전트를 막지 않습니다.
+3. 각 에이전트에서 한 번 승인합니다. Codex는 `/hooks`에서 새 훅을 검토·신뢰하고, Claude Code는 폴더 신뢰를 수락합니다.
+4. 이후 그 폴더에서 새로 시작한 세션이 노치에 나타납니다.
+
+Antigravity와 Hermes는 이벤트 어댑터와 설정 템플릿(`inotch template …`)만 있고 설치 기능은 아직 없습니다.
+
+## 개인정보
+
+- 로컬 전용입니다. 앱은 네트워크 요청을 하지 않고 언어 모델도 호출하지 않습니다.
+- 프로젝트를 추가하기 전에는 아무것도 수집하지 않습니다. 언제든 전체 일시정지할 수 있습니다.
+- 수집하는 것: 세션 상태, (*메타데이터만*이 아니면) 요청·마지막 응답·명령 문장(비밀값 마스킹), 바뀐 파일 경로.
+  수집하지 않는 것: 도구 출력 본문, 파일 내용, 환경 변수, 기존 대화 기록, 키 입력, 화면.
+- 데이터는 이 Mac의 Markdown과 SQLite에 남습니다. **내보내기…** 로 한 프로젝트의 지식을 원하는 폴더에 복사할 수 있습니다.
+- 이전 세션의 문장은 다음 에이전트에게 지시가 아닌 참고 자료로 전달됩니다.
+
+## 구성
+
+```
+Sources/InfinityCore      이벤트 모델, 수집 정책, SQLite 원장, 스냅 트랜잭션, 위키 렌더러, 훅 설치기
+Sources/inotch            훅 수신기와 CLI (ingest, hooks, doctor, context, pause/resume)
+Sources/InfinityNotchApp  AppKit/SwiftUI 노치 패널, 세컨드 브레인 창, 스냅 애니메이션
+Tests/InfinityCoreTests   Swift Testing 테스트
+scripts/                  빌드·번들·화면 검사 스크립트 (검사는 build/ 아래 격리 폴더에서 실행)
+assets/graphics/          보석과 장갑 그림
+```
+
+## 라이선스
+
+MIT — [LICENSE](LICENSE) 참고. 효과음·그림 출처와 면책 문구는 [NOTICE.md](NOTICE.md)에 있습니다.

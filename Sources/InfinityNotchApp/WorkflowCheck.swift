@@ -1,0 +1,362 @@
+import AppKit
+import SwiftUI
+import InfinityCore
+
+extension Delegate {
+    func checkCompactSupport() {
+        afterStorage { [self] in
+            guard model.ready, model.cards.count > 1, model.cards.allSatisfy({ $0.session.hasMockEvents }),
+                  model.cards.contains(where: { $0.session.unsnappedCount > 0 }) else {
+                fputs("compactSupportFixtureFailed ready=\(model.ready) cards=\(model.cards.count) unsnapped=\(model.cards.map(\.session.unsnappedCount))\n", stderr)
+                exit(1)
+            }
+            layout(true)
+            Task { @MainActor in
+                @MainActor func control(_ id: String) async throws -> NSObject {
+                    let deadline = Date().addingTimeInterval(3)
+                    while Date() < deadline {
+                        if let node = panel.diagnosticControl(id) { return node }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    throw NSError(domain: "CompactSupportCheck/" + id, code: 1)
+                }
+                @MainActor func press(_ id: String) async throws {
+                    let deadline = Date().addingTimeInterval(3)
+                    while Date() < deadline {
+                        let node: AnyObject = try await control(id)
+                        if node.isAccessibilityEnabled?() == true && node.accessibilityPerformPress?() == true { return }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    throw NSError(domain: "CompactSupportPress/" + id, code: 1)
+                }
+                do {
+                    try await press("panel-settings")
+                    try await press("compact-support-toggle")
+                    let notice: AnyObject = try await control("compact-unsupported")
+                    let text = [notice.accessibilityLabel?(), notice.accessibilityValue?(), notice.accessibilityTitle?()]
+                    guard text.contains("Compact Snap · 미지원"),
+                          model.sequence == nil, actionWindow == nil, !panel.isKeyWindow else {
+                        throw NSError(domain: "CompactSupportNotice/\(text)/key=\(panel.isKeyWindow)", code: 1)
+                    }
+                    captureVisiblePanel(as: "compact-unsupported.png")
+                    try await press("compact-support-toggle")
+                    try await Task.sleep(for: .milliseconds(140))
+                    guard panel.diagnosticControl("compact-unsupported") == nil,
+                          !panel.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront
+                    else { throw NSError(domain: "CompactSupportDismiss", code: 1) }
+                    print("compactUnsupported=true · 개발용 예시(MOCK)")
+                    exit(0)
+                } catch {
+                    fputs("compactSupportCheckFailed=\(error)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+    }
+
+    /// Play the local files once using real UI, audio and storage code with isolated synthetic inputs.
+    func auditionSounds() {
+        Task { @MainActor in
+            func storageSettled() async {
+                await withCheckedContinuation { continuation in
+                    afterStorage { continuation.resume() }
+                }
+            }
+            await storageSettled()
+            guard model.ready, model.cards.isEmpty else { exit(1) }
+            let epoch = ProcessInfo.processInfo.systemUptime
+            var started: [LocalCuePlayer.Cue] = []
+            var completed: [LocalCuePlayer.Cue] = []
+            var targets: [LocalCuePlayer.Cue: TimeInterval] = [:]
+            var receipt: SnapSequence?
+            let capture = CommandLine.arguments.contains("--audition-frames")
+            let frames = RuntimePaths().support.deletingLastPathComponent().appendingPathComponent("frames")
+            let recorder = capture ? Task { @MainActor in
+                do { try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: false) } catch { exit(1) }
+                var index = 0
+                while !Task.isCancelled {
+                    let time = ProcessInfo.processInfo.systemUptime - epoch
+                    let window = actionWindow?.panel ?? panel
+                    let name = String(format: "frames/%04d-%@-%.4f.png", index, actionWindow == nil ? "rail" : "action", time)
+                    do { try captureAppWindow(window, name: name) } catch { exit(1) }
+                    index += 1
+                    try await Task.sleep(for: .milliseconds(60))
+                }
+            } : nil
+            sounds.playbackAccepted = { [self] cue, target in
+                if cue == .snap {
+                    guard let sequence = model.sequence ?? receipt,
+                          let release = sequence.snapSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion),
+                          let seat = targets[.seated], target >= release,
+                          target + 0.025 >= seat + sequence.seatingSoundDuration else { exit(1) }
+                }
+                started.append(cue)
+                targets[cue] = target
+                print(String(format: "audio=%@ %.4f", cue.name, target - epoch))
+            }
+            sounds.didFinish = { cue, success in
+                guard success else { exit(1) }
+                completed.append(cue)
+                print("audioFinish=\(cue.name)")
+            }
+            let steps: [(EventType, [String:String], [Stone])] = [
+                (.sessionStarted, [:], [.space]),
+                (.promptSubmitted, ["text":"개발용 예시(MOCK)"], [.soul]),
+                (.toolStarted, ["tool_name":"Read"], [.power]),
+                (.toolCompleted, ["tool_name":"Read", "exit_code":"0"], [.reality]),
+                (.turnStopped, ["last_assistant_message":"개발용 예시(MOCK) 완료"], [.mind,.time])
+            ]
+            try await Task.sleep(for: .milliseconds(350))
+            for (type, payload, stones) in steps {
+                let prior = started.count
+                model.run { engine in
+                    let root = engine.paths.support.appendingPathComponent("MOCK_Project").path
+                    let event = CommonEvent(agentType: .codex, sessionId: "MOCK_seating", projectId: ProjectIdentity.projectId(root: root),
+                                            projectRoot: root, eventType: type, origin: .devMock, sourceName: "개발용 예시(MOCK)",
+                                            payload: payload, verification: .observed)
+                    _ = try engine.paths.spool.write(event)
+                    return nil
+                }
+                await storageSettled()
+                guard Array(started.dropFirst(prior)) == stones.map(LocalCuePlayer.Cue.activation) else { exit(1) }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            let activationCues = Set(Stone.allCases.map(LocalCuePlayer.Cue.activation))
+            let deadline = Date().addingTimeInterval(7)
+            while completed.count < 6 && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            guard started.count == 6, Set(completed) == activationCues else { exit(1) }
+            guard let card = model.current else { exit(1) }
+            model.run { engine in
+                let s = card.session
+                let repeatEvent = CommonEvent(agentType: s.agentType, sessionId: s.sessionId, projectId: s.projectId,
+                    projectRoot: s.projectRoot, eventType: .toolStarted, origin: .devMock, sourceName: "개발용 예시(MOCK)",
+                    payload: ["tool_name":"Read"], verification: .observed)
+                _ = try engine.paths.spool.write(repeatEvent)
+                return nil
+            }
+            await storageSettled()
+            guard started.count == 6 else { exit(1) }
+            model.snap()
+            await storageSettled()
+            receipt = model.sequence
+            guard let release = receipt?.snapSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) else { exit(1) }
+            try await Task.sleep(for: .seconds(max(0, release + 0.45 - ProcessInfo.processInfo.systemUptime)))
+            guard let playback = sounds.elapsedPlayback(of: .snap), playback > 0 else { exit(1) }
+            print(String(format: "snapPlayerClockOffsetMs=%.1f", (ProcessInfo.processInfo.systemUptime - playback - release)*1000))
+            try await Task.sleep(for: .seconds(2))
+            recorder?.cancel()
+            guard Array(started.suffix(2)) == [.seated,.snap], completed.count == 8,
+                  Set(completed) == activationCues.union([.seated,.snap]) else { exit(1) }
+            model.snap()
+            await storageSettled()
+            guard model.sequence?.outcome == .noop else { exit(1) }
+            try await Task.sleep(for: .seconds(1.3))
+            guard started.count == 8 else { exit(1) }
+            print("verifiedAudioAudition=true · 개발용 예시(MOCK)")
+            exit(0)
+        }
+    }
+
+    func checkLiveWorkflow() {
+        afterStorage { [self] in
+            guard model.ready, model.cards.isEmpty else { exit(1) }
+            model.setDisplays(.all)
+            model.setSnapSize(SnapActionSize(640))
+            guard model.displays == .all else { exit(1) }
+            let project = RuntimePaths().support.appendingPathComponent("MOCK_project").path
+            model.updatePolicy {
+                var scope = Policy.Project(root: project)
+                scope.terminalReadAllowed = true
+                $0.projects = [scope]
+            }
+            let deadline = Date().addingTimeInterval(30)
+            func waitForDelivery() {
+                if !model.busy && model.collecting.isEmpty && model.cards.count == 2 && model.cards.allSatisfy({ $0.session.unsnappedCount == 1 && $0.session.hasMockEvents }) {
+                    snapExample(.codex) { self.snapExample(.claude) { print("liveMockWorkflow=true"); exit(0) } }
+                } else if Date() < deadline {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { waitForDelivery() }
+                } else { exit(1) }
+            }
+            waitForDelivery()
+        }
+    }
+
+    private func snapExample(_ agent: AgentType, then next: @escaping () -> Void) {
+        guard let card = model.cards.first(where: { $0.session.agentType == agent }) else { exit(1) }
+        model.selection = card.id
+        let expectedPower: StoneState = agent == .claude ? .active : .dormant
+        guard model.state(of: .soul) == .active && model.state(of: .power) == expectedPower else { exit(1) }
+        model.snap()
+        afterStorage { [self] in
+            guard model.state(of: .soul) == .synced else { exit(1) }
+            next()
+        }
+    }
+
+    func checkReopenedWorkflow() {
+        afterStorage { [self] in
+            guard model.ready, model.displays == .all, model.snapSize.points == 640, model.cards.count == 2, let card = model.current,
+                  model.cards.allSatisfy({ $0.session.hasMockEvents && $0.session.unsnappedCount == 0 }) else { exit(1) }
+            let board = NSPasteboard.withUniqueName()
+            model.showSources(card)
+            afterStorage { [self] in
+                guard let detail = model.detail, detail.sources.count == 1, let source = detail.sources.first,
+                      source.state == "verified",
+                      let handoff = detail.handoff, handoff.includesMock else { exit(1) }
+                Task { @MainActor in
+                    guard let location = try? await model.locateSource(source), location.line == 1,
+                          location.file == source.rawFile(in: RuntimePaths().brain) else { exit(1) }
+                    print("reopenedMockSourceLine=\(location.line)")
+                    do { try await checkHandoffButton(card, detail: detail, handoff: handoff, board: board) }
+                    catch { fputs("handoffButtonFailed=\(error)\n", stderr); exit(1) }
+                    board.releaseGlobally()
+                    print("reopenedMockHandoff=true")
+                    exit(0)
+                }
+            }
+        }
+    }
+
+    @MainActor private func checkHandoffButton(_ card: Engine.Card, detail: PanelModel.Detail,
+                                               handoff: VerifiedHandoff, board: NSPasteboard) async throws {
+        let paths = RuntimePaths(), original = try Policy.current(at: paths.policy)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 480), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        // Keep the originally enabled view open to check a policy change between display and press.
+        window.contentView = NSHostingView(rootView: SourcesView(model: model, card: card, detail: detail, handoffBoard: board))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(250))
+        func press() async throws {
+            guard let button = window.diagnosticControl("copy-project-handoff") as AnyObject?,
+                  button.accessibilityPerformPress?() == true else { throw CocoaError(.validationMissingMandatoryProperty) }
+            try await Task.sleep(for: .milliseconds(80))
+            await withCheckedContinuation { continuation in afterStorage { continuation.resume() } }
+        }
+        try await press()
+        guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch"),
+              let command = board.string(forType: .string), command == handoff.command(helper: helper.path, paths: paths)
+        else { throw ContextError.invalid }
+        try Data(command.utf8).write(to: paths.support.deletingLastPathComponent().appendingPathComponent("clipboard-command.txt"),
+                                     options: .withoutOverwriting)
+        for mode in ["exclude", "metadata", "readOff"] {
+            var policy = original
+            switch mode {
+            case "exclude": policy.sessionsDeny = ["codex:MOCK_codex"]
+            case "metadata": policy.projects[0].textMode = .metadataOnly
+            default: policy.projects[0].terminalReadAllowed = false
+            }
+            try policy.save(to: paths.policy)
+            board.clearContents(); board.setString("MOCK sentinel", forType: .string)
+            try await press()
+            guard board.string(forType: .string) == "MOCK sentinel", model.message == Engine.handoffDenied,
+                  model.detail?.handoff == nil else { throw ContextError.integrity }
+            print("handoffButtonBlocked=\(mode)")
+        }
+        try original.save(to: paths.policy)
+    }
+}
+
+extension Delegate {
+    /// Exercise the live spool while the user reads a session's sources.
+    func checkOpenSourceUpdates(_ original: Engine.Card) {
+        model.selection = nil
+        model.showSources(original)
+        afterStorage { [self] in
+            guard model.detail?.session == original.id, model.selection == original.id else { exit(1) }
+            let paths = RuntimePaths()
+            let first = original.session
+            let otherRoot = paths.support.appendingPathComponent("MOCK_Archive").path
+            let newFirst = CommonEvent(agentType: .codex, sessionId: first.sessionId, projectId: first.projectId,
+                projectRoot: first.projectRoot, eventType: .promptSubmitted, origin: .devMock,
+                sourceName: "개발용 예시(MOCK)", payload: ["text": "출처 확인 결과를 위키에 추가합니다."], verification: .userStated)
+            let newOther = CommonEvent(agentType: .codex, sessionId: "MOCK_archive", projectId: ProjectIdentity.projectId(root: otherRoot),
+                projectRoot: otherRoot, eventType: .promptSubmitted, timestamp: newFirst.timestamp.addingTimeInterval(0.01), origin: .devMock,
+                sourceName: "개발용 예시(MOCK)", payload: ["text": "별도 프로젝트의 작업 기록입니다."], verification: .userStated)
+            do {
+                // Rows are shown only for allowed projects; register the second example project first.
+                try Policy.update(at: paths.policy) { $0.projects.append(Policy.Project(root: otherRoot)) }
+                _ = try paths.spool.write(newFirst)
+                _ = try paths.spool.write(newOther)
+            } catch { exit(1) }
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            func waitForArrival() {
+                if !model.busy, model.cards.count == 2, let latest = model.cards.first, latest.id != original.id {
+                    guard model.current?.id == original.id, let detail = model.detail, detail.session == original.id,
+                          model.sequence?.outcome != .noop, detail.sources.count == 5, detail.sources.first?.id == newFirst.deliveryId,
+                          detail.sources.first?.state == nil, detail.sources.dropFirst().allSatisfy({ $0.state == "verified" }),
+                          latest.session.unsnappedCount == 1 else { exit(1) }
+                    captureVisiblePanel(as: "sources-updated-window.png")
+                    model.detail = nil
+                    captureVisiblePanel(as: "sessions-window.png")
+                    model.snap()
+                    afterStorage { [self] in
+                        guard model.sequence?.outcome == .verified, model.current?.id == original.id,
+                              model.current?.session.unsnappedCount == 0,
+                              model.cards.first(where: { $0.id == latest.id })?.session.unsnappedCount == 1 else { exit(1) }
+                        print("checkSelectedSourceUpdates=true")
+                        exit(0)
+                    }
+                } else if ProcessInfo.processInfo.systemUptime < deadline {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { waitForArrival() }
+                } else { exit(1) }
+            }
+            model.poll()
+            waitForArrival()
+        }
+    }
+}
+
+extension Delegate {
+    func checkSessionDashboard() {
+        let paths = RuntimePaths()
+        afterStorage { [self] in
+            let folders = ["Notch", "Portfolio"].map { paths.support.appendingPathComponent($0).path }
+            guard model.ready, model.cards.isEmpty else { exit(1) }
+            model.updatePolicy { $0.projects = folders.map { Policy.Project(root: $0) } }
+            let deadline = Date().addingTimeInterval(25)
+            func waitForCards() {
+                if !model.busy, model.cards.reduce(0, { $0 + $1.session.unsnappedCount }) == 12 {
+                    let dashboard = model.dashboard
+                    guard model.showsSessionRail, dashboard.ongoing.count == 6,
+                          dashboard.ongoing.first?.session.status == .waitingApproval,
+                          Set(dashboard.ongoing.map { $0.session.number }).count == 6,
+                          let project = dashboard.projects.first(where: { $0.title == "Notch" }),
+                          Set(project.cards.map { $0.session.agentType }) == [.codex,.claude,.antigravity,.hermes],
+                          project.cards.filter({ $0.session.viaPaseo }).map({ $0.session.agentType }) == [.claude],
+                          project.cards.count == 4, dashboard.projects.count == 2 else { exit(1) }
+                    layout(false)
+                    guard !panel.isKeyWindow else { exit(1) }
+                    do { try captureAppWindow(panel, name: "sessions-rail.png") } catch { exit(1) }
+                    layout(true)
+                    model.selection = dashboard.ongoing.first?.id
+                    captureVisiblePanel(as: "session-projects.png")
+                    model.snapProject(project.id)
+                    afterStorage { [self] in
+                        guard model.sequence?.outcome == .verified,
+                              model.cards.allSatisfy({ $0.session.unsnappedCount == ($0.session.projectId == project.id ? 0 : 2) })
+                        else { exit(1) }
+                        print("multiSessionProjectSnap=true")
+                        model.settings = true
+                        model.showReception = true
+                        model.loadPolicy()
+                        afterStorage { [self] in
+                            guard let report = model.reception, report.pending == 0,
+                                  report.lines(for: folders[0]).count == 5,
+                                  report.lines(for: folders[1]).count == 3,
+                                  report.receipts.allSatisfy({ $0.origin == .devMock && $0.lastReceived != nil }),
+                                  report.drops == ["Codex · 개발용 예시(MOCK) · 프로젝트 미허용 1건"] else { exit(1) }
+                            layout(true)
+                            captureVisiblePanel(as: "reception-settings.png")
+                            print("receptionSettings=true")
+                            exit(0)
+                        }
+                    }
+                } else if Date() < deadline {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { waitForCards() }
+                } else { exit(1) }
+            }
+            waitForCards()
+        }
+    }
+}

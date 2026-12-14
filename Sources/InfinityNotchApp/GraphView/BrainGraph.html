@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src file:">
+<title>관계 그래프</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0d1020;--side:#13162a;--line:#303551;--text:#f2f2fa;--muted:#b8bdd3;--brass:#a7a8ff}
+body{background:var(--bg);color:var(--text);font:14px -apple-system,BlinkMacSystemFont,sans-serif;margin:0;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}button:focus-visible{outline:2px solid #f3d297;outline-offset:3px}button:disabled{opacity:.35;cursor:default}
+header{height:57px;flex:none;display:flex;align-items:center;gap:12px;padding:0 24px;border-bottom:1px solid #373954;background:linear-gradient(110deg,#242840,#191c32 45%,#151729)}
+.mark{color:#b5aeff;font:500 38px/1 -apple-system,sans-serif;letter-spacing:-4px;margin-right:4px;text-shadow:0 2px 1px #050605}
+.brand{font-weight:670;font-size:16px}.slash{color:#777063}.project-name{color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#mock{margin-left:auto;color:#c8ba9d;font-size:12px;white-space:nowrap}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(244px,27%,318px);flex:1;min-height:0}
+section{position:relative;isolation:isolate;min-width:0;display:flex;flex-direction:column;background:radial-gradient(ellipse at 65% 18%,#26234588,transparent 58%),radial-gradient(#666ab44f .8px,transparent 1px) 0 0/18px 18px,#101426}
+.heading{padding:22px 26px 0 32px}.title-row{display:flex;align-items:center;gap:10px}h1,h2,h3,p{margin:0}
+h1{font-size:28px;font-weight:620;letter-spacing:-.07em;color:#f4efe4}#summary{color:#cecabd;font-size:12px;margin-top:7px}.notice{font-size:13px;color:#efcc90;margin-top:8px}
+#stage{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;cursor:grab}#stage.dragging{cursor:grabbing}
+#stage::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--cast,#78aff3) 9%,transparent),transparent 60%)}
+canvas,#nodes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.project{--tint:#dac398}
+.decision{--tint:#f6d475;--shade:#976225;--cut:polygon(3% 37%,25% 8%,73% 4%,97% 28%,94% 66%,60% 97%,31% 89%,3% 64%)}
+.todo{--tint:#c09bff;--shade:#653692;--cut:polygon(3% 69%,13% 38%,91% 0,69% 32%,96% 37%,27% 100%,31% 64%)}
+.session{--tint:#b9c5cf}
+.point{--size:44px;position:absolute;left:0;top:0;width:146px;height:46px;margin:-23px 0 0 -73px;appearance:none;padding:0;overflow:visible;pointer-events:auto;outline:0}
+.point.session{--size:32px}.point[aria-current=true]{--size:78px;z-index:1}
+.dot{display:grid;place-items:center;position:relative;width:var(--size);height:var(--size);isolation:isolate;flex:none;pointer-events:none}
+.point .dot{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
+.dot::before{content:"";position:absolute;inset:-24%;z-index:-1;background:radial-gradient(ellipse,color-mix(in srgb,var(--tint) 20%,transparent),transparent 67%)}
+.entity{position:relative;display:inline-grid;place-items:center;width:1em;height:.73em;flex:none;color:var(--tint);background:#222730;border:1.5px solid currentColor;border-radius:.12em;font-size:calc(var(--size,20px) * .72)}
+.entity.folder::before{content:"";position:absolute;left:-1.5px;bottom:100%;width:44%;height:.12em;border:1.5px solid currentColor;border-bottom:0;border-radius:.09em .12em 0 0;background:#222730}
+.entity.terminal::after{content:"›_";font:600 .65em/.8 ui-monospace,monospace;letter-spacing:-.08em}
+.legend .entity,.rel .entity{font-size:14px}
+.rel .entity{position:absolute;left:0;top:1.05em}
+.gem{display:block;position:relative;width:88%;height:88%;filter:drop-shadow(0 2px 2px #030606b3);transform:rotate(-5deg)}
+.gem img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.gem::before{content:"";position:absolute;inset:4%;clip-path:var(--cut);background:conic-gradient(from 27deg at 43% 43%,var(--tint),var(--shade) 15%,#fff1d5 29%,var(--tint) 35%,var(--shade) 55%,#221f2e 66%,var(--tint) 83%,#f4ece2)}
+.gem.loaded::before{display:none}.gem img[hidden]{display:none}
+.mount{display:none;position:absolute;inset:0;isolation:isolate;clip-path:polygon(30% 0,72% 0,100% 28%,100% 72%,70% 100%,28% 100%,0 72%,0 29%);background:conic-gradient(from -31deg,#6c5635,#ecd4a0 11%,#947a50 21%,#463a2e 39%,#b29b6c 55%,#594735 72%,#bba176 88%,#6c5635)}
+.mount::before,.mount::after{position:absolute;content:"";clip-path:inherit}.mount::before{inset:2px;background:conic-gradient(from 18deg,#49423a,#151b20 23%,#50463a 48%,#1c1f20 68%,#73624b 90%,#49423a)}
+.mount::after{inset:10%;background:radial-gradient(ellipse at 58% 34%,#434241,#191e22 60%,#080b0c);box-shadow:inset 0 2px 6px #000}
+.point[aria-current=true] .mount,.specimen .mount{display:block}.point[aria-current=true] .gem,.specimen .gem{width:71%;height:71%}
+.caption{position:absolute;top:calc(50% + var(--size)/2 + 4px);left:50%;transform:translateX(-50%);width:max-content;max-width:100%;padding:2px 5px;border-radius:3px;background:#14182ce8;color:#f0eee9;font-size:12px;font-weight:540;text-align:center;line-height:1.32;word-break:keep-all;overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.point[aria-current=true] .caption{font-weight:680}.point:focus-visible{outline:0}.point:focus-visible .caption{outline:2px solid var(--brass);outline-offset:2px}.point:hover .caption{color:var(--tint)}
+footer{position:relative;border-top:1px solid #373954;background:#15192bee;display:flex;align-items:center;gap:15px;padding:9px 22px;min-height:47px}
+.legend{display:inline-flex;gap:5px;align-items:center;font-size:11px;color:#d0ccc3;white-space:nowrap}.legend .gem{width:14px;height:14px}
+.controls{display:flex;align-items:center;margin-left:auto;gap:3px}.tool{border:1px solid #45433d;border-radius:5px;padding:4px 9px;font-size:12px;background:#222526;min-width:30px}.tool:hover:not(:disabled){background:#383631}
+#pagebar{display:flex;align-items:center;gap:6px;margin-left:auto}#pagebar[hidden]{display:none}.pages{font-size:12px;color:var(--muted)}
+aside{background:var(--side);border-left:1px solid #373954;display:flex;flex-direction:column;min-height:0}#inspector{overflow:auto;padding:0 22px 24px;flex:1;overflow-wrap:anywhere}
+.specimen{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:124px;padding:16px 2px 16px 0;margin-bottom:21px;border-bottom:1px solid #373954;isolation:isolate}
+.specimen::before{content:"";position:absolute;inset:0 -22px;z-index:-1;background:radial-gradient(ellipse at 96% 45%,color-mix(in srgb,var(--tint) 13%,transparent),transparent 65%),linear-gradient(130deg,#24263c,#1a1e33 60%,#1e2238)}
+.specimen .dot{--size:74px;transform:rotate(6deg);filter:drop-shadow(0 4px 4px #080909)}
+.specimen h2{font:580 22px/1.2 -apple-system,sans-serif;color:#dcdaf5;letter-spacing:-.04em;margin:5px 0}
+.type{font-size:12px;color:var(--tint);font-weight:620}h2{word-break:keep-all;font-size:22px;letter-spacing:-.045em;line-height:1.4;margin:0 0 12px}.detail{color:#cfcbc1;line-height:1.6;white-space:pre-wrap}
+.status{display:inline-block;color:#e2cfaa;background:#35312a;border-radius:3px;font-size:11px;padding:3px 7px;margin-bottom:10px}
+h3{font-size:12px;font-weight:600;color:#bdb7a9;border-top:1px solid var(--line);padding-top:18px;margin:20px 0 8px}
+.rel{display:block;text-align:left;width:100%;border-bottom:1px solid #303333;padding:10px 15px 10px 21px;position:relative;line-height:1.5;font-size:13px}
+.rel .gem{width:13px;height:13px;position:absolute;top:13px;left:0}.rel:after{content:"›";position:absolute;right:2px;top:50%;transform:translateY(-50%);color:#b3a993}.rel:hover{background:#242727}
+blockquote{margin:9px 0 5px;color:#e2ddd5;border-left:2px solid #99726c;padding-left:9px;line-height:1.55;font-size:13px;white-space:pre-wrap}
+.meta{font-size:11px;color:#b3afa6;line-height:1.5}.nav{display:flex;gap:6px;padding:12px 22px;border-top:1px solid var(--line)}
+#empty{position:absolute;left:12%;right:12%;top:43%;text-align:center;color:var(--muted);line-height:1.7}
+@media(max-width:830px){.heading{padding:15px 17px 0}.point{width:106px;margin-left:-53px;--size:33px}.point.session{--size:25px}.point[aria-current=true]{--size:58px}.caption{font-size:11px}footer{padding:8px 10px;gap:6px}#inspector{padding:0 16px 16px}.specimen{min-height:104px}.specimen .dot{--size:58px}}
+</style>
+<header><span class="mark" aria-hidden="true">∞</span><span class="brand">세컨드 브레인</span><span class="slash">/</span><span id="projectName" class="project-name"></span><span id="mock"></span></header>
+<main><section aria-label="그래프 탐색"><div class="heading"><div class="title-row"><h1>관계 그래프</h1><div id="pagebar" hidden><button class="tool" id="prev" aria-label="이전 묶음">‹</button><span class="pages" id="pages"></span><button class="tool" id="next" aria-label="다음 묶음">›</button></div></div><p id="summary"></p><p class="notice" id="notice" hidden>저장 검증이 끝나면 새 관계를 볼 수 있습니다.</p></div>
+<div id="stage"><canvas aria-hidden="true"></canvas><div id="nodes" role="group" aria-label="프로젝트와 연결된 항목"></div><div id="empty" hidden>이 프로젝트에 저장 검증을 마친 결정이나 할 일이 아직 없습니다.</div></div>
+<footer><span class="legend project">프로젝트</span><span class="legend decision">결정</span><span class="legend todo">할 일</span><span class="legend session">출처 세션</span><div class="controls"><button class="tool" id="smaller" aria-label="축소">−</button><button class="tool" id="fit" title="기본 배율과 위치로">100%</button><button class="tool" id="larger" aria-label="확대">+</button></div></footer>
+</section><aside><div id="inspector" aria-live="polite"></div><div class="nav"><button class="tool" id="back">‹ 이전</button><button class="tool" id="home">프로젝트 전체</button></div></aside></main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const stage = el('stage'), canvas = stage.querySelector('canvas'), ctx = canvas.getContext('2d');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const kinds = {project:'프로젝트',decision:'결정',todo:'할 일',session:'출처 세션'};
+const statuses = {current:'현재 결정',pending:'검토 대기',superseded:'이전 결정',open:'열림',done:'완료',done_claimed:'완료 보고'};
+const symbols = {
+    project: { icon: 'folder', color: '#dac398' },
+    decision: { name: 'Mind', color: '#e8c777' },
+    todo: { name: 'Power', color: '#b898ed' },
+    session: { icon: 'terminal', color: '#b9c5cf' }
+};
+function symbol(kind) {
+    if (symbols[kind].icon) {
+        const icon = document.createElement('span');
+        icon.className = 'entity ' + symbols[kind].icon;
+        icon.setAttribute('aria-hidden','true');
+        return icon;
+    }
+    const gem = document.createElement('span');
+    gem.className = 'gem'; gem.setAttribute('aria-hidden','true');
+    const img = document.createElement('img');
+    img.alt = ''; img.draggable = false;
+    img.onload = () => { img.hidden = false; gem.classList.add('loaded'); };
+    img.onerror = () => { img.hidden = true; gem.classList.remove('loaded'); };
+    img.src = symbols[kind].name.toLowerCase()+'.webp';
+    gem.append(img);
+    return gem;
+}
+function nodeSymbol(parent, kind) {
+    const dot = add(parent,'span','','dot');
+    dot.setAttribute('aria-hidden','true');
+    if (!symbols[kind].icon) add(dot,'span','','mount');
+    dot.append(symbol(kind));
+}
+for(const legend of document.querySelectorAll('.legend')) {
+    const kind = Object.keys(symbols).find(k=>legend.classList.contains(k));
+    legend.prepend(symbol(kind));
+}
+const root = '@project';
+let data, nodes, records, adjacent, focus = root, page = 0, history = [];
+let frame = new Map(), edges = new Map(), buttons = new Map(), raf, finishTimer, zoom = 1, pan = {x:0,y:0};
+function renderGraph(value, project) {
+    const refresh = !!data;
+    data = value;
+    nodes = new Map(value.nodes.map(n => [n.id,n]));
+    nodes.set(root,{id:root,kind:'project',label:project,detail:''});
+    records = value.nodes.filter(n => n.kind !== 'session');
+    adjacent = new Map([...nodes.keys()].map(id => [id,[]]));
+    for (const r of records) { adjacent.get(root).push(r.id); adjacent.get(r.id).push(root); }
+    for (const l of value.links) { adjacent.get(l.record).push(l.session); adjacent.get(l.session).push(l.record); }
+    el('projectName').textContent = project;
+    el('mock').textContent = value.links.some(l => l.evidence.some(e => e.mock)) ? '개발용 예시(MOCK) 포함' : '';
+    el('summary').textContent = ['decision','todo','session'].map(k => kinds[k]+' '+value.nodes.filter(n=>n.kind===k).length+'개').join('   ·   ');
+    el('notice').hidden = !value.awaitingVerification;
+    el('empty').hidden = !!records.length || value.awaitingVerification;
+    if(!nodes.has(focus)){focus=root;page=0;}
+    page=Math.min(page,Math.max(0,Math.ceil(adjacent.get(focus).length/pageSize)-1));
+    history=history.filter(([id])=>nodes.has(id));
+    // A policy refresh can remove a citation. Its previous label must disappear in this render.
+    update(refresh && [...buttons.keys()].every(id=>nodes.has(id)));
+}
+
+function add(parent,tag,text,cls) {
+    const out = document.createElement(tag); if(cls) out.className = cls;
+    out.textContent = text; parent.append(out); return out;
+}
+function related(parent, ids, title) {
+    if (!ids.length) return;
+    add(parent,'h3',title+' · '+ids.length);
+    for (const id of ids) {
+        const n = nodes.get(id), btn = add(parent,'button',n.label,'rel '+n.kind);
+        btn.prepend(symbol(n.kind));
+        if(n.kind==='session') add(btn,'div',n.detail,'meta');
+        btn.onclick = () => select(id);
+    }
+}
+function inspect() {
+    const n = nodes.get(focus), box = el('inspector'); box.replaceChildren(); box.scrollTop = 0;
+    stage.style.setProperty('--cast',symbols[n.kind].color);
+    const specimen = add(box,'div','','specimen '+n.kind), label = add(specimen,'div','');
+    add(label,'div',kinds[n.kind],'type'); add(label,'h2',n.label);
+    nodeSymbol(specimen,n.kind);
+    if(n.status) add(box,'span',statuses[n.status] || n.status,'status');
+    if(n.detail) add(box,'p',n.detail,'detail');
+    if(n.kind==='project') {
+        related(box,records.map(v=>v.id),'저장된 기록');
+        if(!records.length) add(box,'p','검증된 스냅에서 결정과 할 일을 읽습니다.','detail');
+    } else if(n.kind==='session') {
+        related(box,adjacent.get(focus),'이 세션을 인용한 기록');
+        add(box,'h3','저장된 원문 발췌');
+        const seen = new Set();
+        for(const link of data.links.filter(l=>l.session===focus)) for(const ev of link.evidence) {
+            if(seen.has(ev.id)) continue;
+            seen.add(ev.id);
+            add(box,'blockquote',ev.excerpt || '저장된 본문 없음');
+            const meta=add(box,'p',new Date(ev.timestamp).toLocaleString('ko-KR')+(ev.mock?' · 개발용 예시(MOCK)':''),'meta');
+            meta.title=ev.id;
+        }
+    } else { related(box,adjacent.get(focus).filter(id=>id!==root),'근거가 된 세션'); }
+    el('back').disabled = !history.length; el('home').disabled = focus===root && page===0;
+}
+function select(id,p=0,remember=true,returnTo=null) {
+    if(!nodes.has(id) || (id===focus && p===page)) return;
+    if(remember) history.push([focus,page,id]);
+    const keyboard = document.activeElement?.matches('button:focus-visible');
+    focus=id; page=p; pan={x:0,y:0}; zoom=1;
+    update(true); if(keyboard || returnTo) (buttons.get(returnTo)||buttons.get(focus))?.focus({preventScroll:true});
+}
+function back() { if(history.length){const [id,p,returnTo]=history.pop(); select(id,p,false,returnTo);} }
+el('back').onclick=back; el('home').onclick=()=>select(root);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();back();}});
+const pageSize=4;
+function layout() {
+    const w=stage.clientWidth, h=stage.clientHeight, result=new Map(), links=new Map();
+    const center={x:w*.5,y:h*.45,a:1}, origin=focus===root;
+    const around=(degrees,rx,ry)=>{const a=degrees*Math.PI/180;return {x:center.x+Math.cos(a)*rx,y:center.y+Math.sin(a)*ry,a:1};};
+    const line=(a,b)=>{const key=JSON.stringify([a,b].sort());links.set(key,{a,b,v:1});};
+    if(!records.length) { el('pagebar').hidden=true; return [result,links]; }
+    result.set(focus,center);
+    const neighbors=adjacent.get(focus), count=Math.ceil(neighbors.length/pageSize);
+    const group=neighbors.slice(page*pageSize,(page+1)*pageSize);
+    el('pagebar').hidden=count<=1;el('pages').textContent=(page+1)+' / '+count;
+    el('prev').disabled=page===0;el('next').disabled=page+1>=count;
+    const angles=({1:[-25],2:[-144,36],3:[-146,-34,90],4:[-145,-35,35,145]})[group.length] || [];
+    group.forEach((id,i)=>{
+        result.set(id,around(angles[i],w*(origin?.225:.325),h*(origin?.245:.32))); line(focus,id);
+    });
+    if(origin) group.forEach((id,i)=>{
+        const sessions=adjacent.get(id).filter(v=>v!==root).slice(0,2);
+        sessions.forEach((sid,j)=>{
+            const spread=sessions.length===1?0:(j===0?-15:15);
+            if(!result.has(sid)) result.set(sid,around(angles[i]+spread,w*.397,h*.38));
+        });
+    });
+    if(origin) for(const id of group) for(const sid of adjacent.get(id)) {
+        if(sid!==root && result.has(sid)) line(id,sid);
+    }
+    return [result,links];
+}
+function makePoint(id) {
+    const n=nodes.get(id), b=document.createElement('button'); b.className='point '+n.kind;
+    b.dataset.node=id; b.title=[kinds[n.kind],n.label,n.detail].filter(Boolean).join(' · ');
+    b.setAttribute('aria-label',b.title);
+    nodeSymbol(b,n.kind);add(b,'span',n.label,'caption');
+    b.onclick=()=>select(id);el('nodes').append(b);buttons.set(id,b);return b;
+}
+function draw(progress=1) {
+    const w=stage.clientWidth,h=stage.clientHeight,ratio=window.devicePixelRatio || 1;
+    if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);}
+    ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);
+    const project=(p)=>({x:(p.x-w/2)*zoom+w/2+pan.x,y:(p.y-h/2)*zoom+h/2+pan.y});
+    for(const l of edges.values()) {
+        const start=frame.get(l.a),end=frame.get(l.b);if(!start||!end||l.v<.005) continue;
+        const a=project(start),b=project(end),isProject=l.a===root || l.b===root;
+        const endX=a.x+(b.x-a.x)*l.v, endY=a.y+(b.y-a.y)*l.v;
+        const ca=symbols[nodes.get(l.a)?.kind]?.color || '#b39e7f';
+        const cb=symbols[nodes.get(l.b)?.kind]?.color || '#b39e7f';
+        const metal=ctx.createLinearGradient(a.x,a.y,b.x,b.y);
+        metal.addColorStop(0,ca); metal.addColorStop(.5,isProject?'#ad9574':'#c2aa91'); metal.addColorStop(1,cb);
+        ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(endX,endY);
+        ctx.globalAlpha=l.v*.9;ctx.strokeStyle='#0b0d10';ctx.setLineDash([]);ctx.lineWidth=3.0;ctx.stroke();
+        ctx.globalAlpha=l.v*(isProject?.64:.84);ctx.strokeStyle=metal;
+        ctx.setLineDash(isProject?[4,5]:[]);ctx.lineWidth=isProject?1.1:1.35;ctx.stroke();
+        if(progress>0 && progress<1 && (l.a===focus || l.b===focus || l.v<1)) {
+            const toB=l.a===focus || l.v<1;
+            const from=toB?a:b, to=toB?b:a;
+            const t=Math.min(progress,l.v), tail=Math.max(0,t-.13);
+            const x=from.x+(to.x-from.x)*t, y=from.y+(to.y-from.y)*t;
+            const tx=from.x+(to.x-from.x)*tail, ty=from.y+(to.y-from.y)*tail;
+            const glint=ctx.createLinearGradient(tx,ty,x,y);
+            glint.addColorStop(0,'transparent');glint.addColorStop(1,toB?cb:ca);
+            ctx.globalAlpha=Math.sin(progress*Math.PI)*l.v;ctx.setLineDash([]);
+            ctx.beginPath();ctx.moveTo(tx,ty);ctx.lineTo(x,y);ctx.strokeStyle=glint;ctx.lineWidth=2.6;ctx.stroke();
+            ctx.beginPath();ctx.arc(x,y,1.6,0,Math.PI*2);ctx.fillStyle='#fff0ce';ctx.fill();
+        }
+    }
+    ctx.globalAlpha=1;
+    for(const [id,p] of frame) {
+        const b=buttons.get(id) || makePoint(id), q=project(p);
+        b.style.transform='translate('+q.x+'px,'+q.y+'px)';b.style.opacity=p.a;
+    }
+    el('fit').textContent=Math.round(zoom*100)+'%';
+}
+function update(animate) {
+    cancelAnimationFrame(raf); clearTimeout(finishTimer); inspect();
+    const [target,goal]=layout(), old=new Map(frame), oldEdges=new Map(edges);
+    const anchor=old.get(focus) || target.get(focus) || {x:stage.clientWidth/2,y:stage.clientHeight/2};
+    const ids=new Set([...old.keys(),...target.keys()]), keys=new Set([...oldEdges.keys(),...goal.keys()]);
+    function finish() {
+        cancelAnimationFrame(raf); clearTimeout(finishTimer);
+        frame=target; edges=goal;
+        for(const [id,b] of buttons) if(!target.has(id)){b.remove();buttons.delete(id);}
+        draw();
+        stage.setAttribute('aria-busy','false');
+    }
+    for(const id of target.keys()) {
+        const b=buttons.get(id) || makePoint(id);
+        b.setAttribute('aria-current',String(id===focus)); b.disabled=false;
+    }
+    if(!animate || motion.matches) { finish(); return; }
+    for(const [id,b] of buttons) if(!target.has(id)){b.disabled=true; b.removeAttribute('aria-current');}
+    stage.setAttribute('aria-busy','true');
+    const start=performance.now(), duration=580;
+    // WebKit may suspend animation frames when the window is occluded.
+    finishTimer=setTimeout(finish,duration);
+    function tick(now) {
+        const t=Math.max(0,Math.min(1,(now-start)/duration)), k=1-Math.pow(1-t,3);
+        frame=new Map(); edges=new Map();
+        for(const id of ids) {
+            const a=old.get(id) || {...anchor,a:0}, b=target.get(id) || {...(target.get(focus)||anchor),a:0};
+            frame.set(id,{x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k,a:a.a+(b.a-a.a)*k});
+        }
+        for(const id of keys) {
+            const a=oldEdges.get(id),b=goal.get(id);
+            edges.set(id,{...(b||a),v:(a?.v||0)*(1-k)+(b?.v||0)*k});
+        }
+        draw(t);
+        if(t<1) raf=requestAnimationFrame(tick); else finish();
+    }
+    tick(start);
+}
+function scale(factor){zoom=Math.min(2.5,Math.max(.6,zoom*factor));draw();}
+el('smaller').onclick=()=>scale(1/1.2);el('larger').onclick=()=>scale(1.2);
+el('fit').onclick=()=>{zoom=1;pan={x:0,y:0};draw();};
+el('prev').onclick=()=>select(focus,page-1);el('next').onclick=()=>select(focus,page+1);
+let drag;
+stage.onpointerdown=e=>{if(e.target.closest('button')||e.button!==0)return;drag={x:e.clientX,y:e.clientY,pan:{...pan}};stage.setPointerCapture(e.pointerId);stage.classList.add('dragging');};
+stage.onpointermove=e=>{if(drag){pan={x:drag.pan.x+e.clientX-drag.x,y:drag.pan.y+e.clientY-drag.y};draw();}};
+stage.onpointerup=stage.onpointercancel=()=>{drag=null;stage.classList.remove('dragging');};
+stage.addEventListener('wheel',e=>{e.preventDefault();scale(e.deltaY>0?.94:1.06);},{passive:false});
+new ResizeObserver(()=>{if(data)update(false);}).observe(stage);
+</script>
+</html>

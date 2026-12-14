@@ -1,0 +1,429 @@
+import SwiftUI
+import InfinityCore
+
+private let ink = Color(red: 0.046, green: 0.052, blue: 0.059)
+private let gold = Color(red: 0.94, green: 0.74, blue: 0.40)
+private let cyan = Color(red: 0.47, green: 0.86, blue: 0.90)
+private let secondaryInk = Color(red: 0.73, green: 0.76, blue: 0.85)
+private let edge = Color.white.opacity(0.10)
+
+private struct BrainGem: View {
+    let stone: Stone
+    var size: CGFloat
+    var body: some View {
+        Group {
+            if let image = Bundle.main.image(forResource: stone.assetStem + (size <= 19 ? "-micro" : "")) {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else { Image(systemName: "diamond.fill").resizable().scaledToFit().foregroundStyle(stone.tint) }
+        }.frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+
+struct BrainHomeView: View {
+    @ObservedObject var home: BrainHomeModel
+    @ObservedObject var panel: PanelModel
+    var queryBoard: NSPasteboard = .general
+    @FocusState private var focusedSource: String?
+    @FocusState private var searching: Bool
+
+    private func cards(in scope: Policy.Project) -> [Engine.Card] {
+        panel.displayCards.filter { $0.session.projectRoot == scope.root &&
+            home.policy.permits(session: $0.session.agentType.rawValue + ":" + $0.session.sessionId, in: scope) }
+    }
+    private func state(_ stone: Stone, _ cards: [Engine.Card]) -> StoneState {
+        var states = cards.compactMap { card -> StoneState? in
+            guard let state = card.states[stone], state == .active else { return card.states[stone] }
+            if panel.processing, panel.sequence?.expectedSessions.contains(card.id) == true { return .processing }
+            if panel.failedSession == card.id { return .error }
+            return panel.collecting[card.id]?.contains(stone) == true ? .collecting : .active
+        }
+        states.append(.dormant)
+        return [.error, .processing, .collecting, .active, .synced, .dormant].first(where: states.contains) ?? .dormant
+    }
+    private func title(_ root: String) -> String {
+        let name = URL(fileURLWithPath: root).lastPathComponent
+        return home.projects.filter { URL(fileURLWithPath: $0.root).lastPathComponent == name }.count > 1 ? root : name
+    }
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("∞").font(.system(size: 31, weight: .medium)).foregroundStyle(gold)
+                    Text("Infinity Wiki").font(.headline)
+                }.padding(.bottom, 32)
+                Text("프로젝트").font(.caption.weight(.semibold)).foregroundStyle(secondaryInk).padding(.bottom, 9)
+                ScrollView {
+                    ForEach(home.projects, id: \.root) { scope in
+                        Button { home.reload(root: scope.root) } label: {
+                            Label(title(scope.root), systemImage: "folder")
+                                .font(.system(size: 15, weight: home.root == scope.root ? .semibold : .regular)).lineLimit(2)
+                                .padding(11).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(home.root == scope.root ? gold.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(home.root == scope.root ? gold.opacity(0.50) : .clear))
+                        }.help(scope.root)
+                    }
+                }
+                Divider().padding(.vertical, 13)
+                Button { home.choose(nil, reviewing: true) } label: { Label("검토 질문", systemImage: "text.bubble") }
+                    .disabled(home.scope?.textMode != .scanned || home.page == nil)
+                    .accessibilityIdentifier("home-review").padding(.bottom, 12)
+                Button { home.choose(nil); home.terminal = true } label: { Label("터미널 연결", systemImage: "terminal") }
+                    .disabled(home.scope == nil || home.page == nil).padding(.bottom, 12)
+                Button { home.openFiles() } label: { Label("위키 폴더 보기", systemImage: "folder") }
+            }.padding(17).frame(width: 207).background(ink.opacity(0.85))
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 9) {
+                    if let root = home.root, home.terminal || home.reviewing || home.stone != nil || home.entry != nil {
+                        Button(title(root)) { home.choose(nil) }
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(secondaryInk)
+                    }
+                    Text(home.terminal ? "터미널 연결" : home.stone?.roleTitle ?? (home.entry != nil ? "기록 상세" : home.reviewing ? "검토 질문" : "프로젝트 홈")).foregroundStyle(secondaryInk)
+                    Spacer()
+                    if let scope = home.scope, scope.textMode == .scanned,
+                       !home.terminal, !home.reviewing, home.stone == nil, home.entry == nil {
+                        HStack(spacing: 6) {
+                            Button { searching = true } label: { Image(systemName: "magnifyingglass") }
+                                .keyboardShortcut("f").accessibilityLabel("프로젝트 검색")
+                                .accessibilityIdentifier("home-find")
+                            TextField("이 프로젝트 검색", text: $home.searchText)
+                                .textFieldStyle(.plain).focused($searching)
+                                .accessibilityIdentifier("home-search")
+                            if !home.searchText.isEmpty {
+                                Button { home.searchText = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
+                                    .accessibilityLabel("검색어 지우기").accessibilityIdentifier("home-clear-search")
+                            }
+                        }.padding(.horizontal, 9).frame(maxWidth: 205).frame(height: 27)
+                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if let scope = home.scope {
+                        let allowed = cards(in: scope)
+                        Button {
+                            panel.snapProject(ProjectIdentity.projectId(root: scope.root), allowedSessions: Set(allowed.map(\.id)))
+                        } label: { Label("스냅", systemImage: "hand.tap") }
+                        .disabled(panel.busy || home.page == nil || !allowed.contains { $0.session.unsnappedCount > 0 })
+                        .accessibilityIdentifier("home-project-snap").foregroundStyle(gold).help("이 프로젝트의 저장 가능한 세션을 함께 스냅합니다.")
+
+                    }
+                }.font(.callout).padding(.horizontal, 25).frame(height: 47).background(ink.opacity(0.6))
+                Divider()
+                if let notice = panel.waitingNotice, let scope = home.scope,
+                   notice.project == ProjectIdentity.projectId(root: scope.root) {
+                    Label(notice.message, systemImage: "clock").font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 25).padding(.vertical, 8)
+                }
+                GeometryReader { available in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 19) {
+                            if home.terminal, let scope = home.scope { terminal(scope) }
+                            else if let entry = home.entry { detail(entry) }
+                            else if home.reviewing, home.scope?.textMode == .scanned { reviewPage }
+                            else if let stone = home.stone, let scope = home.scope { stonePage(stone, scope) }
+                            else { overview(height: available.size.height) }
+                            if !home.note.isEmpty { Text(home.note).font(.callout).foregroundStyle(cyan) }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
+                    }
+                }
+                if let scope = home.scope, cards(in: scope).contains(where: { $0.session.hasMockEvents }) {
+                    Divider()
+                    Text("개발용 예시(MOCK) 포함").font(.caption).foregroundStyle(secondaryInk).padding(.horizontal, 25).padding(.vertical, 9)
+                }
+            }
+        }.buttonStyle(.plain).foregroundStyle(.white).preferredColorScheme(.dark)
+        .background(ZStack {
+            LinearGradient(colors: [ink,Color(red: 0.076, green: 0.082, blue: 0.088),ink], startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [gold.opacity(0.05),.clear], center: .topTrailing, startRadius: 0, endRadius: 460)
+        })
+    }
+
+    @ViewBuilder private func overview(height: CGFloat) -> some View {
+        let query = home.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let scope = home.scope, query.isEmpty {
+            let allowed = cards(in: scope)
+            BrainStoneRing(project: URL(fileURLWithPath: scope.root).lastPathComponent,
+                          states: Dictionary(uniqueKeysWithValues: Stone.allCases.map { ($0, state($0, allowed)) }),
+                          select: home.showStone)
+                .frame(height: min(345, max(174, height * 0.49))).disabled(home.page == nil)
+            Divider()
+        }
+        if home.scope == nil && home.note.isEmpty {
+            Text("노치의 수집 설정에서 프로젝트 폴더를 등록하세요.").foregroundStyle(secondaryInk)
+        } else if let page = home.page {
+            if page.state == "legacy_snapshot" {
+                Text("이 스냅은 조회 색인이 생기기 전에 저장했습니다. 위키 폴더에서 기존 문서를 볼 수 있습니다. 다음 새 이벤트를 스냅하면 여기에 표시됩니다.")
+            } else if home.scope?.textMode == .metadataOnly {
+                Text("메타데이터만 허용한 프로젝트입니다. 결정과 원문은 숨겨집니다.")
+            } else if !query.isEmpty {
+                let found = page.entries.filter { $0.title.localizedCaseInsensitiveContains(query) ||
+                                                  $0.reason.localizedCaseInsensitiveContains(query) }
+                if found.isEmpty {
+                    Text("일치하는 결정이나 할 일이 없습니다.").foregroundStyle(secondaryInk)
+                        .accessibilityIdentifier("home-no-results")
+                } else {
+                    rows("검색 결과", icon: "magnifyingglass", entries: found, summaries: true)
+                }
+            } else {
+                let decisions = page.entries.filter { $0.state == "current" }, todos = page.entries.filter { $0.state == "open" }
+                HStack(alignment: .top, spacing: 18) {
+                    rows("최근 결정", icon: "doc.text", entries: decisions, summaries: true)
+                    rows("열린 할 일", icon: "checklist", entries: todos, summaries: true)
+                }
+                let other = page.entries.filter { !["current","open"].contains($0.state) }
+                if !other.isEmpty { rows("이전 기록과 검토 대기", icon: "clock", entries: other) }
+            }
+        } else if home.note.isEmpty { ProgressView().controlSize(.small) }
+    }
+    @ViewBuilder private func stonePage(_ stone: Stone, _ scope: Policy.Project) -> some View {
+        Button { home.choose(nil) } label: { Label("프로젝트 홈", systemImage: "chevron.left") }.foregroundStyle(cyan)
+        HStack(spacing: 10) {
+            tile(stone)
+            Text(stone.roleTitle).font(.system(size: 26, weight: .semibold))
+            Text(stone.title).foregroundStyle(secondaryInk)
+        }
+        if stone == .space {
+            let sessions = cards(in: scope)
+            if sessions.isEmpty { Text("이 프로젝트에서 허용된 세션이 없습니다.") }
+            ForEach(sessions) { card in
+                HStack {
+                    Image(systemName: "terminal").foregroundStyle(stone.tint)
+                    Text(card.session.agentType.title).bold()
+                    Text(card.session.sessionId).foregroundStyle(secondaryInk)
+                    Spacer()
+                    Text(card.session.displayLabel).font(.caption)
+                }.padding(11).background(self.card)
+            }
+        } else if scope.textMode == .metadataOnly {
+            Text("메타데이터 전용 프로젝트입니다. 본문 조회가 꺼져 있습니다.")
+        } else if let page = home.page {
+            if page.state == "legacy_snapshot" && (stone == .mind || stone == .power) {
+                Text("이 스냅의 결정·할 일은 위키 폴더에서 확인할 수 있습니다.")
+            }
+            if stone == .mind {
+                rows("결정 기록", icon: "doc.text", entries: page.entries.filter { $0.kind == "decision" })
+            } else {
+                if stone == .power { rows("할 일", icon: "checklist", entries: page.entries.filter { $0.kind == "todo" }) }
+                if let records = home.records {
+                    Text(stone == .reality ? "도구 검증 결과" : stone == .soul ? "사용자 요청" :
+                         stone == .time ? "저장된 이벤트 이력" : "도구 실행 기록").font(.headline)
+                    if records.isEmpty && home.note.isEmpty {
+                        Text("이 범위에 저장 검증을 마친 기록이 없습니다.").foregroundStyle(secondaryInk)
+                    }
+                    ForEach(records) { item in
+                        let ref = item.citation
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(ref.agent).bold()
+                                Text(ref.session).font(.caption).foregroundStyle(secondaryInk)
+                                Spacer()
+                                Button(home.source?.id == ref.id ? "원문 닫기" : "원문 보기 ↗") {
+                                    if home.source?.id == ref.id { home.closeSource() } else { home.showStoneSource(ref.id) }
+                                }.foregroundStyle(cyan)
+                            }
+                            Text(item.eventType.sourceTitle + "  ·  " + (ISOTime.date(ref.timestamp)?.formatted(date: .abbreviated, time: .shortened) ?? ref.timestamp)).font(.caption.monospaced()).foregroundStyle(secondaryInk)
+                            if home.source?.id == ref.id {
+                                Text(home.source?.storedText ?? "저장된 본문 없음").textSelection(.enabled)
+                                Text(ref.path + " · " + String(ref.line) + "행").font(.caption.monospaced()).textSelection(.enabled)
+                            } else if !ref.excerpt.isEmpty { Text(ref.excerpt).lineLimit(2) }
+                        }.padding(12).background(card)
+                    }
+                    if records.count == 30 { Text("최근 30건 표시").font(.caption).foregroundStyle(secondaryInk) }
+                } else { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    private func rows(_ title: String, icon: String, entries: [BrainEntry], summaries: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(title, systemImage: icon).font(.headline).padding(.bottom, 2)
+            if entries.isEmpty { Text("아직 기록이 없습니다.").foregroundStyle(secondaryInk).padding(.vertical, 8) }
+            ForEach(entries) { item in
+                Button { home.choose(item.id) } label: {
+                    if summaries {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(systemName: item.kind == "todo" ? "square" : "doc.text")
+                                .font(.callout).foregroundStyle(secondaryInk)
+                            Text(item.title).font(.body).lineLimit(2)
+                            Spacer(minLength: 0)
+                            if item.isInferredCandidate { Text("결정 후보").font(.caption).foregroundStyle(secondaryInk) }
+                        }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(alignment: .bottom) { Rectangle().fill(edge).frame(height: 1) }.contentShape(Rectangle())
+                    } else {
+                        HStack(spacing: 12) {
+                            tile(item.kind == "todo" ? .power : .mind)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                                Text([item.isInferredCandidate ? "결정 후보" : "", item.reason, "근거 " + String(item.citations.count) + "개"].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.callout).foregroundStyle(secondaryInk)
+                            }
+                            Spacer(); Image(systemName: "chevron.right").foregroundStyle(secondaryInk)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(13).background(card)
+                    }
+                }.accessibilityIdentifier("brain-entry-" + item.id)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private var card: some View {
+        RoundedRectangle(cornerRadius: 10).fill(gold.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(edge))
+    }
+    private func tile(_ stone: Stone) -> some View {
+        BrainGem(stone: stone, size: 29).padding(6).background(stone.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+    }
+    private var reviewPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("검토 질문").font(.system(size: 25, weight: .semibold))
+            if home.page == nil {
+                ProgressView().controlSize(.small)
+            } else if home.page?.state == "legacy_snapshot" {
+                Text("이 스냅에는 관계를 조회할 수 있는 색인이 없습니다.").foregroundStyle(secondaryInk)
+            } else if home.questions.isEmpty {
+                Text("지금 읽을 수 있는 기록에는 결정 변경, 보류 중인 제안, 여러 세션이 인용된 결정이 없습니다.")
+                    .foregroundStyle(secondaryInk)
+            } else {
+                Text("현재 스냅에서 확인된 관계를 기준으로 만든 질문입니다. 기록을 열어 근거를 비교하세요.")
+                    .font(.callout).foregroundStyle(secondaryInk)
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(home.questions) { question in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(question.prompt).font(.headline)
+                                Spacer()
+                                if home.scope?.terminalReadAllowed == true {
+                                    Button { home.copyQuestion(question, to: queryBoard) } label: {
+                                        Label("조회 명령 복사", systemImage: "terminal")
+                                    }.font(.callout).foregroundStyle(cyan)
+                                        .accessibilityIdentifier("copy-review-" + question.id)
+                                        .help("현재 프로젝트 폴더의 터미널에서 이 질문과 근거를 조회합니다.")
+                                }
+                            }
+                            ForEach(question.records) { item in
+                                Button { home.choose(item.id, reviewing: true) } label: {
+                                    HStack {
+                                        Image(systemName: "doc.text")
+                                        if question.kind == .changedDecision {
+                                            Text(item.id == question.records.first?.id ? "이전" : "후속").foregroundStyle(secondaryInk)
+                                        }
+                                        Text(item.title)
+                                        Spacer()
+                                        Text("근거 " + String(item.citations.count) + "개").font(.callout).foregroundStyle(secondaryInk)
+                                        Image(systemName: "chevron.right")
+                                    }.padding(.vertical, 6).contentShape(Rectangle())
+                                }.accessibilityIdentifier("review-record-" + question.id + "-" + item.id)
+                            }
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func detail(_ entry: BrainEntry) -> some View {
+        let stone: Stone = entry.kind == "todo" ? .power : .mind
+        let agents = Set(entry.citations.map { $0.agent + " · " + $0.session }).sorted()
+        return VStack(alignment: .leading, spacing: 17) {
+            Button { home.choose(nil, reviewing: home.reviewing) } label: { Label(home.reviewing ? "검토 질문" : "프로젝트 홈", systemImage: "chevron.left").font(.callout).foregroundStyle(cyan) }
+            HStack(spacing: 13) {
+                tile(stone)
+                VStack(alignment: .leading, spacing: 6) {
+                    if entry.isInferredCandidate {
+                        Text("자동 추출한 결정 후보 · 검토 대기").font(.caption).foregroundStyle(secondaryInk)
+                            .accessibilityIdentifier("detail-inferred-candidate")
+                    }
+                    Text(entry.title).font(.system(size: 25, weight: .semibold))
+                    if !entry.reason.isEmpty { Text("결정 이유   " + entry.reason).foregroundStyle(secondaryInk) }
+                }
+            }
+            if !agents.isEmpty { BrainBranches(stone: stone, sessions: agents) }
+            Label("근거 세션 " + String(agents.count) + "개", systemImage: "link").font(.headline)
+            ForEach(entry.citations) { citationCard($0) }
+            if let runs = entry.linkedRuns {
+                Label("결정에서 인용한 실행", systemImage: "terminal").font(.headline)
+                ForEach(runs) { run in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(outcome(of: run)).font(.callout.bold())
+                        citationCard(run.citation)
+                    }
+                }
+            }
+        }
+    }
+
+    private func outcome(of run: DecisionRunEvidence) -> String {
+        switch run.outcome {
+        case .toolFailed: return "도구가 실패를 보고함"
+        case .exitedZero, .exitedNonzero: return "종료 코드 " + (run.exitCode.map(String.init) ?? "미상")
+        case .unknown: return "종료 코드 미상"
+        }
+    }
+
+    private func citationCard(_ citation: BrainCitation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: "terminal").foregroundStyle(secondaryInk).accessibilityHidden(true)
+                Text(citation.agent).font(.headline)
+                Text(citation.session).font(.caption).foregroundStyle(secondaryInk)
+                Spacer()
+                Button("원문 보기 ↗") { home.showSource(citation.id) }.foregroundStyle(cyan).focused($focusedSource, equals: citation.id)
+                    .accessibilityIdentifier("entry-source-" + citation.id)
+            }
+            if home.source?.id == citation.id {
+                Text(home.source?.storedText ?? "저장된 본문 없음").textSelection(.enabled)
+                Text(citation.path + " · " + String(citation.line) + "행").font(.caption.monospaced()).foregroundStyle(secondaryInk).textSelection(.enabled)
+                Button("원문 닫기") { home.closeSource(); focusedSource = citation.id }
+            } else {
+                Text(citation.excerpt.isEmpty ? "저장된 본문 없음" : citation.excerpt).lineLimit(2).foregroundStyle(secondaryInk)
+            }
+        }.padding(13).background(card)
+    }
+
+    private func terminal(_ scope: Policy.Project) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("터미널 연결").font(.system(size: 30, weight: .semibold))
+            Text(scope.root).font(.callout.monospaced()).foregroundStyle(secondaryInk).textSelection(.enabled)
+            if home.localExample == scope.root { Text("개발용 예시(MOCK)입니다. 터미널에서 시험하려면 먼저 이 폴더를 프로젝트로 등록하세요.").foregroundStyle(secondaryInk) }
+            Toggle("이 프로젝트의 브레인 읽기 허용", isOn: Binding(get: { scope.terminalReadAllowed == true }, set: home.setRead))
+                .toggleStyle(.switch).disabled(panel.busy || home.localExample == scope.root)
+            Text("조회 안내를 기존 에이전트 대화에 붙여 넣으세요. 에이전트가 읽은 발췌는 사용하는 모델의 대화에 포함될 수 있습니다.")
+                .foregroundStyle(secondaryInk)
+            Button { home.copyGuide() } label: { Label("조회 안내 복사", systemImage: "doc.on.doc") }
+                .buttonStyle(.borderedProminent).tint(gold).disabled(scope.terminalReadAllowed != true)
+            Divider()
+            Text("최근 검증 스냅").font(.headline)
+            Text(home.page?.snapshot ?? "저장 기록 없음").textSelection(.enabled)
+            Text("이벤트 수신").font(.headline)
+            Text(home.policy.paused ? "수집 일시정지" : "수집 허용")
+            ForEach(home.receipts, id: \.self) { Text($0).font(.caption).foregroundStyle(secondaryInk) }
+        }
+    }
+}
+
+private struct BrainBranches: View {
+    let stone: Stone
+    let sessions: [String]
+    var body: some View {
+        let shown = Array(sessions.prefix(4)), height = max(89, CGFloat(shown.count) * 31 + 16)
+        GeometryReader { geo in
+            let w = geo.size.width, start = CGPoint(x: w * 0.14, y: height / 2)
+            ZStack(alignment: .topLeading) {
+                Canvas { ctx, _ in
+                    for x in stride(from: 9, to: w, by: 18) {
+                        for y in stride(from: 8, to: height, by: 18) {
+                            ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 1.3, height: 1.3)), with: .color(gold.opacity(0.30)))
+                        }
+                    }
+                }
+                ForEach(shown.indices, id: \.self) { i in
+                    let y = height * CGFloat(2*i+1) / CGFloat(2*shown.count)
+                    Path { p in
+                        p.move(to: start)
+                        p.addCurve(to: CGPoint(x: w*0.46, y: y), control1: CGPoint(x: w*0.29,y: start.y), control2: CGPoint(x: w*0.32,y: y))
+                    }.stroke(LinearGradient(colors: [cyan, .blue], startPoint: .leading, endPoint: .trailing), lineWidth: 1.4)
+                    HStack { Image(systemName: "terminal").foregroundStyle(secondaryInk); Text(shown[i]).font(.caption).lineLimit(1) }
+                        .frame(width: w*0.47, alignment: .leading).position(x: w*0.70,y: y)
+                }
+                BrainGem(stone: stone, size: 46).shadow(color: stone.tint.opacity(0.32), radius: 9).position(start)
+            }
+        }.frame(height: height).background(ink.opacity(0.5), in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+    }
+}

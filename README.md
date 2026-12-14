@@ -1,0 +1,100 @@
+# Infinity Notch
+
+**A notch-resident memory for coding agents on macOS.**
+Watch your agent sessions from the notch, snap what they learned into a local Markdown wiki, and hand the
+context to the next agent.
+
+[한국어 README](README.ko.md)
+
+> **Status: prototype.** Everything below runs on a real Mac and is covered by tests, but it has been verified with
+> synthetic development events (marked `MOCK` in the UI) only. Receiving events from a real Codex or Claude Code
+> session has not been observed yet. Context-window usage is not measured (shown as *Unknown*), and compacting an
+> agent's context is not supported.
+
+## What it does
+
+- **Lives in the notch.** A small strip around the MacBook camera notch (or a virtual notch on other displays) shows
+  six status gems and, when several agents run, a compact row of sessions. Hover to expand. It never takes keyboard
+  focus from your terminal.
+- **Watches sessions you allow.** Codex and Claude Code send lifecycle events through their official, project-scoped
+  hooks. Each session shows as one row: working, running a tool, waiting for approval, waiting for input, finished.
+  A session that has been silent for too long is shown as *unconfirmed* instead of pretending to be live.
+- **Optional Paseo status link** (off by default) reads the local Paseo agent list and pending approvals
+  (`paseo ls`, `paseo permit ls`). Conversations are never read.
+- **Quick Snap** saves the new activity of a session (or a whole project) into a local wiki: requests, decisions with
+  their reasons, commands that ran with their exit codes, changed files, and the agent's own report marked as
+  unverified. Every line links back to the event it came from. A short glove animation plays only after the save is
+  verified on disk.
+- **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
+- **Second brain window** to browse a project's gems, decisions, sources and a relation graph.
+
+The six gems are status indicators for the kind of knowledge collected — connection, knowledge, verification,
+history, intent and execution. They are not separate models.
+
+## Requirements
+
+- macOS 14 or later, Apple Silicon
+- Xcode Command Line Tools with Swift 6 (Xcode itself is not required)
+
+## Build and run
+
+```sh
+scripts/build.sh          # SwiftPM build
+scripts/test.sh           # Swift Testing unit tests
+scripts/bundle-app.sh     # build/InfinityNotch.app (development bundle, ad-hoc signed)
+open -g build/InfinityNotch.app
+```
+
+The development bundle keeps its data next to itself in `build/dev-runtime/`. For a bundle that uses the normal
+locations (`~/Library/Application Support/InfinityNotch` and `~/InfinityBrain`), run `scripts/install-local.sh` and
+open `build/local/InfinityNotch.app`. The app is ad-hoc signed for your own Mac; it is not notarized.
+
+The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add development example) creates a synthetic session so you can try Quick Snap without any agent.
+
+## Connecting agents
+
+1. In the panel settings, add a project folder (pick a specific project, not your whole home or workspace folder).
+   Choose *메타데이터만* (metadata only) if you do not want request/response text stored, or use *위키 저장 끄기* (wiki storage off) to only show
+   session status.
+2. Install the hooks for that project only, from the settings row (**훅 설치·제거…**, install/remove hooks) or the terminal:
+
+   ```sh
+   INOTCH=build/local/InfinityNotch.app/Contents/MacOS/inotch
+   $INOTCH hooks plan    --agent codex  --project /path/to/project   # preview, writes nothing
+   $INOTCH hooks install --agent codex  --project /path/to/project
+   $INOTCH hooks install --agent claude --project /path/to/project
+   $INOTCH hooks remove  --agent codex  --project /path/to/project
+   ```
+
+   This writes only `<project>/.codex/hooks.json` and `<project>/.claude/settings.local.json`, keeps your existing
+   settings, backs up the previous file and refuses your home folder (which would make them user-wide settings).
+   If the app is moved, the hook exits silently and never blocks the agent.
+3. Approve once in each agent: Codex asks you to review the new hooks in `/hooks`; Claude Code asks you to trust the folder.
+4. Sessions you start in that folder from now on appear in the notch.
+
+Antigravity and Hermes have event adapters and configuration templates (`inotch template …`) but no installer yet.
+
+## Privacy
+
+- Local only. The app makes no network requests and calls no language model.
+- Nothing is collected until you add a project. Pause everything at any time.
+- Collected: session status; request, final answer and command text (secrets masked) unless *metadata only* is chosen;
+  changed file paths. Never collected: tool output bodies, file contents, environment variables, existing
+  conversation history, keystrokes or the screen.
+- Data stays in Markdown and SQLite on your Mac. **내보내기…** (export) copies one project's knowledge to a folder you choose.
+- Text from previous sessions is shown to the next agent as reference material, not as instructions.
+
+## Layout
+
+```
+Sources/InfinityCore      event model, policy gate, SQLite ledger, snap transaction, wiki renderer, hook installer
+Sources/inotch            hook receiver and CLI (ingest, hooks, doctor, context, pause/resume)
+Sources/InfinityNotchApp  AppKit/SwiftUI notch panel, second brain window, snap animation
+Tests/InfinityCoreTests   Swift Testing suite
+scripts/                  build, bundle and GUI check scripts (checks run against isolated folders under build/)
+assets/graphics/          gem and glove artwork
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Sound and artwork notes, and a disclaimer, are in [NOTICE.md](NOTICE.md).

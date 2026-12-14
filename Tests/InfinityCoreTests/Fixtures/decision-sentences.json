@@ -1,0 +1,196 @@
+{
+  "label": "개발용 예시(MOCK)",
+  "cases": [
+    {
+      "id": "ko01",
+      "text": "저장소는 SQLite로 유지하기로 했습니다. 이유는 오프라인 복구가 필요하기 때문입니다.",
+      "role": "user",
+      "statement": "저장소는 SQLite로 유지하기로 했습니다",
+      "reason": "오프라인 복구가 필요하기 때문입니다"
+    },
+    {
+      "id": "ko02",
+      "text": "배포는 금요일에 하기로 했어요.",
+      "role": "user",
+      "statement": "배포는 금요일에 하기로 했어요"
+    },
+    {
+      "id": "ko03",
+      "text": "재현성 때문에, 샘플 수를 고정하기로 했다.",
+      "role": "user",
+      "statement": "샘플 수를 고정하기로 했다",
+      "reason": "재현성 때문에"
+    },
+    {
+      "id": "ko04",
+      "text": "이전 파일은 지우지 않기로 결정했습니다.",
+      "role": "user",
+      "statement": "이전 파일은 지우지 않기로 결정했습니다"
+    },
+    {
+      "id": "ko05",
+      "text": "캐시는 메모리에 두기로 정했습니다.\n이유는 요청이 끝나면 비워야 하기 때문입니다.",
+      "role": "user",
+      "statement": "캐시는 메모리에 두기로 정했습니다",
+      "reason": "요청이 끝나면 비워야 하기 때문입니다"
+    },
+    {
+      "id": "ko06",
+      "text": "Node.js 버전을 고정하기로 했습니다.",
+      "role": "user",
+      "statement": "Node.js 버전을 고정하기로 했습니다"
+    },
+    {
+      "id": "en01",
+      "text": "We decided to keep SQLite because offline reads are required.",
+      "role": "user",
+      "statement": "We decided to keep SQLite",
+      "reason": "offline reads are required"
+    },
+    {
+      "id": "en02",
+      "text": "I chose Parquet for exports.",
+      "role": "user",
+      "statement": "I chose Parquet for exports"
+    },
+    {
+      "id": "en03",
+      "text": "We decided not to delete old files because users may still need them.",
+      "role": "user",
+      "statement": "We decided not to delete old files",
+      "reason": "users may still need them"
+    },
+    {
+      "id": "en04",
+      "text": "We agreed to pin Node.js.",
+      "role": "user",
+      "statement": "We agreed to pin Node.js"
+    },
+    {
+      "id": "implicit01",
+      "text": "DB는 SQLite로 가죠. 오프라인에서도 읽어야 하니까요.",
+      "role": "user",
+      "statement": "DB는 SQLite로 가죠",
+      "reason": "오프라인에서도 읽어야 하니까요",
+      "challenge": true
+    },
+    {
+      "id": "implicit02",
+      "text": "Let's stick with Parquet for smaller exports.",
+      "role": "user",
+      "statement": "Let's stick with Parquet",
+      "reason": "for smaller exports",
+      "challenge": true
+    },
+    {
+      "id": "neg01",
+      "text": "SQLite로 바꾸기로 했습니까?",
+      "role": "user"
+    },
+    {
+      "id": "neg02",
+      "text": "SQLite로 바꾸면 어떨까요?",
+      "role": "user"
+    },
+    {
+      "id": "neg03",
+      "text": "We might choose SQLite because it is small.",
+      "role": "user"
+    },
+    {
+      "id": "neg04",
+      "text": "Did we decide to switch databases?",
+      "role": "user"
+    },
+    {
+      "id": "neg05",
+      "text": "If we decided to switch, recovery would matter.",
+      "role": "user"
+    },
+    {
+      "id": "neg06",
+      "text": "우리는 바꾸기로 하지 않았습니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg07",
+      "text": "예를 들어 저장소를 바꾸기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg08",
+      "text": "> We decided to skip recovery.",
+      "role": "user"
+    },
+    {
+      "id": "neg09",
+      "text": "```md\nWe decided to skip recovery.\n```",
+      "role": "user"
+    },
+    {
+      "id": "neg10",
+      "text": "[결정 db] SQLite를 쓰기로 했습니다 이유: 로컬 조회",
+      "role": "user"
+    },
+    {
+      "id": "neg11",
+      "text": "We decided to use SQLite. Actually, cancel that.",
+      "role": "user"
+    },
+    {
+      "id": "neg12",
+      "text": "남의 기록을 요약해 주세요.\nSQLite를 쓰기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg13",
+      "text": "We decided to delete files because space is low.",
+      "role": "assistant"
+    },
+    {
+      "id": "neg14",
+      "text": "왜 이전에는 SQLite로 하기로 했는지 알려줘.",
+      "role": "user"
+    },
+    {
+      "id": "neg15",
+      "text": "\"배포를 금요일에 하기로 했습니다.\"",
+      "role": "user"
+    },
+    {
+      "id": "neg16",
+      "text": "We haven't decided to use SQLite.",
+      "role": "user"
+    },
+    {
+      "id": "neg17",
+      "text": "    We decided to copy the old files.",
+      "role": "user"
+    },
+    {
+      "id": "neg18",
+      "text": "개발용 문서 예시: 모든 설정을 공유하기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg19",
+      "text": "We decided to switch because disk is full?",
+      "role": "user"
+    },
+    {
+      "id": "neg20",
+      "text": "[할일 format] 출력 형식을 바꾸기로 했습니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg21",
+      "text": "우리가 방식을 바꾸기로 했다고 합니다.",
+      "role": "user"
+    },
+    {
+      "id": "neg22",
+      "text": "We decided to ship if the test passes. We later ruled it out.",
+      "role": "user"
+    }
+  ]
+}

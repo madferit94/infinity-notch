@@ -1,0 +1,495 @@
+import Foundation
+
+/// Thrown by test fault hooks to emulate a process crash: the coordinator performs NO cleanup.
+public struct SimulatedCrash: Error {}
+
+public enum FaultPoint: String, Sendable {
+    case prepareMidWrite, afterPrepareBeforeCommit, afterCommitBeforePublish,
+         betweenPublishFiles, afterPublishRenameBeforeRecord, beforeVerified, afterEditArchive
+}
+
+public struct SnapHooks {
+    public var fault: ((FaultPoint) throws -> Void)?
+    /// Called after the publisher read the current file and before the atomic swap (race tests).
+    public var beforeSwap: ((URL) -> Void)?
+    public init(fault: ((FaultPoint) throws -> Void)? = nil, beforeSwap: ((URL) -> Void)? = nil) {
+        self.fault = fault; self.beforeSwap = beforeSwap
+    }
+}
+
+public enum SnapStatus: String, Sendable { case noop, failed, verified, waiting, needsAttention = "needs_attention" }
+
+public struct SnapResult: Sendable {
+    public var status: SnapStatus
+    public var snapId: String?
+    public var genDir: URL?
+    public var handoff: URL?
+    public var eventCount: Int = 0
+    public var newItems: Int = 0
+    public var generationOnly: [String] = []
+    public var conflicts: [String] = []
+    public var error: String?
+    public var hasMock: Bool = false
+    /// Set only when another project's publication must finish before this request can start.
+    public var waitingForProject: String?
+}
+
+/// Conditional publisher for app-owned fixed paths (DATA_MODEL v2 §7).
+/// Invariant: never deletes bytes whose hash was not confirmed to equal an app-published version;
+/// a swapped-out file always lands in `.inotch/displaced/` (kept 7 days).
+public struct Publisher {
+    public let brain: URL
+    public init(brain: URL) { self.brain = brain }
+
+    public enum Outcome: Equatable { case done(String), conflict(String) }
+
+    static func sha(_ url: URL) -> String? { (try? Data(contentsOf: url)).map(Hashing.sha256Hex) }
+
+    public func publish(rel: String, data: Data, expected: String?, snapId: String, beforeSwap: ((URL) -> Void)? = nil) throws -> Outcome {
+        let target = brain.appendingPathComponent(rel)
+        let fm = FileManager.default
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let newSha = Hashing.sha256Hex(data)
+        let cur = Self.sha(target)
+        let displaced = brain.appendingPathComponent(".inotch/displaced/\(snapId)/\(rel)")
+        // Stage directly at the preservation path. A swap leaves the old inode here even on process death.
+        try fm.createDirectory(at: displaced.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let tmp = displaced
+        if cur == newSha {
+            if let old = Self.sha(displaced), old != expected {
+                return .conflict("external_edit_preserved:\(displaced.path)")
+            }
+            return .done(newSha)
+        }
+        if cur != expected {
+            return .conflict(cur == nil ? "missing_or_unreadable" : (expected == nil ? "unregistered_existing_file" : "external_edit_before_publish"))
+        }
+        if fm.fileExists(atPath: tmp.path) {
+            guard Self.sha(tmp) == newSha else { return .conflict("preserved_copy_exists:\(tmp.path)") }
+        } else {
+            try AtomicFile.write(data, to: tmp)
+        }
+        beforeSwap?(target)
+        if cur == nil {
+            if renamex_np(tmp.path, target.path, UInt32(RENAME_EXCL)) != 0 {
+                let e = errno; try? fm.removeItem(at: tmp)
+                if e == EEXIST { return .conflict("created_concurrently") }
+                throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO)
+            }
+            return .done(newSha)
+        }
+        if renamex_np(tmp.path, target.path, UInt32(RENAME_SWAP)) != 0 {
+            let e = errno; try? fm.removeItem(at: tmp)
+            if e == ENOTSUP || e == EINVAL { return .conflict("swap_unsupported_no_overwrite") }
+            if e == ENOENT { return .conflict("removed_concurrently") }
+            throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO)
+        }
+        if Self.sha(displaced) != expected { return .conflict("external_edit_preserved:\(displaced.path)") }
+        return .done(newSha)
+    }
+
+    /// Removes displaced copies older than `days`.
+    public func pruneDisplaced(olderThan days: Double = 7, now: Date = Date(), protecting: Set<String> = []) {
+        let root = brain.appendingPathComponent(".inotch/displaced")
+        let fm = FileManager.default
+        for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let m = (try? d.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+            if !protecting.contains(d.lastPathComponent), now.timeIntervalSince(m) > days * 86400 { try? fm.removeItem(at: d) }
+        }
+    }
+}
+
+struct Manifest: Codable {
+    struct File: Codable { var gen: String; var target: String?; var sha: String }
+    var snapId: String
+    var projectId: String
+    var files: [File]
+}
+
+/// Prepare → single DB commit → conditional publish → verified (DATA_MODEL v2 §6).
+public final class SnapCoordinator {
+    public let store: Store
+    public let brain: URL
+    public var hooks: SnapHooks
+    public var semanticProvider: SemanticDecisionProvider? = LocalDecisionProvider()
+    public var extractors: [KnowledgeExtractor]
+    public var now: () -> Date
+    private let lock = NSLock()
+
+    public init(store: Store, brain: URL, hooks: SnapHooks = SnapHooks(),
+                extractors: [KnowledgeExtractor] = [RuleFactsExtractor(), ExplicitMarkerExtractor()],
+                now: @escaping () -> Date = Date.init) {
+        self.store = store; self.brain = brain; self.hooks = hooks; self.extractors = extractors; self.now = now
+    }
+
+    var snapshotsDir: URL { brain.appendingPathComponent("snapshots") }
+
+    // MARK: recovery
+
+    /// Call on startup: drops uncommitted generations, resumes publishing of committed ones.
+    public func recover() throws {
+        lock.lock(); defer { lock.unlock() }
+        let fm = FileManager.default
+        let known = Set(try store.db.query("SELECT gen_dir FROM snapshots").compactMap { $0.str("gen_dir") })
+        for d in (try? fm.contentsOfDirectory(atPath: snapshotsDir.path)) ?? [] {
+            if !known.contains(d) && d.range(of: #"^(?:\.tmp-)?\d{8}-\d{6}-[0-9a-f]{8}$"#, options: .regularExpression) != nil {
+                try? fm.removeItem(at: snapshotsDir.appendingPathComponent(d))
+            }
+        }
+        try store.locked {
+            for r in try store.db.query("SELECT snap_id FROM snapshots WHERE status IN ('committed','needs_attention') ORDER BY created_at") {
+                _ = try publishAndVerify(snapId: r.str("snap_id")!)
+            }
+        }
+        Publisher(brain: brain).pruneDisplaced(now: now(), protecting: Set(try publicationConflicts().map(\.snap)))
+    }
+
+    // MARK: snap
+
+    public func snap(projectId: String, sessionKeys only: [String]? = nil, kind: String = "quick") throws -> SnapResult {
+        lock.lock(); defer { lock.unlock() }
+        do {
+            return try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind) }
+        } catch let e as SimulatedCrash {
+            throw e
+        } catch {
+            return SnapResult(status: .failed, error: String(describing: error))
+        }
+    }
+
+    private func snapLocked(projectId: String, only: [String]?, kind: String) throws -> SnapResult {
+        let store = self.store
+        guard let proj = try store.project(projectId) else { return SnapResult(status: .failed, error: "unknown project") }
+        var ranges: [(session: String, from: Int64, to: Int64)] = []
+        for s in try store.sessionKeys(project: projectId) where only == nil || only!.contains(s) {
+            let from = try store.watermark(session: s), to = try store.maxSeq(session: s)
+            if to > from { ranges.append((s, from, to)) }
+        }
+        // Shared index/log paths have one pending publication each. Finish that generation before replacing its journal.
+        for row in try store.db.query("""
+            SELECT n.snap_id,n.project_id,p.root_path FROM snapshots n JOIN projects p ON p.project_id=n.project_id
+            WHERE n.status IN ('committed','needs_attention') ORDER BY n.rowid
+            """) {
+            guard let pending = row.str("snap_id"), let owner = row.str("project_id"),
+                  let root = row.str("root_path") else { throw CocoaError(.fileReadCorruptFile) }
+            if owner == projectId {
+                let result = try publishAndVerify(snapId: pending)
+                if result.status != .verified { return result }
+            } else if !ranges.isEmpty, (try? publishAndVerify(snapId: pending).status) != .verified {
+                return SnapResult(status: .waiting, waitingForProject: root)
+            }
+        }
+        guard !ranges.isEmpty else { return SnapResult(status: .noop) }
+        let snapId = "s_" + String(Hashing.sha256Hex(ranges.map { "\($0.session):\($0.from):\($0.to)" }.joined(separator: "|")).prefix(16))
+        if let existing = try store.db.query("SELECT status FROM snapshots WHERE snap_id = ?", [.text(snapId)]).first {
+            if existing.str("status") == "verified" { return SnapResult(status: .noop, snapId: snapId) }
+            return try publishAndVerify(snapId: snapId)
+        }
+
+        // 2. plan (memory only)
+        var rangeEvents: [StoredEvent] = []
+        var rangeInfo: [(session: String, from: Int64, to: Int64, count: Int)] = []
+        for r in ranges {
+            let evs = try store.events(session: r.session, after: r.from, upTo: r.to)
+            guard !evs.isEmpty, evs.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
+            rangeEvents += evs
+            rangeInfo.append((r.session, r.from, r.to, evs.count))
+        }
+        let newCandidates = extractors.flatMap { $0.extract(rangeEvents) }
+        // Decisions are a pure function of ALL committed + this range's events of the project.
+        var decisionEvents: [StoredEvent] = []
+        for s in try store.sessionKeys(project: projectId) {
+            let upTo = try ranges.first { $0.session == s }?.to ?? store.watermark(session: s)
+            let history = try store.events(session: s, after: 0, upTo: upTo)
+            guard history.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
+            decisionEvents += history
+        }
+        let proposals = try semanticCandidates(for: rangeEvents)
+        let previous = try store.db.query("SELECT candidates FROM semantic_batches WHERE project_id=? ORDER BY rowid", [.text(projectId)])
+        let priorProposals = try previous.flatMap { row -> [KnowledgeCandidate] in
+            guard let json = row.str("candidates") else { throw CocoaError(.fileReadCorruptFile) }
+            return try JSONDecoder().decode([KnowledgeCandidate].self, from: Data(json.utf8))
+        }
+        let allCandidates = extractors.flatMap { $0.extract(decisionEvents) } + priorProposals + proposals
+        let groups = try store.db.query("""
+            SELECT e.delivery_id, n.gen_dir, n.rowid AS generation FROM events e JOIN snapshot_ranges r
+              ON e.session_key = r.session_key AND e.seq > r.from_seq AND e.seq <= r.to_seq
+            JOIN snapshots n ON n.snap_id = r.snap_id WHERE e.project_id = ?
+            """, [.text(projectId)])
+        var generations: [String: Int64] = [:]
+        for row in groups { generations[row.str("delivery_id")!] = row.int("generation") }
+        let decisions = DecisionResolver.resolve(projectId: projectId, allCandidates, generations: generations)
+        var items = try loadItems(projectId: projectId)
+        var newItemCount = 0
+        for c in newCandidates where ![.decision, .todo, .todoDone].contains(c.kind) {
+            if var it = items[c.itemId(project: projectId)] {
+                it.sources = Array(Set(it.sources + c.sourceDeliveryIds)).sorted()
+                it.lastTs = max(it.lastTs, c.timestamp); it.isMock = it.isMock || c.isMock
+                items[c.itemId(project: projectId)] = it
+            } else {
+                newItemCount += 1
+                items[c.itemId(project: projectId)] = KnowledgeItem(itemId: c.itemId(project: projectId), kind: c.kind, stone: c.stone, content: c.content, attrs: c.attrs,
+                                                verification: c.verification, firstTs: c.timestamp, lastTs: c.timestamp,
+                                                sources: c.sourceDeliveryIds, isMock: c.isMock)
+            }
+        }
+        let slug = try proj.slug ?? allocateSlug(root: proj.root)
+        let createdAt = now()
+        let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"; df.timeZone = TimeZone(identifier: "UTC")
+        let genName = "\(df.string(from: createdAt))-\(snapId.dropFirst(2).prefix(8))"
+        let hasMock = decisionEvents.contains { $0.event.origin == .devMock } || items.values.contains { $0.isMock }
+        let view = ProjectSnapshotView(slug: slug, root: proj.root, projectId: projectId, snapId: snapId, genDirName: genName,
+                                       createdAt: createdAt, items: Array(items.values), decisions: decisions,
+                                       ranges: rangeInfo, hasMock: hasMock,
+                                       redactions: rangeEvents.reduce(0) { $0 + $1.event.redactionCount })
+        var files: [(gen: String, target: String?, data: Data)] = []
+        let projectRel = "wiki/projects/\(slug).md", handoffRel = "handoffs/\(slug)/latest.md"
+        files.append(("project.md", projectRel, Data(Renderer.projectPage(view, path: projectRel).utf8)))
+        files.append(("handoff.md", handoffRel, Data(Renderer.handoff(view, path: handoffRel, events: decisionEvents).utf8)))
+        var projects = try store.projectSlugs().map { (slug: $0.slug, root: $0.root) }
+        if !projects.contains(where: { $0.slug == slug }) { projects.append((slug, proj.root)) }
+        files.append(("index.md", "wiki/index.md", Data(Renderer.index(projects: projects, snapId: snapId).utf8)))
+        var logEntries = try store.db.query("""
+            SELECT s.created_at, s.snap_id, p.slug, s.counts_json FROM snapshots s JOIN projects p ON p.project_id = s.project_id
+            WHERE p.slug IS NOT NULL
+            """).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
+                        hasMock: $0.str("counts_json")?.contains("\"mock\":true") ?? false) }
+        logEntries.append((createdAt, slug, snapId, hasMock))
+        files.append(("log.md", "wiki/log.md", Data(Renderer.log(entries: logEntries, snapId: snapId).utf8)))
+        for r in ranges {
+            let evs = rangeEvents.filter { $0.sessionKey == r.session }
+            guard let first = evs.first else { continue }
+            let lines = try evs.map { String(decoding: try Spool.encoder.encode($0.event), as: UTF8.self) }.joined(separator: "\n") + "\n"
+            let agent = first.event.agentType.rawValue, sid = first.event.sessionId
+            files.append(("raw/\(agent)/\(sid).jsonl", "raw/\(agent)/\(sid)/\(snapId).jsonl", Data(lines.utf8)))
+        }
+        let previousDirs = Dictionary(uniqueKeysWithValues: groups.compactMap { row -> (String, String)? in
+            guard let id = row.str("delivery_id"), let dir = row.str("gen_dir") else { return nil }
+            return (id, dir)
+        })
+        let context = try ContextIndex(decisions: decisions, events: decisionEvents, previous: previousDirs, generation: genName, ordinals: generations)
+        files.append(("context.json", nil, try JSONEncoder().encode(context)))
+        let snapshotMd = Renderer.snapshotRecord(view, files: files.map { ($0.gen, Hashing.sha256Hex($0.data)) })
+        files.append(("snapshot.md", nil, Data(snapshotMd.utf8)))
+
+        // 3. prepare immutable generation
+        let fm = FileManager.default
+        try fm.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
+        let tmpDir = snapshotsDir.appendingPathComponent(".tmp-\(genName)")
+        let genDir = snapshotsDir.appendingPathComponent(genName)
+        do {
+            try? fm.removeItem(at: tmpDir)
+            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            var manifest = Manifest(snapId: snapId, projectId: projectId, files: [])
+            for (i, f) in files.enumerated() {
+                let url = tmpDir.appendingPathComponent(f.gen)
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try AtomicFile.write(f.data, to: url)
+                manifest.files.append(.init(gen: f.gen, target: f.target, sha: Hashing.sha256Hex(f.data)))
+                if i == 1 { try hooks.fault?(.prepareMidWrite) }
+            }
+            let mdata = try JSONEncoder().encode(manifest)
+            try AtomicFile.write(mdata, to: tmpDir.appendingPathComponent("manifest.json"))
+            for f in manifest.files where Publisher.sha(tmpDir.appendingPathComponent(f.gen)) != f.sha {
+                throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: f.gen])
+            }
+            try fm.moveItem(at: tmpDir, to: genDir)
+            try hooks.fault?(.afterPrepareBeforeCommit)
+
+            // 4. single DB commit point
+            let counts = "{\"events\":\(rangeEvents.count),\"new_items\":\(newItemCount),\"mock\":\(hasMock)}"
+            try store.locked {
+                try store.db.transaction {
+                    let ts = ISOTime.string(createdAt)
+                    if !proposals.isEmpty {
+                        let encoded = String(decoding: try JSONEncoder().encode(proposals), as: UTF8.self)
+                        try store.db.run("INSERT INTO semantic_batches VALUES (?,?,?)", [.text(snapId), .text(projectId), .text(encoded)])
+                    }
+                    try store.db.run("UPDATE projects SET slug = ? WHERE project_id = ? AND slug IS NULL", [.text(slug), .text(projectId)])
+                    for it in items.values {
+                        try store.db.run("""
+                            INSERT INTO knowledge_items(item_id, project_id, kind, stone, content, attrs_json, verification, first_ts, last_ts, first_snap)
+                            VALUES (?,?,?,?,?,?,?,?,?,?)
+                            ON CONFLICT(item_id) DO UPDATE SET last_ts = excluded.last_ts
+                            """, [.text(it.itemId), .text(projectId), .text(it.kind.rawValue), .text(it.stone.rawValue), .text(it.content),
+                                  .text(String(decoding: try JSONEncoder().encode(it.attrs), as: UTF8.self)), .text(it.verification.rawValue),
+                                  .text(ISOTime.string(it.firstTs)), .text(ISOTime.string(it.lastTs)), .text(snapId)])
+                        for d in it.sources {
+                            try store.db.run("INSERT OR IGNORE INTO item_sources(item_id, delivery_id) VALUES (?,?)", [.text(it.itemId), .text(d)])
+                        }
+                    }
+                    try store.db.run("DELETE FROM decision_versions WHERE project_id = ?", [.text(projectId)])
+                    for d in decisions {
+                        try store.db.run("""
+                            INSERT INTO decision_versions(version_id, project_id, kind, topic_key, statement, reason, status, superseded_by,
+                              pending_reason, first_ts, sources_json, computed_in_snap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                            """, [.text(d.versionId), .text(projectId), .text(d.kind), .text(d.topicKey), .text(d.statement), .opt(d.reason),
+                                  .text(d.status.rawValue), .opt(d.supersededBy), .opt(d.pendingReason), .text(ISOTime.string(d.firstTs)),
+                                  .text(String(decoding: try JSONEncoder().encode(d.sources), as: UTF8.self)), .text(snapId)])
+                    }
+                    try store.db.run("""
+                        INSERT INTO snapshots(snap_id, project_id, kind, status, gen_dir, manifest_sha, counts_json, created_at, committed_at)
+                        VALUES (?,?,?,'committed',?,?,?,?,?)
+                        """, [.text(snapId), .text(projectId), .text(kind), .text(genName), .text(Hashing.sha256Hex(mdata)),
+                              .text(counts), .text(ts), .text(ISOTime.string(now()))])
+                    for r in ranges {
+                        try store.db.run("INSERT INTO snapshot_ranges(snap_id, session_key, from_seq, to_seq) VALUES (?,?,?,?)",
+                                         [.text(snapId), .text(r.session), .int(r.from), .int(r.to)])
+                        let changed = try store.db.run("UPDATE sessions SET last_snapped_seq = ? WHERE session_key = ? AND last_snapped_seq = ?",
+                                                       [.int(r.to), .text(r.session), .int(r.from)])
+                        guard changed == 1 else { throw CocoaError(.coderInvalidValue, userInfo: [NSDebugDescriptionErrorKey: "watermark moved"]) }
+                    }
+                    for f in manifest.files {
+                        guard let t = f.target else { continue }
+                        try store.db.run("""
+                            INSERT INTO publications(path, pending_snap, pending_sha, state) VALUES (?,?,?,'pending')
+                            ON CONFLICT(path) DO UPDATE SET pending_snap = excluded.pending_snap, pending_sha = excluded.pending_sha, state = 'pending'
+                            WHERE publications.state != 'local_only'
+                            """, [.text(t), .text(snapId), .text(f.sha)])
+                    }
+                }
+            }
+        } catch let e as SimulatedCrash {
+            throw e
+        } catch {
+            // Before commit: nothing public changed and watermarks are untouched → remove our generation.
+            try? fm.removeItem(at: tmpDir)
+            if try store.db.query("SELECT 1 FROM snapshots WHERE snap_id = ?", [.text(snapId)]).isEmpty {
+                try? fm.removeItem(at: genDir)
+            }
+            return SnapResult(status: .failed, snapId: snapId, eventCount: rangeEvents.count, error: String(describing: error), hasMock: hasMock)
+        }
+        try hooks.fault?(.afterCommitBeforePublish)
+        var r = try publishAndVerify(snapId: snapId)
+        r.eventCount = rangeEvents.count; r.newItems = newItemCount; r.hasMock = hasMock
+        return r
+    }
+
+    // MARK: publish + verify (idempotent; also used by recovery)
+
+    func publishAndVerify(snapId: String) throws -> SnapResult {
+        guard let row = try store.db.query("SELECT * FROM snapshots WHERE snap_id = ?", [.text(snapId)]).first,
+              let genName = row.str("gen_dir") else { return SnapResult(status: .failed, error: "unknown snapshot") }
+        let genDir = snapshotsDir.appendingPathComponent(genName)
+        let manifestData = try Data(contentsOf: genDir.appendingPathComponent("manifest.json"))
+        guard Hashing.sha256Hex(manifestData) == row.str("manifest_sha") else { throw CocoaError(.fileReadCorruptFile) }
+        let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
+        try finishEditRepairs(manifest: manifest, generation: genDir)
+        let publisher = Publisher(brain: brain)
+        var conflicts: [String] = []
+        var first = true
+        for f in manifest.files {
+            guard let target = f.target,
+                  let pub = try store.db.query("SELECT * FROM publications WHERE path = ?", [.text(target)]).first,
+                  pub.str("pending_snap") == snapId else { continue }
+            if !first { try hooks.fault?(.betweenPublishFiles) }
+            first = false
+            let data = try Data(contentsOf: genDir.appendingPathComponent(f.gen))
+            guard Hashing.sha256Hex(data) == f.sha else { throw CocoaError(.fileReadCorruptFile) }
+            // A prior crash may have happened after rename but before recording: target == pending → done.
+            let outcome = try publisher.publish(rel: target, data: data, expected: pub.str("published_sha"), snapId: snapId,
+                                                beforeSwap: hooks.beforeSwap)
+            try hooks.fault?(.afterPublishRenameBeforeRecord)
+            switch outcome {
+            case .done(let sha):
+                try store.db.run("""
+                    UPDATE publications SET published_sha = ?, published_snap = ?, pending_snap = NULL, pending_sha = NULL, state = 'done', detail = NULL
+                    WHERE path = ?
+                    """, [.text(sha), .text(snapId), .text(target)])
+                if target.hasPrefix("wiki/projects/"), target.hasSuffix(".md") {
+                    let notes = brain.appendingPathComponent(String(target.dropLast(3)) + ".notes.md")
+                    // User-owned: created once if absent (O_EXCL), never written again.
+                    let fd = open(notes.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+                    if fd >= 0 { _ = "# 메모 (사용자 소유 — Infinity Notch는 이 파일을 수정하지 않습니다)\n".withCString { Darwin.write(fd, $0, strlen($0)) }; close(fd) }
+                }
+            case .conflict(let detail):
+                // A conflicting newer write may have landed (swap) — record what is now at target as published.
+                let nowSha = Publisher.sha(brain.appendingPathComponent(target))
+                if detail.hasPrefix("external_edit_preserved") {
+                    try store.db.run("UPDATE publications SET published_sha = ?, published_snap = ?, state = 'conflict', detail = ?, pending_snap = NULL WHERE path = ?",
+                                     [.opt(nowSha), .text(snapId), .text(detail), .text(target)])
+                } else {
+                    try store.db.run("UPDATE publications SET state = 'conflict', detail = ? WHERE path = ?", [.text(detail), .text(target)])
+                }
+                conflicts.append("\(target): \(detail)")
+            }
+        }
+        // Conflicts recorded in earlier attempts for this snap.
+        for r in try store.db.query("SELECT path, detail FROM publications WHERE state = 'conflict' AND (pending_snap = ? OR published_snap = ?)", [.text(snapId), .text(snapId)]) {
+            let line = "\(r.str("path")!): \(r.str("detail") ?? "")"
+            if !conflicts.contains(line) { conflicts.append(line) }
+        }
+        // Verify: every target of this snap that is 'done' must match the manifest.
+        var generationOnly: [String] = []
+        var allGood = conflicts.isEmpty
+        for f in manifest.files {
+            guard let t = f.target else { continue }
+            let pub = try store.db.query("SELECT state, published_snap FROM publications WHERE path = ?", [.text(t)]).first
+            if pub?.str("state") == "local_only" { generationOnly.append(t); continue }
+            if pub?.str("state") != "done" || pub?.str("published_snap") != snapId ||
+               Publisher.sha(brain.appendingPathComponent(t)) != f.sha { allGood = false; conflicts.append("\(t): verify_mismatch") }
+        }
+        for f in manifest.files where Publisher.sha(genDir.appendingPathComponent(f.gen)) != f.sha {
+            allGood = false; conflicts.append("generation:\(f.gen): verify_mismatch")
+        }
+        try hooks.fault?(.beforeVerified)
+        let status: SnapStatus = allGood ? .verified : .needsAttention
+        try store.db.run("UPDATE snapshots SET status = ?, verified_at = ?, error = ? WHERE snap_id = ?",
+                         [.text(status.rawValue), allGood ? .text(ISOTime.string(now())) : .null,
+                          conflicts.isEmpty ? .null : .text(conflicts.joined(separator: "\n")), .text(snapId)])
+        return SnapResult(status: status, snapId: snapId, genDir: genDir, handoff: genDir.appendingPathComponent("handoff.md"),
+                          generationOnly: generationOnly, conflicts: conflicts)
+    }
+
+    // MARK: helpers
+
+    func loadItems(projectId: String) throws -> [String: KnowledgeItem] {
+        var out: [String: KnowledgeItem] = [:]
+        for r in try store.db.query("SELECT * FROM knowledge_items WHERE project_id = ?", [.text(projectId)]) {
+            let id = r.str("item_id")!
+            let sources = try store.db.query("""
+                SELECT s.delivery_id, e.origin FROM item_sources s LEFT JOIN events e ON e.delivery_id = s.delivery_id WHERE s.item_id = ?
+                """, [.text(id)])
+            let attrs = (try? JSONDecoder().decode([String: String].self, from: Data((r.str("attrs_json") ?? "{}").utf8))) ?? [:]
+            if let kind = r.str("kind"), ["command","error"].contains(kind),
+               let content = r.str("content"), EditCapture.excludesCommand(tool: attrs["tool"], command: content) {
+                continue
+            }
+            out[id] = KnowledgeItem(itemId: id, kind: KnowledgeCandidate.Kind(rawValue: r.str("kind")!) ?? .requirement,
+                                    stone: Stone(rawValue: r.str("stone")!) ?? .mind, content: r.str("content")!, attrs: attrs,
+                                    verification: VerificationStatus(rawValue: r.str("verification")!) ?? .unknown,
+                                    firstTs: ISOTime.date(r.str("first_ts")!) ?? .distantPast, lastTs: ISOTime.date(r.str("last_ts")!) ?? .distantPast,
+                                    sources: sources.compactMap { $0.str("delivery_id") }.sorted(),
+                                    isMock: sources.contains { $0.str("origin") == "dev_mock" })
+        }
+        return out
+    }
+
+    func allocateSlug(root: String) throws -> String {
+        let base = ProjectIdentity.slugBase(root: root)
+        var n = 1
+        while true {
+            let s = n == 1 ? base : "\(base)-\(n)"
+            let exists = FileManager.default.fileExists(atPath: brain.appendingPathComponent("wiki/projects/\(s).md").path)
+            if try !store.slugTaken(s) && !exists { return s }
+            n += 1
+        }
+    }
+
+    func verifiedSnapshot(_ id: String, includes session: String) throws -> Bool {
+        try verifiedSnapshot(id, includesAll: [session])
+    }
+
+    public func verifiedSnapshot(_ id: String, includesAll sessions: Set<String>) throws -> Bool {
+        guard !sessions.isEmpty else { return false }
+        let rows = try store.db.query("""
+            SELECT r.session_key FROM snapshots n JOIN snapshot_ranges r ON r.snap_id=n.snap_id
+            WHERE n.snap_id=? AND n.status='verified'
+            """, [.text(id)])
+        return sessions.isSubset(of: Set(rows.compactMap { $0.str("session_key") }))
+    }
+
+    public func snapshotStatus(_ snapId: String) throws -> String? {
+        try store.db.query("SELECT status FROM snapshots WHERE snap_id = ?", [.text(snapId)]).first?.str("status")
+    }
+}

@@ -1,0 +1,573 @@
+import AppKit
+import InfinityCore
+
+/// Accessed on one serial queue. A second process must never recover a generation still in preparation.
+final class Engine {
+    let paths = RuntimePaths()
+    var coordinator: SnapCoordinator?
+    var writer: Int32 = -1
+    var spoolFailures = 0
+    deinit { if writer >= 0 { close(writer) } }
+
+    func start() throws {
+        guard coordinator == nil else { return }
+        try FileManager.default.createDirectory(at: paths.brain, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let fd = open(paths.brain.appendingPathComponent(".writer.lock").path, O_CREAT | O_RDWR, 0o600)
+        var acquired = false
+        defer { if fd >= 0 && !acquired { close(fd) } }
+        guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw NSError(domain: "다른 앱이 Brain을 사용 중이거나 잠금 실패", code: 1)
+        }
+        let store = try Store(path: paths.brain.appendingPathComponent("memory.db").path)
+        let snap = SnapCoordinator(store: store, brain: paths.brain)
+        try snap.recover()
+        writer = fd
+        acquired = true
+        coordinator = snap
+    }
+
+    func example(afterEach: () throws -> Void = {}) throws {
+        let root = paths.support.appendingPathComponent("MOCK_Project").path
+        for (type, payload, verification) in [
+            (EventType.sessionStarted, [:], VerificationStatus.observed),
+            (.promptSubmitted, ["text": "[결정 storage] SQLite를 사용한다 이유: 로컬 조회"], .userStated),
+            (.toolCompleted, ["tool_name": "Bash", "command": "swift --version", "exit_code": "0"], .observed),
+            (.turnStopped, ["last_assistant_message": "로컬 저장 방식을 정리했습니다."], .agentClaim)
+        ] {
+            let event = CommonEvent(agentType: .codex, sessionId: "MOCK_local", projectId: ProjectIdentity.projectId(root: root),
+                                    projectRoot: root, eventType: type, origin: .devMock,
+                                    sourceName: "개발용 예시(MOCK)", payload: payload, verification: verification)
+            _ = try paths.spool.write(event)
+            try afterEach()
+        }
+    }
+
+    struct Card: Identifiable {
+        let session: SessionInfo
+        var id: String { session.id }
+        let source: String
+        let states: [Stone: StoneState]
+    }
+    func refresh(received: (CommonEvent) -> Void) throws -> [Card] {
+        guard let store = coordinator?.store else { throw CocoaError(.fileReadUnknown) }
+        spoolFailures = paths.spool.drain(into: store, received: received)
+        // Revoked or excluded sessions disappear from the list at the next refresh, without deleting the ledger.
+        return try Policy.visibleSessions(store.sessions(), policy: try? homePolicy().policy).map { s in
+            let states = try store.stoneStates(session: s.id)
+            let seq = try store.maxSeq(session: s.id)
+            let e = try store.events(session: s.id, after: seq - 1).last?.event
+            return Card(session: s, source: [e?.sourceName, e?.deliveryId].compactMap { $0 }.joined(separator: " · "), states: states)
+        }
+    }
+}
+
+final class PanelModel: ObservableObject {
+    static let collectionDuration: TimeInterval = 0.55
+    var sessionRailChanged: (() -> Void)?
+    @Published var cards: [Engine.Card] = [] {
+        didSet { rebuildDashboard() }
+    }
+    private(set) var dashboard = SessionDashboard([])
+    /// `cards` with display-only flags (Paseo link state). Every status surface reads these.
+    private(set) var displayCards: [Engine.Card] = []
+
+    func rebuildDashboard() {
+        let previous = showsSessionRail
+        let enabled = paseoLink.enabled, stale = paseoLink.isStale(), now = Date()
+        paseoLink.appliedStale = stale
+        var silent = Set<String>()
+        displayCards = cards.map { card in
+            var session = card.session
+            let quiet = SessionFreshness.stale(session, now: now)
+            if quiet { silent.insert(card.id) }
+            session.unconfirmed = quiet || PaseoLink.unconfirmed(session, linkEnabled: enabled, linkStale: stale)
+            return Engine.Card(session: session, source: card.source, states: card.states)
+        }
+        appliedSilent = silent
+        dashboard = SessionDashboard(displayCards)
+        if previous != showsSessionRail { sessionRailChanged?() }
+    }
+
+    /// Sessions currently shown as unconfirmed because nothing was heard for too long.
+    private var appliedSilent = Set<String>()
+
+    /// 1 s timer: a session crosses its freshness limit without any new event, so redraw on the flip.
+    func refreshFreshness(now: Date = Date()) {
+        let silent = Set(cards.filter { SessionFreshness.stale($0.session, now: now) }.map(\.id))
+        if silent != appliedSilent { linkStateChanged() }
+    }
+
+    /// Link state changed without new cards (toggle, success, failure): redraw every status surface.
+    func linkStateChanged() {
+        objectWillChange.send()
+        rebuildDashboard()
+    }
+    var showsSessionRail: Bool { dashboard.ongoing.count >= 2 }
+    @Published var policy = Policy()
+    @Published private(set) var reception: ReceptionReport?
+    enum GauntletPage { case session, allStones }
+    @Published var gauntletPage: GauntletPage?
+    @Published var showReception = false
+    @Published var settings = false
+    @Published var selection: String?
+    @Published var message = ""
+    @Published var waitingNotice: (project: String, message: String)?
+    @Published var busy = false
+    @Published private(set) var displays: PanelDisplayMode = .builtIn
+    @Published private(set) var snapSize = SnapActionSize.standard
+    var actionChanged: ((SnapSequence) -> Void)?
+    var stonesActivated: (([Stone]) -> Void)?
+    var seatingSoundDuration: (() -> TimeInterval)?
+    var previewAction: (() -> Void)?
+    var actionSizeChanged: (() -> Void)?
+    func setSnapSize(_ size: SnapActionSize) {
+        guard size != snapSize else { return }
+        do {
+            try size.save(to: engine.paths.support)
+            snapSize = size
+            actionSizeChanged?()
+        } catch { message = "스냅 크기를 저장할 수 없습니다." }
+    }
+    var changeDisplays: (() -> Void)?
+    func restoreDisplays() {
+        do { snapSize = try SnapActionSize.load(from: engine.paths.support) }
+        catch { message = "스냅 크기를 읽을 수 없어 기본 크기로 표시합니다." }
+        do { displays = try PanelDisplayMode.load(from: engine.paths.support) }
+        catch { message = "화면 설정을 읽을 수 없어 내장 화면을 우선합니다." }
+    }
+    func setDisplays(_ value: PanelDisplayMode) {
+        do {
+            try value.save(to: engine.paths.support)
+            displays = value
+            changeDisplays?()
+        } catch {
+            message = "화면 설정을 저장할 수 없습니다."
+        }
+    }
+    @Published var ready = false
+    @Published var processing = false
+    @Published var sequence: SnapSequence? {
+        didSet { if let sequence { actionChanged?(sequence) } }
+    }
+    private var sequenceTimer: Timer?
+    private var collectionTimer: Timer?
+    @Published var collecting: [String: Set<Stone>] = [:] {
+        didSet { for (id, stones) in collecting { collectingSeen[id, default: []].formUnion(stones) } }
+    }
+    /// Diagnostics: stones that were actually shown as "수집 중" per session (the state itself lasts 0.55 s).
+    private(set) var collectingSeen: [String: Set<Stone>] = [:]
+    @Published var spoolFailures = 0
+    private var retrySpoolAfter = Date.distantPast
+    @Published var conflicts: [PublicationConflict] = []
+    @Published var failedSession: String?
+    private let engine = Engine()
+    let paseoLink = PaseoLinkState()
+    private var polling = false
+    private var checkingWindowPolicy = false
+    private let queue = DispatchQueue(label: "InfinityNotch.storage")
+    var current: Engine.Card? { cards.first { $0.id == selection } ?? cards.first }
+
+    var homeWindow: NSWindow?
+    lazy var home = BrainHomeModel(panel: self)
+    private(set) var graphWindow: BrainGraphWindow?
+    func openGraph(onRender: (() -> Void)? = nil) {
+        guard let project = current?.session.projectId,
+              let title = dashboard.projects.first(where: { $0.id == project })?.title else { return }
+        withStorage { [weak self] engine in
+            do {
+                let snapshot = try engine.graph(project)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let view = BrainGraphWindow(graph: snapshot.graph, policy: snapshot.policy, project: title, id: project)
+                    view.didRender = onRender
+                    do {
+                        try view.present()
+                        self.graphWindow?.window.close()
+                        self.graphWindow = view
+                    } catch { self.message = "관계 그래프 화면을 열 수 없습니다." }
+                }
+            } catch { DispatchQueue.main.async { self?.message = "프로젝트의 저장 기록을 읽을 수 없습니다." } }
+        }
+    }
+
+    private func refreshGraph(for project: String? = nil) {
+        if homeWindow?.isVisible == true && (project == nil || home.root.map { ProjectIdentity.projectId(root: $0) } == project) { home.reload() }
+        guard let view = graphWindow, view.window.isVisible, project == nil || project == view.projectID else { return }
+        refreshGraphWindow(view)
+    }
+
+    private func refreshGraphWindow(_ view: BrainGraphWindow, hideOldContent: Bool = false) {
+        let id = view.projectID
+        let ticket = view.beginRefresh(hideOldContent: hideOldContent)
+        withStorage { [weak self, weak view] engine in
+            do {
+                let snapshot = try engine.graph(id)
+                DispatchQueue.main.async {
+                    guard let view, self?.graphWindow === view, view.window.isVisible, view.revision == ticket else { return }
+                    view.display(snapshot.graph, policy: snapshot.policy)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let view, self?.graphWindow === view, view.revision == ticket else { return }
+                    view.window.close()
+                    self?.graphWindow = nil
+                    self?.message = "현재 정책 또는 저장 검증 상태로 관계 그래프를 갱신할 수 없습니다."
+                }
+            }
+        }
+    }
+
+    func withStorage(_ work: @escaping (Engine) -> Void) {
+        queue.async { [engine] in work(engine) }
+    }
+
+    func run(sourcesFor requested: String? = nil, refreshReception: Bool = false, _ work: @escaping (Engine) throws -> String?) {
+        guard !busy else { return }
+        let sourcesSession = requested ?? detail?.session
+        busy = true
+        withStorage { [self] engine in
+            do {
+                let message = try work(engine)
+                var received: [String: [String: Set<Stone>]] = [:]
+                let cards = try engine.refresh { event in
+                    received[event.projectId, default: [:]][event.sessionKey, default: []].formUnion(Stone.triggered(by: event))
+                }
+                var arrivals: [String: Set<Stone>] = [:]
+                for card in cards {
+                    let session = card.session
+                    let key = session.agentType.rawValue + ":" + session.sessionId
+                    if let stones = received[session.projectId]?[key], !stones.isEmpty { arrivals[card.id] = stones }
+                }
+                let refreshed = try sourcesSession.flatMap { id in
+                    try cards.first(where: { $0.id == id }).map { try engine.sourceDetail(for: $0) }
+                }
+                let collected = arrivals
+                let report = refreshReception ? ReceptionReport.load(paths: engine.paths) : nil
+                let failures = engine.spoolFailures
+                let conflicts = try engine.coordinator?.publicationConflicts() ?? []
+                DispatchQueue.main.async {
+                    if let report { self.reception = report }
+                    self.spoolFailures = failures
+                    self.retrySpoolAfter = failures > 0 ? Date().addingTimeInterval(5) : .distantPast
+                    self.conflicts = conflicts
+                    if self.ready && !collected.isEmpty {
+                        let previous = Dictionary(uniqueKeysWithValues: self.cards.map { ($0.id, $0.states) })
+                        let active = Stone.allCases.filter { stone in
+                            cards.contains { card in
+                                collected[card.id]?.contains(stone) == true &&
+                                card.states[stone] == .active && previous[card.id]?[stone] != .active
+                            }
+                        }
+                        if !active.isEmpty { self.stonesActivated?(active) }
+                    }
+                    self.cards = cards
+                    if let prior = self.sequence, prior.outcome == .noop,
+                       cards.contains(where: { $0.id == prior.session && $0.session.unsnappedCount > 0 }) {
+                        self.sequenceTimer?.invalidate()
+                        self.sequence = nil
+                    }
+                    if let refreshed, self.current?.id == refreshed.session,
+                       requested != nil || self.detail?.session == refreshed.session {
+                        self.detail = refreshed
+                    }
+                    if let message { self.message = message }
+                    self.ready = true
+                    self.busy = false
+                    self.processing = false
+                    if !collected.isEmpty {
+                        self.collectionTimer?.invalidate()
+                        self.collecting = collected
+                        self.collectionTimer = Timer.scheduledTimer(withTimeInterval: Self.collectionDuration, repeats: false) { [weak self] _ in
+                            self?.collecting = [:]
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.message = "처리 실패 · \(error.localizedDescription)"
+                    self.busy = false
+                    self.processing = false
+                    self.collecting = [:]
+                }
+            }
+        }
+    }
+    func loadPolicy() {
+        run(refreshReception: true) { engine in
+            do {
+                let policy = try Policy.current(at: engine.paths.policy)
+                DispatchQueue.main.async { self.policy = policy }
+                return nil
+            } catch {
+                DispatchQueue.main.async { self.policy = Policy() }
+                return "수집 정책 조회 실패"
+            }
+        }
+    }
+    func updatePolicy(_ edit: @escaping (inout Policy) -> Void) {
+        run(refreshReception: true) { engine in
+            let saved = try Policy.update(at: engine.paths.policy, edit)
+            DispatchQueue.main.async { self.policy = saved; self.refreshGraph() }
+            return "수집 정책 저장됨"
+        }
+    }
+    struct Detail {
+        let session: String
+        let sources: [SourceRecord]
+        let handoff: VerifiedHandoff?
+        let handoffNote: String?
+    }
+    @Published var detail: Detail?
+    @MainActor func locateSource(_ source: SourceRecord) async throws -> VerifiedSourceLocation? {
+        try await withCheckedThrowingContinuation { continuation in
+            withStorage { engine in
+                do {
+                    continuation.resume(returning: try engine.coordinator?.verifiedSource(source))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+    func showSources(_ card: Engine.Card) {
+        guard !busy else { return }
+        selection = card.id
+        message = ""
+        run(sourcesFor: card.id) { _ in nil }
+    }
+    func copyHandoff(_ card: Engine.Card, to board: NSPasteboard = .general) {
+        run { engine in
+            let receipt: VerifiedHandoff?
+            do { receipt = try engine.handoff(for: card) }
+            catch ContextError.denied { return Engine.handoffDenied }
+            guard let handoff = receipt else {
+                return "검증된 인계 문서가 없습니다."
+            }
+            guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch"),
+                  FileManager.default.isExecutableFile(atPath: helper.path) else { return "조회 도구를 찾을 수 없습니다." }
+            let command = handoff.command(helper: helper.path, paths: engine.paths)
+            DispatchQueue.main.async {
+                board.clearContents()
+                self.message = board.setString(command, forType: .string) ? "Claude 인계 명령을 복사했습니다." : "복사 실패"
+            }
+            return nil
+        }
+    }
+
+    func state(of stone: Stone) -> StoneState {
+        guard let card = current else { return .dormant }
+        guard let state = card.states[stone] else { return .dormant }
+        if processing && state == .active { return .processing }
+        if failedSession == card.id && state == .active { return .error }
+        if state == .active && collecting[card.id]?.contains(stone) == true { return .collecting }
+        return state
+    }
+
+    func start() {
+        run { [self] engine in
+            try engine.start()
+            let setting = PaseoLink.Setting.load(from: engine.paths.support)
+            DispatchQueue.main.async { self.paseoLink.enabled = setting.enabled; self.linkStateChanged() }
+            return nil
+        }
+    }
+    func poll() {
+        refreshFreshness()
+        pollPaseo()
+        checkWindowPolicy()
+        guard ready, !busy, !polling, Date() >= retrySpoolAfter else { return }
+        polling = true
+        withStorage { [self] engine in
+            let pending = !engine.paths.spool.pending().isEmpty
+            DispatchQueue.main.async {
+                self.polling = false
+                if pending && !self.busy { self.run { _ in nil } }
+            }
+        }
+    }
+
+    private func checkWindowPolicy() {
+        let page = homeWindow?.isVisible == true ? home.pageRevision : nil
+        let graph = graphWindow?.window.isVisible == true ? graphWindow : nil
+        guard !checkingWindowPolicy, page != nil || graph != nil else { return }
+        checkingWindowPolicy = true
+        withStorage { [weak self, weak graph] engine in
+            let disk = try? Policy.current(at: engine.paths.policy)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingWindowPolicy = false
+                if let page, self.homeWindow?.isVisible == true { self.home.checkDisplayedPolicy(disk, revision: page) }
+                if let graph, graph === self.graphWindow, graph.window.isVisible, graph.diskPolicy != disk {
+                    self.refreshGraphWindow(graph, hideOldContent: true)
+                }
+            }
+        }
+    }
+    func example() { run { try $0.example(); return "개발용 예시(MOCK) 수신" } }
+    func archive(_ conflict: PublicationConflict) {
+        run { engine in
+            let result = try engine.coordinator!.archiveEditAndRepublish(conflict)
+            DispatchQueue.main.async {
+                if result.status == .verified { self.waitingNotice = nil }
+                self.refreshGraph()
+            }
+            return result.status == .verified ? "편집본 보존 · 고정 경로 재공개 검증 완료" : "추가 충돌 또는 검증 오류가 남았습니다."
+        }
+    }
+    func keep(_ conflict: PublicationConflict) {
+        run { engine in
+            let result = try engine.coordinator!.keepUserFile(conflict)
+            DispatchQueue.main.async {
+                if result.status == .verified { self.waitingNotice = nil }
+                self.refreshGraph()
+            }
+            return result.status == .verified ? "세대 검증 완료 · 선택한 고정 파일은 사용자가 관리합니다." : "다른 충돌 또는 검증 오류가 남았습니다."
+        }
+    }
+    func snap() {
+        guard let card = current else { return }
+        snap(cards: [card], anchor: card, projectWide: false)
+    }
+
+    func snapProject(_ projectID: String, allowedSessions: Set<String>? = nil) {
+        let pending = cards.filter {
+            $0.session.projectId == projectID && $0.session.unsnappedCount > 0 && (allowedSessions?.contains($0.id) ?? true)
+        }
+        guard let card = pending.first(where: { $0.id == selection }) ?? pending.first else { return }
+        snap(cards: pending, anchor: card, projectWide: true)
+    }
+
+    static let wikiOff = "위키 저장 꺼짐 · 이 프로젝트는 상태 보기만 합니다."
+    func wikiEnabled(_ card: Engine.Card) -> Bool {
+        policy.project(containing: card.session.projectRoot)?.wikiEnabled ?? true
+    }
+
+    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool) {
+        guard !busy else { return }
+        guard wikiEnabled(card) else { message = Self.wikiOff; return }
+        let sessionKeys = Set(cards.map(\.id))
+        selection = card.id
+        detail = nil
+        sequenceTimer?.invalidate()
+        let duration = seatingSoundDuration?() ?? 0
+        let initial = SnapSequence(started: ProcessInfo.processInfo.systemUptime, session: card.id,
+                                   participants: Stone.allCases.filter { stone in cards.contains { $0.states[stone] == .active } },
+                                   mounted: Set(Stone.allCases.filter { stone in cards.contains { $0.states[stone] == .synced } }),
+                                   expectedSessions: sessionKeys, seatingSoundDuration: duration)
+        sequence = initial
+        message = ""
+        for id in sessionKeys { collecting[id] = nil }
+        processing = true
+        waitingNotice = nil
+        failedSession = nil
+        run { engine in
+            var playback = initial
+            let summary: String
+            do {
+                guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
+                let result = try ledger.snap(projectId: card.session.projectId, sessionKeys: Array(sessionKeys))
+                playback.finish(result, ledger: ledger, at: ProcessInfo.processInfo.systemUptime)
+                switch playback.outcome {
+                case .verified:
+                    let path = result.handoff.map { "\n" + $0.path } ?? ""
+                    let note = result.generationOnly.isEmpty ? "" : " · 세대에만 저장한 경로 포함"
+                    let scope = projectWide ? "프로젝트 세션 \(sessionKeys.count)개 · " : ""
+                    summary = "위키 저장 완료 · " + scope + "\(result.eventCount)건" + note + path
+                case .noop: summary = "새로운 내용 없음"
+                case .waiting:
+                    let requested = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent
+                    let ownerRoot = result.waitingForProject ?? ""
+                    let owner = URL(fileURLWithPath: ownerRoot).lastPathComponent
+                    summary = "\(requested) 저장 대기 · 노치 패널에서 \(owner == requested ? ownerRoot : owner)의 공개 보류를 확인한 뒤 다시 스냅하세요."
+                case .needsAttention:
+                    summary = result.conflicts.isEmpty ? "저장 검증 기록을 확인하세요." : "공개 보류 · " + result.conflicts.joined(separator: ", ")
+                default: summary = "저장 실패 · " + (result.error ?? "원장을 확인하세요.")
+                }
+            } catch {
+                playback.fail(at: ProcessInfo.processInfo.systemUptime)
+                summary = "저장 실패 · " + error.localizedDescription
+            }
+            let final = playback
+            DispatchQueue.main.async {
+                self.sequence = final
+                if final.outcome == .waiting {
+                    self.waitingNotice = (card.session.projectId, summary)
+                    self.message = summary
+                }
+                if final.outcome == .verified || final.outcome == .needsAttention {
+                    self.refreshGraph(for: card.session.projectId)
+                }
+                if final.outcome == .failed || final.outcome == .needsAttention { self.failedSession = card.id }
+                if final.outcome == .failed || final.outcome == .needsAttention { self.message = summary }
+                let now = ProcessInfo.processInfo.systemUptime
+                let release = final.snapSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) ?? now
+                self.sequenceTimer = Timer.scheduledTimer(withTimeInterval: max(2.35, release - now + 1.32), repeats: false) { [weak self] _ in
+                    guard let self else { return }
+                    self.sequence = nil
+                    if final.outcome == .verified, self.current?.id == card.id, self.detail == nil, self.message.isEmpty {
+                        self.message = summary
+                    }
+                }
+            }
+            return nil
+        }
+    }
+}
+
+
+extension Engine {
+    /// The example button can create records before the user registers any project.
+    /// Make that exact demo visible locally without persisting preferences or enabling CLI access.
+    func homePolicy() throws -> (policy: Policy, localExample: String?) {
+        try homePolicy(from: Policy.current(at: paths.policy))
+    }
+
+    func homePolicy(from diskPolicy: Policy) throws -> (policy: Policy, localExample: String?) {
+        var policy = diskPolicy
+        let root = paths.support.appendingPathComponent("MOCK_Project").path
+        let id = ProjectIdentity.projectId(root: root)
+        guard policy.project(containing: root) == nil, let store = coordinator?.store,
+              try store.project(id)?.root == root,
+              try store.db.query("SELECT 1 FROM events WHERE project_id=? AND origin!=? LIMIT 1",
+                                 [.text(id), .text(EventOrigin.devMock.rawValue)]).isEmpty else { return (policy, nil) }
+        policy.projects.append(Policy.Project(root: root))
+        return (policy, root)
+    }
+
+    func graph(_ id: String) throws -> (graph: BrainGraph, policy: Policy) {
+        let disk = try Policy.current(at: paths.policy)
+        let policy = try homePolicy(from: disk).policy
+        guard let scope = policy.projects.first(where: { ProjectIdentity.projectId(root: $0.root) == id }),
+              let snap = coordinator else { throw ContextError.denied }
+        return (try snap.verifiedGraph(project: scope, policy: policy), disk)
+    }
+    static let handoffDenied = "인계하려면 터미널 읽기와 문서에 포함된 모든 세션의 본문 읽기를 허용하세요."
+
+    func handoff(for card: Card) throws -> VerifiedHandoff? {
+        let policy = try Policy.current(at: paths.policy)
+        guard let scope = policy.project(containing: card.session.projectRoot),
+              scope.root == card.session.projectRoot else { throw ContextError.denied }
+        guard let coordinator else { throw CocoaError(.fileReadUnknown) }
+        return try coordinator.verifiedHandoff(project: scope, policy: policy)
+    }
+
+    func sourceDetail(for card: Card) throws -> PanelModel.Detail {
+        guard let snap = coordinator else { throw CocoaError(.fileReadUnknown) }
+        let sources = try snap.store.recentSources(session: card.id)
+        let handoff: VerifiedHandoff?
+        let note: String?
+        do {
+            handoff = try self.handoff(for: card)
+            note = nil
+        } catch ContextError.denied {
+            handoff = nil
+            note = Self.handoffDenied
+        } catch {
+            handoff = nil
+            note = "인계 문서 또는 읽기 정책 검증 실패"
+        }
+        return PanelModel.Detail(session: card.id, sources: sources, handoff: handoff,
+                                 handoffNote: note)
+    }
+}

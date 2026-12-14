@@ -1,0 +1,10 @@
+# Build outputs, test runs, local app bundles
+build/
+.build/
+.swiftpm/
+*.xcodeproj/
+DerivedData/
+# Local planning, reviews and development logs are kept out of the public repository
+docs/
+# macOS
+.DS_Store
