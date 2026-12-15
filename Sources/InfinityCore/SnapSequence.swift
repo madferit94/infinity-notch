@@ -44,7 +44,9 @@ public struct SnapSequence: Sendable {
     private static let surgeTime = 0.50
     public let seatingSoundDuration: TimeInterval
     private var surgeDuration: TimeInterval { max(Self.surgeTime, seatingSoundDuration / Self.actionPace) }
-    private var releaseDelay: Double { fillsGauntlet ? Self.seatingTime + surgeDuration : 0.58 }
+    /// Every snap seats its stones with the hand open, then pinches before the release, whether or not
+    /// the gauntlet is full. Only a full gauntlet adds the energy surge and the seating sound.
+    private var releaseDelay: Double { Self.seatingTime + surgeDuration }
     public var earliestActionRelease: TimeInterval { started + releaseDelay * Self.actionPace }
     public func seatingSoundTime(reducedMotion: Bool) -> TimeInterval? {
         guard fillsGauntlet, seatingSoundDuration > 0, outcome == nil || outcome == .verified else { return nil }
@@ -116,13 +118,13 @@ public struct SnapSequence: Sendable {
         if !reduced && elapsed < 0.22 { return SnapFrame(phase: .gather, progress: elapsed / 0.22) }
         if !reduced && elapsed < Self.seatingTime {
             let p = (elapsed - 0.22) / (Self.seatingTime - 0.22)
-            return SnapFrame(phase: .receive, progress: p, gripProgress: fillsGauntlet ? 0 : p)
+            return SnapFrame(phase: .receive, progress: p, gripProgress: 0)
         }
         var hold = SnapFrame(phase: .hold, progress: 1, gripProgress: reduced && fillsGauntlet ? 0 : 1)
-        if fillsGauntlet && !reduced && elapsed < releaseDelay {
+        if !reduced && elapsed < releaseDelay {
             let surge = (elapsed - Self.seatingTime) / surgeDuration
-            hold.energyProgress = surge
-            // The thumb stays open while its light crosses the dorsal plate.
+            if fillsGauntlet { hold.energyProgress = surge }
+            // The thumb stays open while its light crosses the dorsal plate, then meets the middle finger.
             hold.gripProgress = min(1, max(0, (surge - 0.60) / 0.40))
         }
         return hold

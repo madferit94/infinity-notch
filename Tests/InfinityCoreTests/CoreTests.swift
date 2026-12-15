@@ -599,8 +599,10 @@ func recoverTwice(_ point: FaultPoint) throws {
     #expect(missing.frame(at: 0.7, reduced: true).phase == .attention)
     var quick = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
     quick.finish(saved, ledger: f.snap, at: 0.1)
-    #expect(quick.frame(at: 0.5, reduced: false).phase == .hold)
-    #expect(quick.frame(at: 0.60, reduced: false).phase == .release)
+    // A partial gauntlet also pinches before the release (seating 0.45 + pinch 0.50).
+    #expect(quick.frame(at: 0.90, reduced: false).phase == .hold)
+    #expect(quick.frame(at: 0.97, reduced: false).phase == .release)
+    #expect(quick.frame(at: 0.97, reduced: false).energyProgress == nil)
     #expect(quick.frame(at: 0.09, reduced: true).phase == .hold)
 }
 
@@ -682,7 +684,7 @@ func recoverTwice(_ point: FaultPoint) throws {
     let event = f.event()
     try f.store.insert(event)
     let waiting = SnapSequence(started: 0, session: event.sessionKey, participants: [.soul])
-    for (time, pose) in [(0.1, GauntletPose.receive), (0.4, .closing), (60, .hold)] {
+    for (time, pose) in [(0.1, GauntletPose.receive), (0.4, .receive), (0.85, .closing), (60, .hold)] {
         #expect(waiting.frame(at: time, reduced: false).gauntletPose == pose)
     }
     var rejected = waiting

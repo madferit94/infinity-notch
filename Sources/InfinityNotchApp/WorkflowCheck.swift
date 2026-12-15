@@ -160,6 +160,23 @@ extension Delegate {
     func checkLiveWorkflow() {
         afterStorage { [self] in
             guard model.ready, model.cards.isEmpty else { exit(1) }
+            // Optional: record the out-of-panel gesture for partial gauntlets (development examples only).
+            if CommandLine.arguments.contains("--audition-frames") {
+                let frames = RuntimePaths().support.deletingLastPathComponent().appendingPathComponent("frames")
+                do { try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: false) } catch { exit(1) }
+                let epoch = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor in
+                    var index = 0
+                    while true {
+                        if let window = actionWindow?.panel {
+                            let name = String(format: "frames/%04d-action-%.4f.png", index, ProcessInfo.processInfo.systemUptime - epoch)
+                            do { try captureAppWindow(window, name: name) } catch { exit(1) }
+                            index += 1
+                        }
+                        try await Task.sleep(for: .milliseconds(60))
+                    }
+                }
+            }
             model.setDisplays(.all)
             model.setSnapSize(SnapActionSize(640))
             guard model.displays == .all else { exit(1) }
@@ -189,7 +206,9 @@ extension Delegate {
         model.snap()
         afterStorage { [self] in
             guard model.state(of: .soul) == .synced else { exit(1) }
-            next()
+            // While recording, let each gesture finish before the next step.
+            let linger = CommandLine.arguments.contains("--audition-frames") ? 5.0 : 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + linger) { next() }
         }
     }
 
