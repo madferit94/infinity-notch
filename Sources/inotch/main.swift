@@ -35,6 +35,39 @@ func ingest() {
 
 switch args.first {
 case "ingest", "ingest-mock": ingest()
+case "project":
+    // inotch project list | add <path> [--metadata-only] [--wiki-off] | remove <path>
+    do {
+        switch (args.count > 1 ? args[1] : "", args.count) {
+        case ("list", 2):
+            let policy = try Policy.current(at: paths.policy)
+            if policy.projects.isEmpty { print("허용된 프로젝트 없음") }
+            for p in policy.projects {
+                print(p.root + " · " + (p.excluded == true ? "수집 제외" : "수집 허용") + " · "
+                      + (p.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") + " · "
+                      + (p.wikiEnabled ? "위키 저장" : "상태 보기만"))
+            }
+        case ("add", 3...5) where args.dropFirst(3).allSatisfy({ ["--metadata-only", "--wiki-off"].contains($0) }):
+            let root = try Policy.projectRoot(args[2])
+            var project = Policy.Project(root: root, textMode: args.contains("--metadata-only") ? .metadataOnly : .scanned)
+            if args.contains("--wiki-off") { project.wiki = false }
+            try Policy.update(at: paths.policy) { policy in
+                policy.projects.removeAll { $0.root == root }
+                policy.projects.append(project)
+            }
+            print("수집 허용 · " + root)
+        case ("remove", 3):
+            let root = try Policy.projectRoot(args[2])
+            try Policy.update(at: paths.policy) { $0.projects.removeAll { $0.root == root } }
+            print("허용 목록에서 제거 · " + root)
+        default:
+            fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path\n", stderr); exit(64)
+        }
+    } catch Policy.ProjectError.tooBroad {
+        fputs("홈 폴더나 그 상위 폴더는 허용하지 않습니다(그 아래 모든 프로젝트가 수집됨). 구체적인 프로젝트 폴더를 지정하세요.\n", stderr); exit(1)
+    } catch {
+        fputs("프로젝트 설정 실패 · \(error)\n", stderr); exit(1)
+    }
 case "pause", "resume":
     do {
         let policy = try Policy.update(at: paths.policy) { $0.paused = args.first == "pause" }
@@ -136,6 +169,6 @@ case "doctor":
     print("대기 이벤트 \(report.pending)개 · 실제 hook 연동 여부 미확인")
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
-default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
+default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
 }
 

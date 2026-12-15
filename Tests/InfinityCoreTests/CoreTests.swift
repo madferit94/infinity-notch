@@ -2091,3 +2091,15 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     }
     return out
 }
+
+@Test func projectRootRefusesHomeAndAncestors() throws {
+    let f = try Fixture()
+    let home = f.dir.appendingPathComponent("MOCK-home").path, project = home + "/work/app"
+    try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+    #expect(try Policy.projectRoot(project, home: home) == URL(fileURLWithPath: project).resolvingSymlinksInPath().path)
+    for refused in [home, home + "/..", "/"] {
+        #expect(throws: Policy.ProjectError.tooBroad) { try Policy.projectRoot(refused, home: home) }
+    }
+    #expect(throws: Policy.ProjectError.notADirectory) { try Policy.projectRoot("relative", home: home) }
+    #expect(throws: Policy.ProjectError.notADirectory) { try Policy.projectRoot(home + "/missing", home: home) }
+}

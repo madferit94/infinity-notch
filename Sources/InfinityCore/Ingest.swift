@@ -98,6 +98,21 @@ public struct Policy: Codable, Equatable, Sendable {
         return sessions.filter { policy.showsSession(agent: $0.agentType, sessionId: $0.sessionId, projectRoot: $0.projectRoot) }
     }
 
+    public enum ProjectError: Error, Equatable { case notADirectory, tooBroad }
+
+    /// Validates a folder for collection: an existing absolute directory that is neither the home folder nor one
+    /// of its ancestors (allowing those would collect every project below them). Returns the resolved path.
+    public static func projectRoot(_ path: String, home: String = FileManager.default.homeDirectoryForCurrentUser.path) throws -> String {
+        let root = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        var isDir: ObjCBool = false
+        guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else {
+            throw ProjectError.notADirectory
+        }
+        let realHome = URL(fileURLWithPath: home).standardizedFileURL.resolvingSymlinksInPath().path
+        guard root != "/", root != realHome, !realHome.hasPrefix(root.hasSuffix("/") ? root : root + "/") else { throw ProjectError.tooBroad }
+        return root
+    }
+
     public func project(containing root: String) -> Project? {
         projects.filter { root == $0.root || root.hasPrefix($0.root.hasSuffix("/") ? $0.root : $0.root + "/") }
             .max { $0.root.count < $1.root.count }
