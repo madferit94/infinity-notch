@@ -121,7 +121,12 @@ struct PolicyView: View {
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.prompt = "범위 설정"
-        guard picker.runModal() == .OK, let root = picker.url?.standardizedFileURL.resolvingSymlinksInPath().path else { return }
+        guard picker.runModal() == .OK, let picked = picker.url else { return }
+        // The same limit as `inotch project add`: a home folder would collect every project below it.
+        guard let root = try? Policy.projectRoot(picked.path) else {
+            model.message = "홈 폴더와 그 상위 폴더는 추가할 수 없습니다. 구체적인 프로젝트 폴더를 고르세요."
+            return
+        }
         configure(model.policy.projects.first { $0.root == root } ?? Policy.Project(root: root, textMode: .metadataOnly))
     }
 

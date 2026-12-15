@@ -2123,6 +2123,9 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(try code(ok, input: ["command": "sleep 9", "run_in_background": true]) == nil)
     #expect(try code(["tool_response": ["interrupted": false, "backgroundTaskId": "MOCK_bg"]]) == nil)
     #expect(try code(ok, agent: .codex) == nil)
+    // grep without a match exits 1 but is not an error for Claude Code. It must not be recorded as exit 0.
+    #expect(try code(["tool_response": ["interrupted": false, "returnCodeInterpretation": "No matches found"]]) == nil)
+    #expect(try code(["tool_response": ["interrupted": false, "returnCodeInterpretation": NSNull()]]) == "0")
     func failure(_ error: Any, interrupt: Bool? = nil) throws -> CommonEvent {
         var extra: [String: Any] = ["hook_event_name": "PostToolUseFailure", "error": error]
         if let interrupt { extra["is_interrupt"] = interrupt }
@@ -2154,4 +2157,19 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // A real save still waits for its receipt.
     let real = SnapSequence(started: 5, session: "preview", participants: Stone.allCases)
     #expect(real.actionFrame(at: release + 0.30, reduced: false).phase == .hold)
+}
+
+@Test func allowingAgainNeverWidensAndMissingFoldersCanBeRevoked() throws {
+    let f = try Fixture(), folder = f.dir.appendingPathComponent("gone")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let root = try Policy.projectRoot(folder.path)
+    var policy = Policy()
+    policy.allow(root: root, metadataOnly: true)
+    policy.projects[0].excluded = true
+    let again = policy.allow(root: root)
+    #expect(policy.projects.count == 1 && again.textMode == .metadataOnly && again.excluded == true && again.wikiEnabled)
+    #expect(!policy.allow(root: root, wikiOff: true).wikiEnabled && policy.projects[0].textMode == .metadataOnly)
+    try FileManager.default.removeItem(at: folder)
+    #expect(!policy.revoke(path: f.dir.path) && policy.projects.count == 1)
+    #expect(policy.revoke(path: folder.path) && policy.projects.isEmpty)
 }

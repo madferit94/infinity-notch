@@ -6,10 +6,11 @@ context to the next agent.
 
 [한국어 README](README.ko.md)
 
-> **Status: prototype.** Everything below runs on a real Mac and is covered by tests, but it has been verified with
-> synthetic development events (marked `MOCK` in the UI) only. Receiving events from a real Codex or Claude Code
-> session has not been observed yet. Context-window usage is not measured (shown as *Unknown*), and compacting an
-> agent's context is not supported.
+> **Status: prototype.** Everything below runs on a real Mac and is covered by tests, mostly with synthetic development
+> events (marked `MOCK` in the UI). With real sessions, one Mac has been tried so far: Claude Code prompts, Bash
+> commands, turn and session ends were received and saved with Quick Snap. From Codex only a session start has been
+> received. Another agent picking up a handoff has not been tried. Context-window usage is not measured (shown as
+> *Unknown*), and compacting an agent's context is not supported.
 
 ## What it does
 
@@ -22,7 +23,7 @@ context to the next agent.
 - **Optional Paseo status link** (off by default) reads the local Paseo agent list and pending approvals
   (`paseo ls`, `paseo permit ls`). Conversations are never read.
 - **Quick Snap** saves the new activity of a session (or a whole project) into a local wiki: requests, decisions with
-  their reasons, commands that ran with their exit codes, changed files, and the agent's own report marked as
+  their reasons, commands that ran with their exit codes when the agent reports them, changed files, and the agent's own report marked as
   unverified. Every line links back to the event it came from. A short glove animation plays only after the save is
   verified on disk.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.

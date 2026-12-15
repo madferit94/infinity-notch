@@ -113,6 +113,27 @@ public struct Policy: Codable, Equatable, Sendable {
         return root
     }
 
+    /// Allows a folder. One that is already listed keeps its settings: the options only narrow collection, so
+    /// repeating the command cannot turn metadata-only back into text or lift an exclusion.
+    @discardableResult
+    public mutating func allow(root: String, metadataOnly: Bool = false, wikiOff: Bool = false) -> Project {
+        var project = projects.first { $0.root == root } ?? Project(root: root)
+        if metadataOnly { project.textMode = .metadataOnly }
+        if wikiOff { project.wiki = false }
+        if let i = projects.firstIndex(where: { $0.root == root }) { projects[i] = project } else { projects.append(project) }
+        return project
+    }
+
+    /// Revokes a folder. It may no longer exist, so the path is compared with the list instead of the disk.
+    public mutating func revoke(path: String) -> Bool {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let names: Set<String> = [path, url.path, url.resolvingSymlinksInPath().path,
+            url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path]
+        let before = projects.count
+        projects.removeAll { names.contains($0.root) }
+        return projects.count < before
+    }
+
     public func project(containing root: String) -> Project? {
         projects.filter { root == $0.root || root.hasPrefix($0.root.hasSuffix("/") ? $0.root : $0.root + "/") }
             .max { $0.root.count < $1.root.count }
@@ -150,7 +171,9 @@ public struct IngestGate {
 
     /// Claude Code's Bash result carries no exit code (docs: `stdout`, `stderr`, `interrupted`, `isImage`).
     /// A command that exits non-zero fires PostToolUseFailure whose `error` starts with `Exit code N`,
-    /// so a foreground, uninterrupted PostToolUse means the command exited 0.
+    /// so a foreground, uninterrupted PostToolUse means the command exited 0. The exception is a command whose
+    /// non-zero code is not an error (grep without a match, diff with differences): Claude Code 2.1.347 has a
+    /// `returnCodeInterpretation` result field for those (seen in its binary, not in the docs), so they stay unknown.
     /// Background launches, interruptions and failures without that first line stay unknown.
     static func claudeBashExitCode(type: EventType, fields: [String: Any], input: [String: Any]) -> Int? {
         func flag(_ value: Any?) -> Bool? {
@@ -162,7 +185,8 @@ public struct IngestGate {
             guard flag(input["run_in_background"]) != true,
                   let response = fields["tool_response"] as? [String: Any],
                   flag(response["interrupted"]) == false,
-                  response["backgroundTaskId"] == nil else { return nil }
+                  response["backgroundTaskId"] == nil,
+                  response["returnCodeInterpretation"].map({ $0 is NSNull }) ?? true else { return nil }
             return 0
         case .toolFailed:
             guard flag(fields["is_interrupt"]) != true, let error = fields["error"] as? String,

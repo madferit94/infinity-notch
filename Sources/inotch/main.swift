@@ -33,6 +33,12 @@ func ingest() {
     } catch { drop(.internalError) }
 }
 
+func describe(_ p: Policy.Project) -> String {
+    p.root + " · " + (p.excluded == true ? "수집 제외" : "수집 허용") + " · "
+        + (p.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") + " · "
+        + (p.wikiEnabled ? "위키 저장" : "상태 보기만")
+}
+
 switch args.first {
 case "ingest", "ingest-mock": ingest()
 case "project":
@@ -42,24 +48,21 @@ case "project":
         case ("list", 2):
             let policy = try Policy.current(at: paths.policy)
             if policy.projects.isEmpty { print("허용된 프로젝트 없음") }
-            for p in policy.projects {
-                print(p.root + " · " + (p.excluded == true ? "수집 제외" : "수집 허용") + " · "
-                      + (p.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") + " · "
-                      + (p.wikiEnabled ? "위키 저장" : "상태 보기만"))
-            }
+            for p in policy.projects { print(describe(p)) }
         case ("add", 3...5) where args.dropFirst(3).allSatisfy({ ["--metadata-only", "--wiki-off"].contains($0) }):
             let root = try Policy.projectRoot(args[2])
-            var project = Policy.Project(root: root, textMode: args.contains("--metadata-only") ? .metadataOnly : .scanned)
-            if args.contains("--wiki-off") { project.wiki = false }
-            try Policy.update(at: paths.policy) { policy in
-                policy.projects.removeAll { $0.root == root }
-                policy.projects.append(project)
+            var known = false
+            let policy = try Policy.update(at: paths.policy) { policy in
+                known = policy.projects.contains { $0.root == root }
+                policy.allow(root: root, metadataOnly: args.contains("--metadata-only"), wikiOff: args.contains("--wiki-off"))
             }
-            print("수집 허용 · " + root)
+            if known { print("이미 등록된 프로젝트 · 기존 설정 유지(완화는 앱 설정에서)") }
+            if let project = policy.projects.first(where: { $0.root == root }) { print(describe(project)) }
         case ("remove", 3):
-            let root = try Policy.projectRoot(args[2])
-            try Policy.update(at: paths.policy) { $0.projects.removeAll { $0.root == root } }
-            print("허용 목록에서 제거 · " + root)
+            var removed = false
+            try Policy.update(at: paths.policy) { removed = $0.revoke(path: args[2]) }
+            guard removed else { fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1) }
+            print("허용 목록에서 제거 · " + args[2])
         default:
             fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path\n", stderr); exit(64)
         }
