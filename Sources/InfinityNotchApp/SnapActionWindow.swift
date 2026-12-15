@@ -45,7 +45,10 @@ final class SnapActionWindow {
         content = ActionContent(sequence, states, rehearsal: rehearsal)
         source = surface.displayID
         wasExpanded = surface.host.rootView.expanded
-        panel = NotchPanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
+        // Create the window at its real size. A window created with an empty content rect and resized later
+        // never composites its Metal layer on macOS 26: the label shows but the gauntlet stays invisible.
+        panel = NotchPanel(contentRect: Self.frame(on: surface, size: size), styleMask: [.borderless,.nonactivatingPanel],
+                           backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -61,12 +64,15 @@ final class SnapActionWindow {
         panel.orderFrontRegardless()
         if rehearsal { scheduleClose(after: 2.3) }
     }
-    func resize(on surface: Delegate.Surface, size: SnapActionSize) {
+    private static func frame(on surface: Delegate.Surface, size: SnapActionSize) -> NSRect {
         let screen = surface.screen
         let notch = PanelGeometry(screen: screen.frame, inset: screen.safeAreaInsets.top,
                                   left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea,
                                   menuHeight: NSStatusBar.system.thickness, expanded: false)
-        panel.setFrame(size.frame(screen: screen.frame, notch: notch.frame), display: true)
+        return size.frame(screen: screen.frame, notch: notch.frame)
+    }
+    func resize(on surface: Delegate.Surface, size: SnapActionSize) {
+        panel.setFrame(Self.frame(on: surface, size: size), display: true)
     }
     func finish(_ sequence: SnapSequence) {
         content.sequence = sequence

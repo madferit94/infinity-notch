@@ -262,8 +262,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 next.append(surface)
                 continue
             }
-            let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                                   backing: .buffered, defer: false)
+            // Never start from an empty content rect: on macOS 26 such a window does not composite the
+            // Metal gauntlet after it is resized. place(_:expanded:) sets the real frame below.
+            let panel = NotchPanel(contentRect: NSRect(x: screen.frame.midX, y: screen.frame.maxY-1, width: 1, height: 1),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.level = .statusBar
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             panel.hidesOnDeactivate = false
