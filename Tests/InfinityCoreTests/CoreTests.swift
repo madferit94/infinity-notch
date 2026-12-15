@@ -2103,3 +2103,37 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(throws: Policy.ProjectError.notADirectory) { try Policy.projectRoot("relative", home: home) }
     #expect(throws: Policy.ProjectError.notADirectory) { try Policy.projectRoot(home + "/missing", home: home) }
 }
+
+@Test func claudeBashExitCodeFollowsDocumentedEvents() throws {
+    let f = try Fixture(), root = f.dir.path
+    let gate = IngestGate(policy: Policy(projects: [.init(root: root)]))
+    func code(_ extra: [String: Any], input: [String: Any] = ["command": "ls"], agent: AgentType = .claude) throws -> String? {
+        var obj: [String: Any] = ["cwd": root, "session_id": "MOCK_claude", "hook_event_name": "PostToolUse",
+                                  "tool_name": "Bash", "tool_input": input]
+        obj.merge(extra) { _, new in new }
+        return try gate.evaluate(agent: agent, stdin: JSONSerialization.data(withJSONObject: obj)).get().payload["exit_code"]
+    }
+    let ok: [String: Any] = ["tool_response": ["stdout": "MOCK_PRIVATE", "stderr": "", "interrupted": false, "isImage": false]]
+    #expect(try code(ok) == "0")
+    #expect(try code(["tool_response": ["stdout": "", "interrupted": true]]) == nil)
+    #expect(try code(["tool_response": ["stdout": ""]]) == nil)
+    #expect(try code(["tool_response": ["interrupted": 0]]) == nil)
+    #expect(try code(ok, input: ["command": "sleep 9", "run_in_background": true]) == nil)
+    #expect(try code(["tool_response": ["interrupted": false, "backgroundTaskId": "MOCK_bg"]]) == nil)
+    #expect(try code(ok, agent: .codex) == nil)
+    func failure(_ error: Any, interrupt: Bool? = nil) throws -> CommonEvent {
+        var extra: [String: Any] = ["hook_event_name": "PostToolUseFailure", "error": error]
+        if let interrupt { extra["is_interrupt"] = interrupt }
+        var obj: [String: Any] = ["cwd": root, "session_id": "MOCK_claude", "tool_name": "Bash", "tool_input": ["command": "npm test"]]
+        obj.merge(extra) { _, new in new }
+        return try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject: obj)).get()
+    }
+    let failed = try failure("Exit code 1\nError: MOCK_PRIVATE")
+    #expect(failed.eventType == .toolFailed && failed.payload["exit_code"] == "1")
+    #expect(try !String(decoding: Spool.encoder.encode(failed), as: UTF8.self).contains("MOCK_PRIVATE"))
+    #expect(try failure("Exit code 127").payload["exit_code"] == "127")
+    #expect(try failure("Exit code 1\n", interrupt: true).payload["exit_code"] == nil)
+    #expect(try failure("spawn failed").payload["exit_code"] == nil)
+    #expect(try failure("Exit code x").payload["exit_code"] == nil)
+    #expect(try failure(7).payload["exit_code"] == nil)
+}

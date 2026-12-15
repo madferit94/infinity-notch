@@ -148,6 +148,31 @@ public struct IngestGate {
         return code
     }
 
+    /// Claude Code's Bash result carries no exit code (docs: `stdout`, `stderr`, `interrupted`, `isImage`).
+    /// A command that exits non-zero fires PostToolUseFailure whose `error` starts with `Exit code N`,
+    /// so a foreground, uninterrupted PostToolUse means the command exited 0.
+    /// Background launches, interruptions and failures without that first line stay unknown.
+    static func claudeBashExitCode(type: EventType, fields: [String: Any], input: [String: Any]) -> Int? {
+        func flag(_ value: Any?) -> Bool? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+        switch type {
+        case .toolCompleted:
+            guard flag(input["run_in_background"]) != true,
+                  let response = fields["tool_response"] as? [String: Any],
+                  flag(response["interrupted"]) == false,
+                  response["backgroundTaskId"] == nil else { return nil }
+            return 0
+        case .toolFailed:
+            guard flag(fields["is_interrupt"]) != true, let error = fields["error"] as? String,
+                  let first = error.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first,
+                  first.hasPrefix("Exit code "), let code = Int(first.dropFirst("Exit code ".count)) else { return nil }
+            return code
+        default: return nil
+        }
+    }
+
     /// `paseoAgentId`: the helper's own PASEO_AGENT_ID (set by Paseo for the agents it runs and inherited by hooks).
     /// It links a native session to its Paseo agent so both paths count as one row.
     public func evaluate(agent transport: AgentType, stdin data: Data, now: Date = Date(),
@@ -243,6 +268,9 @@ public struct IngestGate {
             }
             // tool_response bodies are never stored; only a documented-looking exit code if present.
             if let response = obj["tool_response"] as? [String: Any], let code = Self.exitCode(in: response) {
+                payload["exit_code"] = String(code)
+            } else if agent == .claude, toolName == "Bash",
+                      let code = Self.claudeBashExitCode(type: type, fields: obj, input: input) {
                 payload["exit_code"] = String(code)
             }
         case .turnStopped:
