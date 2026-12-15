@@ -178,6 +178,10 @@ struct ProjectSessions: View {
                         .padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
                         .background(.white.opacity(selected ? 0.08 : 0.02), in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(.plain).disabled(model.processing)
+                        .contextMenu {
+                            Button("목록에서 삭제", role: .destructive) { model.hideSession(card) }
+                                .disabled(model.busy || model.processing)
+                        }
                         .accessibilityIdentifier("session-row-" + s.sessionKey)
                         .accessibilityValue(s.displayLabel)
                         .help(s.projectRoot + " · " + s.sessionId)

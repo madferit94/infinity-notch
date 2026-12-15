@@ -163,7 +163,7 @@ final class BrainHomeModel: ObservableObject {
 extension PanelModel {
     func openBrainHome(queryBoard: NSPasteboard = .general) {
         if homeWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 680),
+            let w = AppWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 680),
                 styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             w.title = "Infinity Wiki"; w.minSize = NSSize(width: 740, height: 490)
             w.isReleasedWhenClosed = false; w.appearance = NSAppearance(named: .darkAqua)
@@ -171,7 +171,9 @@ extension PanelModel {
             w.center(); homeWindow = w
         }
         home.reload(root: current?.session.projectRoot)
-        homeWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let w = homeWindow as? AppWindow { w.bringForward() } else {
+            homeWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }

@@ -438,6 +438,19 @@ final class PanelModel: ObservableObject {
         snap(cards: pending, anchor: card, projectWide: true)
     }
 
+    /// Right-click "목록에서 삭제". Hides the row only; saved wiki pages and the ledger are untouched.
+    func hideSession(_ card: Engine.Card) {
+        guard !busy, !processing else { return }
+        if selection == card.id { selection = nil; detail = nil }
+        let pending = card.session.unsnappedCount
+        run { engine in
+            guard let store = engine.coordinator?.store else { throw CocoaError(.fileReadUnknown) }
+            try store.hideSession(card.id)
+            return "목록에서 삭제 · 위키와 원장은 그대로입니다" + (pending > 0 ? " · 저장하지 않은 기록 \(pending)건은 원장에만 남습니다" : "")
+                + " · 새 기록이 오면 다시 나타납니다."
+        }
+    }
+
     static let wikiOff = "위키 저장 꺼짐 · 이 프로젝트는 상태 보기만 합니다."
     func wikiEnabled(_ card: Engine.Card) -> Bool {
         policy.project(containing: card.session.projectRoot)?.wikiEnabled ?? true

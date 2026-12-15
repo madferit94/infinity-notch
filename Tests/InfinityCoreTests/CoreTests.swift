@@ -2173,3 +2173,38 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(!policy.revoke(path: f.dir.path) && policy.projects.count == 1)
     #expect(policy.revoke(path: folder.path) && policy.projects.isEmpty)
 }
+
+@Test func hiddenSessionLeavesTheListUntilItChanges() throws {
+    let f = try Fixture()
+    let first = f.event("개발용 예시(MOCK) 숨길 세션")
+    try f.store.insert(first)
+    _ = try f.save()
+    #expect(try f.store.sessions().count == 1)
+    try f.store.hideSession(first.sessionKey)
+    #expect(try f.store.sessions().isEmpty)
+    // Nothing is deleted: the ledger and the verified snapshot stay.
+    #expect(try f.store.maxSeq(session: first.sessionKey) > 0)
+    #expect(try f.store.db.query("SELECT count(*) AS n FROM snapshots WHERE status='verified'").first?.int("n") == 1)
+    #expect(throws: (any Error).self) { try f.store.hideSession("codex:MOCK_missing") }
+    // A new record brings the row back.
+    var next = f.event("개발용 예시(MOCK) 새 기록")
+    next.timestamp = first.timestamp.addingTimeInterval(1)
+    try f.store.insert(next)
+    #expect(try f.store.sessions().map(\.sessionKey) == [first.sessionKey])
+    // A repeated, unchanged status does not; a changed one does.
+    try f.store.hideSession(first.sessionKey)
+    let current = try #require(f.store.db.query("SELECT status FROM sessions").first?.str("status"))
+    var same = next
+    same.eventType = .statusObserved
+    same.payload = ["observed_status": current]
+    same.timestamp = next.timestamp.addingTimeInterval(1)
+    same.deliveryId = "d_MOCK_same"
+    try f.store.insert(same)
+    #expect(try f.store.sessions().isEmpty)
+    var changed = same
+    changed.payload = ["observed_status": current == "running" ? "waiting_input" : "running"]
+    changed.timestamp = same.timestamp.addingTimeInterval(1)
+    changed.deliveryId = "d_MOCK_changed"
+    try f.store.insert(changed)
+    #expect(try f.store.sessions().count == 1)
+}

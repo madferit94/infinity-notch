@@ -5,7 +5,7 @@ import InfinityCore
 /// A normal, user-opened window can take keyboard focus independently of the notch.
 final class BrainGraphWindow: NSObject, WKNavigationDelegate {
     let web: WKWebView
-    let window: NSWindow
+    let window: AppWindow
     private var graph: BrainGraph
     private(set) var diskPolicy: Policy
     private(set) var revision = 0
@@ -24,7 +24,7 @@ final class BrainGraphWindow: NSObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         web = WKWebView(frame: .zero, configuration: config)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 640),
+        window = AppWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 640),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.isReleasedWhenClosed = false
@@ -42,8 +42,7 @@ final class BrainGraphWindow: NSObject, WKNavigationDelegate {
         guard let url else { throw CocoaError(.fileNoSuchFile) }
         pageURL = url.standardizedFileURL
         web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        window.bringForward()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

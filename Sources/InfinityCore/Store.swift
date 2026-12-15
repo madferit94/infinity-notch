@@ -94,6 +94,10 @@ public final class Store {
         if try !db.query("PRAGMA table_info(sessions)").contains(where: { $0.str("name") == "mock_status" }) {
             try db.exec("ALTER TABLE sessions ADD COLUMN mock_status INTEGER NOT NULL DEFAULT 0")
         }
+        if try !db.query("PRAGMA table_info(sessions)").contains(where: { $0.str("name") == "hidden_seq" }) {
+            try db.exec("ALTER TABLE sessions ADD COLUMN hidden_seq INTEGER")
+            try db.exec("ALTER TABLE sessions ADD COLUMN hidden_status TEXT")
+        }
     }
 
     private func indexStones(event: CommonEvent, seq: Int64) throws {
@@ -314,6 +318,20 @@ public final class Store {
 
     // MARK: sessions
 
+    /// Removes a session from the list without deleting anything: the ledger, snapshots and the wiki stay.
+    /// The row comes back by itself when the session records something new or its status changes
+    /// (Paseo repeats an unchanged status every poll, so a repeat alone does not bring it back).
+    public func hideSession(_ sessionKey: String) throws {
+        try locked {
+            let changed = try db.run("""
+                UPDATE sessions SET hidden_status=status,
+                  hidden_seq=(SELECT coalesce(max(seq),0) FROM events e WHERE e.session_key=sessions.session_key)
+                WHERE session_key=?
+                """, [.text(sessionKey)])
+            guard changed == 1 else { throw CocoaError(.fileNoSuchFile) }
+        }
+    }
+
     public func sessions() throws -> [SessionInfo] {
         try locked {
             let rows = try db.query("""
@@ -326,7 +344,9 @@ public final class Store {
                   (SELECT event_json FROM events e WHERE e.session_key = s.session_key AND e.event_type = 'prompt.submitted'
                      ORDER BY e.ts DESC LIMIT 1) AS last_prompt_json
                 FROM sessions s JOIN projects p ON p.project_id = s.project_id
-                WHERE NOT (s.session_id LIKE ? AND (
+                WHERE NOT (s.hidden_seq IS NOT NULL AND s.hidden_status IS s.status AND s.hidden_seq >=
+                    (SELECT coalesce(max(seq),0) FROM events e WHERE e.session_key=s.session_key))
+                  AND NOT (s.session_id LIKE ? AND (
                   SELECT count(DISTINCT b.session_key) FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key
                   JOIN sessions n ON n.session_key=b.session_key
                   WHERE a.session_key=s.session_key AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?) = 1)
