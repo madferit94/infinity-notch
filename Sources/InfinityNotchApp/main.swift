@@ -65,6 +65,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--check-paseo-link") { checkPaseoLink() }
         if CommandLine.arguments.contains("--check-freshness") { checkFreshness() }
         if CommandLine.arguments.contains("--check-workflow") { checkLiveWorkflow() }
+        // Plays the preview once. scripts/check-snap-visible.py captures it from outside this process.
+        if CommandLine.arguments.contains("--check-preview") {
+            DispatchQueue.main.asyncAfter(deadline: .now()+1) { [self] in model.previewAction?() }
+            DispatchQueue.main.asyncAfter(deadline: .now()+9) { [self] in exit(actionWindow == nil ? 0 : 1) }
+        }
         if CommandLine.arguments.contains("--check-reopen") { checkReopenedWorkflow() }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.model.poll() }
         if CommandLine.arguments.contains("--measure-mock") {
@@ -301,7 +306,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 }
 umask(0o077)
-let diagnosticFlags: Set<String> = ["--measure-mock", "--audition-sounds", "--check-brain-home", "--check-compact-support", "--check-graph", "--check-sessions", "--check-paseo-status", "--check-paseo-link", "--check-freshness", "--check-workflow", "--check-reopen", "--check-launch", "--render-preview", "--render-visuals"]
+let diagnosticFlags: Set<String> = ["--measure-mock", "--audition-sounds", "--check-brain-home", "--check-compact-support", "--check-graph", "--check-sessions", "--check-paseo-status", "--check-paseo-link", "--check-freshness", "--check-workflow", "--check-preview", "--check-reopen", "--check-launch", "--render-preview", "--render-visuals"]
 if !diagnosticFlags.isDisjoint(with: CommandLine.arguments),
    ["INOTCH_BRAIN", "INOTCH_SUPPORT"].contains(where: { ProcessInfo.processInfo.environment[$0]?.hasPrefix("/") != true }) {
     fputs("개발 검사에는 독립된 Brain 및 Support 절대경로가 필요합니다.\n", stderr)

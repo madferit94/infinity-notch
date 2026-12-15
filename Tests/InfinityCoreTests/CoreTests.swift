@@ -2139,3 +2139,19 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(try failure("Exit code x").payload["exit_code"] == nil)
     #expect(try failure(7).payload["exit_code"] == nil)
 }
+
+@Test func rehearsalPlaysTheFlickWithoutClaimingASave() throws {
+    let f = try Fixture()
+    var show = SnapSequence(started: 5, session: "preview", participants: Stone.allCases, rehearsal: true)
+    let release = show.earliestActionRelease
+    #expect(show.actionFrame(at: release - 0.02, reduced: false).phase == .hold)
+    #expect(show.actionFrame(at: release + 0.02, reduced: false).gauntletPose == .flick)
+    #expect(show.actionFrame(at: release + 0.30, reduced: false).phase == .flash)
+    #expect(show.actionFrame(at: release + 0.80, reduced: false).phase == .returning)
+    show.finish(SnapResult(status: .verified, snapId: "missing"), ledger: f.snap, at: 6)
+    show.fail(at: 6)
+    #expect(show.outcome == nil && show.finished == nil && show.snapSoundTime(reducedMotion: false) == nil)
+    // A real save still waits for its receipt.
+    let real = SnapSequence(started: 5, session: "preview", participants: Stone.allCases)
+    #expect(real.actionFrame(at: release + 0.30, reduced: false).phase == .hold)
+}

@@ -62,7 +62,7 @@ final class SnapActionWindow {
         panel.contentView = host
         resize(on: surface, size: size)
         panel.orderFrontRegardless()
-        if rehearsal { scheduleClose(after: 2.3) }
+        if rehearsal { scheduleClose(after: sequence.earliestActionRelease+1.95-ProcessInfo.processInfo.systemUptime) }
     }
     private static func frame(on surface: Delegate.Surface, size: SnapActionSize) -> NSRect {
         let screen = surface.screen
@@ -148,7 +148,8 @@ extension Delegate {
         }
         model.previewAction = { [weak self] in
             guard let self, !self.model.busy else { return }
-            let show = SnapSequence(started: ProcessInfo.processInfo.systemUptime, session: "preview", participants: Stone.allCases)
+            let show = SnapSequence(started: ProcessInfo.processInfo.systemUptime, session: "preview",
+                                    participants: Stone.allCases, rehearsal: true)
             self.presentAction(show, rehearsal: true)
         }
         model.actionSizeChanged = { [weak self] in self?.repositionAction() }

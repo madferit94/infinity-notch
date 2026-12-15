@@ -39,6 +39,9 @@ public struct SnapSequence: Sendable {
     public let mounted: Set<Stone>
     public let expectedSessions: Set<String>
     public let fillsGauntlet: Bool
+    /// A preview saves nothing and waits for no receipt, so it plays through the release on its own clock.
+    /// `outcome` stays nil: a preview never reports a save, and its view always carries the preview label.
+    public let rehearsal: Bool
     private static let actionPace = 2.2
     private static let seatingTime = 0.45
     private static let surgeTime = 0.50
@@ -59,7 +62,9 @@ public struct SnapSequence: Sendable {
     public private(set) var outcome: SnapStatus?
     public private(set) var finished: TimeInterval?
     public init(started: TimeInterval, session: String, participants: [Stone], mounted: Set<Stone> = [],
-                expectedSessions: Set<String>? = nil, seatingSoundDuration: TimeInterval = 0) {
+                expectedSessions: Set<String>? = nil, seatingSoundDuration: TimeInterval = 0,
+                rehearsal: Bool = false) {
+        self.rehearsal = rehearsal
         self.started = started; self.session = session; self.participants = participants
         self.mounted = mounted
         self.expectedSessions = expectedSessions ?? [session]
@@ -68,7 +73,7 @@ public struct SnapSequence: Sendable {
     }
 
     public mutating func finish(_ result: SnapResult, ledger: SnapCoordinator, at time: TimeInterval) {
-        guard outcome == nil else { return }
+        guard outcome == nil, !rehearsal else { return }
         finished = max(started, time)
         if result.status == .verified {
             guard let id = result.snapId, (try? ledger.verifiedSnapshot(id, includesAll: expectedSessions)) == true else {
@@ -80,7 +85,7 @@ public struct SnapSequence: Sendable {
     }
 
     public mutating func fail(at time: TimeInterval) {
-        guard outcome == nil else { return }
+        guard outcome == nil, !rehearsal else { return }
         finished = max(started, time); outcome = .failed
     }
 
@@ -95,6 +100,8 @@ public struct SnapSequence: Sendable {
 
     public func frame(at time: TimeInterval, reduced: Bool) -> SnapFrame {
         let elapsed = max(0, time - started)
+        let finished = rehearsal ? started : self.finished
+        let outcome = rehearsal ? .verified : self.outcome
         if let finished, time >= finished, let outcome {
             switch outcome {
             case .failed: return SnapFrame(phase: .failed, progress: 1)
