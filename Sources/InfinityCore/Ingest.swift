@@ -197,6 +197,35 @@ public struct IngestGate {
         }
     }
 
+    /// Codex sends the model-facing text of a shell call as `tool_response` (docs: "Other local function tools
+    /// normally send their model-facing output"). Its header comes before an `Output:` line (codex-cli 0.166.0 binary, L2):
+    ///   shell:        Exit code: N / Wall time: S seconds / [Total output lines: N] / Output:
+    ///   unified exec: Chunk ID: X / Wall time: S seconds / Process exited with code N / Original token count: N / Output:
+    /// Only a header made entirely of those lines counts. A running process or any other text stays unknown.
+    static func codexShellExitCode(_ response: Any?) -> Int? {
+        guard let text = response as? String else { return nil }
+        var code: Int?
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false).prefix(8) {
+            if line == "Output:" { return code }
+            func number(after prefix: String) -> Int? {
+                line.hasPrefix(prefix) ? Int(line.dropFirst(prefix.count)) : nil
+            }
+            if let n = number(after: "Exit code: ") ?? number(after: "Process exited with code ") {
+                guard code == nil else { return nil }
+                code = n
+            } else if line.hasPrefix("Wall time: ") && line.hasSuffix(" seconds") {
+                guard Double(line.dropFirst("Wall time: ".count).dropLast(" seconds".count)) != nil else { return nil }
+            } else if number(after: "Total output lines: ") != nil || number(after: "Original token count: ") != nil {
+                continue
+            } else if line.hasPrefix("Chunk ID: ") && line.count < 64 {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return nil
+    }
+
     /// `paseoAgentId`: the helper's own PASEO_AGENT_ID (set by Paseo for the agents it runs and inherited by hooks).
     /// It links a native session to its Paseo agent so both paths count as one row.
     public func evaluate(agent transport: AgentType, stdin data: Data, now: Date = Date(),
@@ -295,6 +324,10 @@ public struct IngestGate {
                 payload["exit_code"] = String(code)
             } else if agent == .claude, toolName == "Bash",
                       let code = Self.claudeBashExitCode(type: type, fields: obj, input: input) {
+                payload["exit_code"] = String(code)
+            } else if agent == .codex, type == .toolCompleted,
+                      ["Bash", "exec_command", "shell", "shell_command"].contains(toolName),
+                      let code = Self.codexShellExitCode(obj["tool_response"]) {
                 payload["exit_code"] = String(code)
             }
         case .turnStopped:

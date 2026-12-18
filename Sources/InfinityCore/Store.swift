@@ -320,7 +320,8 @@ public final class Store {
 
     /// Removes a session from the list without deleting anything: the ledger, snapshots and the wiki stay.
     /// The row comes back by itself when the session records something new or its status changes
-    /// (Paseo repeats an unchanged status every poll, so a repeat alone does not bring it back).
+    /// (Paseo repeats an unchanged status every poll, so a repeat alone does not bring it back, and neither does
+    /// "unknown", which only means the agent left the Paseo list).
     public func hideSession(_ sessionKey: String) throws {
         try locked {
             let changed = try db.run("""
@@ -344,7 +345,7 @@ public final class Store {
                   (SELECT event_json FROM events e WHERE e.session_key = s.session_key AND e.event_type = 'prompt.submitted'
                      ORDER BY e.ts DESC LIMIT 1) AS last_prompt_json
                 FROM sessions s JOIN projects p ON p.project_id = s.project_id
-                WHERE NOT (s.hidden_seq IS NOT NULL AND s.hidden_status IS s.status AND s.hidden_seq >=
+                WHERE NOT (s.hidden_seq IS NOT NULL AND (s.hidden_status IS s.status OR s.status='unknown') AND s.hidden_seq >=
                     (SELECT coalesce(max(seq),0) FROM events e WHERE e.session_key=s.session_key))
                   AND NOT (s.session_id LIKE ? AND (
                   SELECT count(DISTINCT b.session_key) FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key

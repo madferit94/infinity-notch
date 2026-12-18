@@ -486,7 +486,9 @@ final class PanelModel: ObservableObject {
                     let path = result.handoff.map { "\n" + $0.path } ?? ""
                     let note = result.generationOnly.isEmpty ? "" : " · 세대에만 저장한 경로 포함"
                     let scope = projectWide ? "프로젝트 세션 \(sessionKeys.count)개 · " : ""
-                    summary = "위키 저장 완료 · " + scope + "\(result.eventCount)건" + note + path
+                    // Lifecycle-only records (a subagent or turn ending) are saved as sources but add no wiki line.
+                    let items = result.newItems > 0 ? " · 새 항목 \(result.newItems)개" : " · 위키에 새로 쓴 항목 없음(기록만 보관)"
+                    summary = "위키 저장 완료 · " + scope + "기록 \(result.eventCount)건" + items + note + path
                 case .noop: summary = "새로운 내용 없음"
                 case .waiting:
                     let requested = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent

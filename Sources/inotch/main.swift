@@ -66,6 +66,8 @@ case "project":
         default:
             fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path\n", stderr); exit(64)
         }
+    } catch Policy.ProjectError.notADirectory {
+        fputs("폴더가 없거나 절대 경로가 아닙니다. /로 시작하는 기존 폴더 경로를 지정하세요.\n", stderr); exit(1)
     } catch Policy.ProjectError.tooBroad {
         fputs("홈 폴더나 그 상위 폴더는 허용하지 않습니다(그 아래 모든 프로젝트가 수집됨). 구체적인 프로젝트 폴더를 지정하세요.\n", stderr); exit(1)
     } catch {
@@ -169,7 +171,8 @@ case "doctor":
     case .failure(let e): print("수집 차단 · 정책 \(e)")
     }
     if report.ledgerUnavailable { print("수신 원장 조회 실패 · Brain 경로를 확인하세요.") }
-    print("대기 이벤트 \(report.pending)개 · 실제 hook 연동 여부 미확인")
+    let live = Set(report.receipts.filter { $0.origin != .devMock }.map(\.provider.title)).sorted()
+    print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
 default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)

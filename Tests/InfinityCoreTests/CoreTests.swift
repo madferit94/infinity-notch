@@ -2123,6 +2123,22 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(try code(ok, input: ["command": "sleep 9", "run_in_background": true]) == nil)
     #expect(try code(["tool_response": ["interrupted": false, "backgroundTaskId": "MOCK_bg"]]) == nil)
     #expect(try code(ok, agent: .codex) == nil)
+    // Codex: the header of its model-facing shell text (development examples, format from the 0.166.0 binary).
+    let shell = "Exit code: 2\nWall time: 0.4 seconds\nTotal output lines: 1\nOutput:\nMOCK_PRIVATE"
+    #expect(try code(["tool_response": shell], agent: .codex) == "2")
+    let unified = "Chunk ID: 7f3a\nWall time: 1.2 seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nExit code: 9"
+    #expect(try code(["tool_response": unified], agent: .codex) == "0")
+    for unknown in ["Chunk ID: 7f3a\nWall time: 1.0 seconds\nProcess running with session ID 4\nOutput:\n",
+                    "Exit code: 0\nWall time: 1 seconds",                       // no Output: line
+                    "MOCK_PRIVATE\nExit code: 0\nOutput:\n",                    // not a header
+                    "Exit code: 0\nExit code: 1\nOutput:\n"] {
+        #expect(try code(["tool_response": unknown], agent: .codex) == nil)
+    }
+    #expect(try code(["tool_response": shell]) == nil)                         // Claude never reads this text
+    let parsed = try gate.evaluate(agent: .codex, stdin: JSONSerialization.data(withJSONObject: ["cwd": root,
+        "session_id": "MOCK_codex", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": ["command": "ls"], "tool_response": shell])).get()
+    #expect(try !String(decoding: Spool.encoder.encode(parsed), as: UTF8.self).contains("MOCK_PRIVATE"))
     // grep without a match exits 1 but is not an error for Claude Code. It must not be recorded as exit 0.
     #expect(try code(["tool_response": ["interrupted": false, "returnCodeInterpretation": "No matches found"]]) == nil)
     #expect(try code(["tool_response": ["interrupted": false, "returnCodeInterpretation": NSNull()]]) == "0")
@@ -2200,6 +2216,12 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     same.timestamp = next.timestamp.addingTimeInterval(1)
     same.deliveryId = "d_MOCK_same"
     try f.store.insert(same)
+    #expect(try f.store.sessions().isEmpty)
+    var gone = same
+    gone.payload = ["observed_status": "unknown"]
+    gone.timestamp = same.timestamp.addingTimeInterval(0.5)
+    gone.deliveryId = "d_MOCK_gone"
+    try f.store.insert(gone)
     #expect(try f.store.sessions().isEmpty)
     var changed = same
     changed.payload = ["observed_status": current == "running" ? "waiting_input" : "running"]
