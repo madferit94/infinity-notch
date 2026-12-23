@@ -9,8 +9,13 @@ extension PanelModel {
     }
 
     func manageHooks(projectRoot root: String) {
-        guard let helper = Self.hookHelperPath() else { message = "번들 안의 수신기(inotch)를 찾을 수 없습니다."; return }
+        guard let bundled = Self.hookHelperPath() else { message = "번들 안의 수신기(inotch)를 찾을 수 없습니다."; return }
         withStorage { [self] engine in
+            // Hooks name the fixed link in the data folder, which this app keeps pointed at its own receiver.
+            guard let helper = try? HookInstaller.refreshStableHelper(support: engine.paths.support, pointingAt: bundled) else {
+                DispatchQueue.main.async { self.message = "수신기 연결 파일을 만들 수 없습니다." }
+                return
+            }
             let installer = HookInstaller(support: engine.paths.support, helper: helper)
             let plans: [(HookInstaller.Agent, Result<HookInstaller.Plan, Error>)] = HookInstaller.Agent.allCases.map { agent in
                 (agent, Result { try installer.plan(agent, project: root) })

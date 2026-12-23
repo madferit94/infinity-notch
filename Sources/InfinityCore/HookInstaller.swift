@@ -17,7 +17,7 @@ public struct HookInstaller {
         /// What the user still has to do in the agent itself (official trust steps).
         public var trustStep: String {
             self == .codex
-                ? "Codex에서 이 프로젝트를 신뢰한 뒤 /hooks 에서 새 훅을 검토·신뢰해야 실행됩니다."
+                ? "Codex에서 이 프로젝트를 신뢰한 뒤 /hooks 에서 이 프로젝트의 훅을 모두 신뢰해야 실행됩니다. 일부만 신뢰하면 세션 시작만 들어옵니다."
                 : "Claude Code에서 이 폴더의 작업공간 신뢰를 수락해야 실행됩니다."
         }
     }
@@ -62,6 +62,24 @@ public struct HookInstaller {
         guard _NSGetExecutablePath(&buffer, &size) == 0 else { return nil }
         let path = URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL.resolvingSymlinksInPath().path
         return path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    /// Hooks name this link, not the app. The app can then move or be rebuilt (and its build folder cleaned)
+    /// without any hook command changing, which also keeps Codex's per-hook trust, a hash of the command, valid.
+    public static func stableHelperPath(support: URL) -> String { support.appendingPathComponent("bin/inotch").path }
+
+    /// Points the link at `helper`, replacing it in one rename. Returns the link path to put in hook commands.
+    @discardableResult
+    public static func refreshStableHelper(support: URL, pointingAt helper: String) throws -> String {
+        guard helper.hasPrefix("/"), !helper.contains("\0") else { throw InstallError.invalidHelper }
+        let fm = FileManager.default, link = stableHelperPath(support: support)
+        let dir = URL(fileURLWithPath: link).deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if (try? fm.destinationOfSymbolicLink(atPath: link)) == helper { return link }
+        let temp = dir.appendingPathComponent(".inotch-" + UUID().uuidString).path
+        try fm.createSymbolicLink(atPath: temp, withDestinationPath: helper)
+        guard rename(temp, link) == 0 else { try? fm.removeItem(atPath: temp); throw InstallError.unsafePath }
+        return link
     }
 
     public let support: URL

@@ -186,6 +186,9 @@ public struct SessionInfo: Sendable, Equatable, Identifiable {
     public var lastEventAt: Date?
     public var lastPrompt: String?
     public var unsnappedCount: Int
+    /// Unsnapped records a snap can turn into wiki lines (requests, tool results, agent reports).
+    /// Session starts and ends alone are kept as sources by the next snap but add nothing to read.
+    public var unsnappedContent: Int = 0
     public var viaPaseo: Bool = false
     public var hasMockEvents: Bool
     /// Display only: the live status cannot be confirmed right now (e.g. Paseo link off or failing). Set by the app.

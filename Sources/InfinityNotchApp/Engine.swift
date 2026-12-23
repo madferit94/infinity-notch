@@ -25,6 +25,12 @@ final class Engine {
         writer = fd
         acquired = true
         coordinator = snap
+        // The app that holds the ledger keeps the hooks' fixed link pointed at its own receiver, so moving or
+        // rebuilding the app never changes a hook command.
+        if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch").path,
+           FileManager.default.isExecutableFile(atPath: bundled) {
+            _ = try? HookInstaller.refreshStableHelper(support: paths.support, pointingAt: bundled)
+        }
     }
 
     func example(afterEach: () throws -> Void = {}) throws {
@@ -419,7 +425,9 @@ final class PanelModel: ObservableObject {
         guard project.wikiEnabled else { answer("denied", Self.wikiOff); return }
         let id = ProjectIdentity.projectId(root: project.root)
         let waiting = cards.filter { $0.session.projectId == id && $0.session.unsnappedCount > 0 }
-        guard let anchor = waiting.first(where: { $0.id == selection }) ?? waiting.first else {
+        // Session starts and ends alone give the wiki nothing to write; they ride along with the next real snap.
+        guard waiting.contains(where: { $0.session.unsnappedContent > 0 }),
+              let anchor = waiting.first(where: { $0.id == selection }) ?? waiting.first else {
             answer(SnapStatus.noop.rawValue, "새로운 내용 없음"); return
         }
         snap(cards: waiting, anchor: anchor, projectWide: waiting.count > 1) { status, summary, snapshot in
@@ -492,6 +500,11 @@ final class PanelModel: ObservableObject {
     }
 
     static let wikiOff = "위키 저장 꺼짐 · 이 프로젝트는 상태 보기만 합니다."
+    static func unsnappedLabel(_ session: SessionInfo) -> String {
+        session.unsnappedCount > 0 && session.unsnappedContent == 0
+            ? "새 내용 없음 · 시작·종료 기록 \(session.unsnappedCount)건"
+            : "미스냅 \(session.unsnappedCount)건"
+    }
     func wikiEnabled(_ card: Engine.Card) -> Bool {
         policy.project(containing: card.session.projectRoot)?.wikiEnabled ?? true
     }

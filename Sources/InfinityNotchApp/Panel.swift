@@ -93,7 +93,7 @@ struct PanelView: View {
                             ProjectSessions(model: model)
                             if let card = model.current {
                                 Text(String((card.session.lastPrompt ?? "—").prefix(80))).font(.callout).lineLimit(2)
-                                Text("미스냅 \(card.session.unsnappedCount)건  ·  컨텍스트 Unknown").font(.caption)
+                                Text(PanelModel.unsnappedLabel(card.session) + "  ·  컨텍스트 Unknown").font(.caption)
                                 Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
                             }
                             if !model.message.isEmpty { Text(model.message).font(.caption).fixedSize(horizontal: false, vertical: true) }

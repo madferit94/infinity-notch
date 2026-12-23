@@ -341,6 +341,8 @@ public final class Store {
                   EXISTS (SELECT 1 FROM paseo_links l WHERE l.session_key=s.session_key AND l.origin='dev_mock') AS mock_link,
                   coalesce(s.mock_status,0) AS mock_status,
                   (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.seq > s.last_snapped_seq) AS unsnapped,
+                  (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.seq > s.last_snapped_seq
+                     AND e.event_type IN ('prompt.submitted','tool.completed','tool.failed','turn.stopped')) AS unsnapped_content,
                   (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.origin = 'dev_mock') AS mocks,
                   (SELECT event_json FROM events e WHERE e.session_key = s.session_key AND e.event_type = 'prompt.submitted'
                      ORDER BY e.ts DESC LIMIT 1) AS last_prompt_json
@@ -362,7 +364,8 @@ public final class Store {
                                    sessionId: r.str("session_id")!, projectId: r.str("project_id")!, projectRoot: r.str("root_path")!,
                                    status: SessionStatus(rawValue: r.str("status") ?? "") ?? .unknown,
                                    lastEventAt: r.str("last_event_at").flatMap(ISOTime.date), lastPrompt: prompt,
-                                   unsnappedCount: Int(r.int("unsnapped") ?? 0), viaPaseo: r.int("via_paseo") == 1,
+                                   unsnappedCount: Int(r.int("unsnapped") ?? 0), unsnappedContent: Int(r.int("unsnapped_content") ?? 0),
+                                   viaPaseo: r.int("via_paseo") == 1,
                                    hasMockEvents: (r.int("mocks") ?? 0) > 0 || r.int("mock_link") == 1 || r.int("mock_status") == 1,
                                    contextUsage: nil)
             }

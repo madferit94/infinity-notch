@@ -2311,3 +2311,45 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(page.contains("- `\(outside)` · 프로젝트 밖"))
     #expect(page.contains("- `\(inside)` · `observed`"))
 }
+
+@Test func lifecycleRecordsAloneAreNotCountedAsContentToSnap() throws {
+    let f = try Fixture()
+    var start = f.event(at: 1)
+    start.eventType = .sessionStarted; start.payload = [:]; start.providerKeys = [:]
+    try f.store.insert(start)
+    var info = try #require(try f.store.sessions().first)
+    #expect(info.unsnappedCount == 1 && info.unsnappedContent == 0)
+    try f.store.insert(f.event(at: 2))
+    info = try #require(try f.store.sessions().first)
+    #expect(info.unsnappedCount == 2 && info.unsnappedContent == 1)
+    #expect(try f.save().status == .verified)
+    var end = f.event(at: 3)
+    end.eventType = .sessionEnded; end.payload = [:]; end.providerKeys = ["end": "1"]
+    try f.store.insert(end)
+    info = try #require(try f.store.sessions().first)
+    #expect(info.unsnappedCount == 1 && info.unsnappedContent == 0)
+}
+
+@Test func hooksNameAFixedLinkThatFollowsTheApp() throws {
+    let f = try Fixture(), support = f.dir.appendingPathComponent("Support")
+    let first = f.dir.appendingPathComponent("MOCK-app-1/inotch"), second = f.dir.appendingPathComponent("MOCK-app-2/inotch")
+    for helper in [first, second] {
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+    }
+    let link = try HookInstaller.refreshStableHelper(support: support, pointingAt: first.path)
+    #expect(link == HookInstaller.stableHelperPath(support: support) && link.hasSuffix("/Support/bin/inotch"))
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == first.path)
+    let command = try HookInstaller(support: support, helper: link, home: "/MOCK-home").command(for: .codex)
+    // The app moved: the link follows, the command (what Codex hashes for trust) does not change.
+    #expect(try HookInstaller.refreshStableHelper(support: support, pointingAt: second.path) == link)
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == second.path)
+    #expect(try HookInstaller(support: support, helper: link, home: "/MOCK-home").command(for: .codex) == command)
+    #expect(command.contains(link) && !command.contains("MOCK-app"))
+    #expect(FileManager.default.isExecutableFile(atPath: link))
+    try FileManager.default.removeItem(at: second)           // app deleted: the hook finds nothing to run and exits quietly
+    #expect(!FileManager.default.isExecutableFile(atPath: link))
+    #expect(throws: HookInstaller.InstallError.invalidHelper) { try HookInstaller.refreshStableHelper(support: support, pointingAt: "relative/inotch") }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: support.appendingPathComponent("bin").path) == ["inotch"])
+}

@@ -170,12 +170,19 @@ case "hooks":
           let agent = HookInstaller.Agent(rawValue: args[3]), args[4] == "--project" else {
         fputs("inotch hooks status|plan|install|remove --agent codex|claude --project /absolute/project\n", stderr); exit(64)
     }
-    guard let helper = HookInstaller.currentExecutablePath() else { fputs("실행 파일 경로를 확인할 수 없습니다.\n", stderr); exit(1) }
-    let installer = HookInstaller(support: paths.support, helper: helper)
+    guard let executable = HookInstaller.currentExecutablePath() else { fputs("실행 파일 경로를 확인할 수 없습니다.\n", stderr); exit(1) }
+    // Hook commands name a fixed link in the app's data folder; only `install` points it at this executable.
+    if args[1] == "install" {
+        do { try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable) }
+        catch { fputs("수신기 연결 파일을 만들 수 없습니다 · \(error)\n", stderr); exit(1) }
+    }
+    let installer = HookInstaller(support: paths.support, helper: HookInstaller.stableHelperPath(support: paths.support))
     do {
         switch args[1] {
         case "status":
-            print(installer.installed(agent, project: args[5]) ? "\(agent.title) 훅 설치됨" : "\(agent.title) 훅 없음")
+            if !installer.installed(agent, project: args[5]) { print("\(agent.title) 훅 없음") }
+            else if (try? installer.plan(agent, project: args[5]))?.alreadyInstalled == true { print("\(agent.title) 훅 설치됨") }
+            else { print("\(agent.title) 훅 설치됨 · 예전 경로나 일부만 남아 있습니다. hooks install로 갱신하세요.") }
         case "plan", "install":
             let plan = try installer.plan(agent, project: args[5])
             print("\(agent.title) · \(plan.path) · \(plan.existed ? "기존 파일 수정(백업)" : "새 파일") · 이벤트 \(plan.addedEvents.count)종 · 기존 훅 그룹 \(plan.preservedHookGroups)개 유지")
