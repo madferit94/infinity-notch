@@ -143,6 +143,14 @@ final class BrainHomeModel: ObservableObject {
             TerminalGuide.text(helper: helper, paths: RuntimePaths(), project: project)
         }
     }
+    func copyMCPSetup(to board: NSPasteboard = .general) {
+        guard let scope, scope.terminalReadAllowed == true else { note = "먼저 브레인 읽기를 허용하세요."; return }
+        let paths = RuntimePaths()
+        let text = TerminalGuide.mcpSetup(helper: HookInstaller.stableHelperPath(support: paths.support), paths: paths,
+                                          project: ProjectIdentity.projectId(root: scope.root))
+        board.clearContents()
+        note = board.setString(text, forType: .string) ? "프로젝트 폴더의 터미널에서 실행하세요." : "복사 실패"
+    }
     func copyQuestion(_ question: BrainReviewQuestion, to board: NSPasteboard) {
         guard scope?.textMode == .scanned, let snapshot = page?.snapshot,
               questions.contains(where: { $0.id == question.id }) else { note = "질문을 다시 열어 주세요."; return }

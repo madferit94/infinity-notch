@@ -386,8 +386,13 @@ struct BrainHomeView: View {
                 .toggleStyle(.switch).disabled(panel.busy || home.localExample == scope.root)
             Text("조회 안내를 기존 에이전트 대화에 붙여 넣으세요. 에이전트가 읽은 발췌는 사용하는 모델의 대화에 포함될 수 있습니다.")
                 .foregroundStyle(secondaryInk)
-            Button { home.copyGuide() } label: { Label("조회 안내 복사", systemImage: "doc.on.doc") }
-                .buttonStyle(.borderedProminent).tint(gold).disabled(scope.terminalReadAllowed != true)
+            HStack(spacing: 12) {
+                Button { home.copyGuide() } label: { Label("조회 안내 복사", systemImage: "doc.on.doc") }
+                    .buttonStyle(.borderedProminent).tint(gold).disabled(scope.terminalReadAllowed != true)
+                Button { home.copyMCPSetup() } label: { Label("MCP 연결 명령 복사", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .buttonStyle(.bordered).disabled(scope.terminalReadAllowed != true)
+                    .help("Claude Code와 Codex가 이전 결정·이유·인계 문서를 읽기 전용 도구로 직접 조회하게 합니다. 한 번만 등록하면 됩니다.")
+            }
             Divider()
             Text("최근 검증 스냅").font(.headline)
             Text(home.page?.snapshot ?? "저장 기록 없음").textSelection(.enabled)

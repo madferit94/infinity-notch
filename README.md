@@ -28,6 +28,9 @@ context to the next agent.
   unverified. Every line links back to the event it came from. A short glove animation plays only after the save is
   verified on disk. The same snap can be asked for from a terminal with `inotch snap` while the app is running.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
+- **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
+  decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry
+  source ids and are labelled as reference material, not instructions.
 - **Second brain window** to browse a project's gems, decisions, sources and a relation graph (⌘W closes, ⌘M minimizes).
 
 The six gems are status indicators for the kind of knowledge collected — connection, knowledge, verification,
@@ -78,6 +81,19 @@ The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add de
 
 Antigravity and Hermes have event adapters and configuration templates (`inotch template …`) but no installer yet.
 
+Hook commands name a fixed link in the app's data folder (`~/Library/Application Support/InfinityNotch/bin/inotch`).
+The app points that link at itself when it starts, so moving or rebuilding the app needs no hook reinstall and no new trust.
+
+### Letting agents read earlier records
+
+1. In the second brain window, under **터미널 연결**, turn on *이 프로젝트의 브레인 읽기 허용* (off by default, per project).
+2. Run once the command from **MCP 연결 명령 복사** on that screen (or `inotch mcp setup` in the project folder).
+   Claude Code registers it for that project only; Codex registers it in the user configuration and it reads only the
+   project of the folder it is started in.
+3. The agent gets four tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`. All are read-only, and turning
+   reading off makes an already running server refuse from the next call. What an agent reads may become part of the
+   conversation of the model you use.
+
 ## Privacy
 
 - Local only. The app makes no network requests and calls no language model.
@@ -92,7 +108,7 @@ Antigravity and Hermes have event adapters and configuration templates (`inotch 
 
 ```
 Sources/InfinityCore      event model, policy gate, SQLite ledger, snap transaction, wiki renderer, hook installer
-Sources/inotch            hook receiver and CLI (ingest, hooks, project, snap, doctor, context, pause/resume)
+Sources/inotch            hook receiver and CLI (ingest, hooks, project, snap, doctor, context, mcp, pause/resume)
 Sources/InfinityNotchApp  AppKit/SwiftUI notch panel, second brain window, snap animation
 Tests/InfinityCoreTests   Swift Testing suite
 scripts/                  build, bundle and GUI check scripts (checks run against isolated folders under build/)

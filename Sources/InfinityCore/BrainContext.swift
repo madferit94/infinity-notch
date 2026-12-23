@@ -226,6 +226,21 @@ public enum TerminalGuide {
             + " --at " + shellArgument(snapshot) + " --id " + shellArgument(id)
     }
 
+    /// What the user runs once so that agents get the read-only brain tools. `helper` is the fixed link hooks use.
+    public static func mcpSetup(helper: String, paths: RuntimePaths, project: String) -> String {
+        let server = shellArgument(helper) + " mcp"
+        let claudeEnv = " -e " + shellArgument("INOTCH_SUPPORT=" + paths.support.path) + " -e " + shellArgument("INOTCH_BRAIN=" + paths.brain.path)
+        let codexEnv = " --env " + shellArgument("INOTCH_SUPPORT=" + paths.support.path) + " --env " + shellArgument("INOTCH_BRAIN=" + paths.brain.path)
+        return ["Infinity Notch 브레인(이전 결정·이유·남은 작업·인계 문서)을 에이전트의 읽기 전용 MCP 도구로 연결합니다.",
+                "프로젝트 폴더에서 한 번 실행하세요. 브레인 읽기를 허용한 프로젝트에서만 답하며, 읽은 내용은 사용하는 모델의 대화에 포함될 수 있습니다.",
+                "",
+                "# Claude Code (이 프로젝트에만 등록)",
+                "claude mcp add infinity-notch" + claudeEnv + " -- " + server + " --expect-project " + shellArgument(project),
+                "",
+                "# Codex (사용자 설정에 등록 · 실행한 폴더의 프로젝트만 읽음)",
+                "codex mcp add infinity-notch" + codexEnv + " -- " + server].joined(separator: "\n")
+    }
+
     public static func text(helper: String, paths: RuntimePaths, project: String) -> String {
         let command = prefix(helper: helper, paths: paths)
         let scope = " --expect-project " + shellArgument(project)

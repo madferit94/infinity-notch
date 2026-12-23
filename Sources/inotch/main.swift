@@ -164,6 +164,30 @@ case "context":
         print("{\"error\":\"" + code + "\"}")
         exit(1)
     }
+case "mcp":
+    // inotch mcp --expect-project p_xxxxxxxx   (started by an agent as a stdio MCP server, in the project folder)
+    //            inotch mcp                               (same, the project is the one containing the folder)
+    //            inotch mcp setup                         (prints the commands that register it in Claude Code / Codex)
+    let folder = FileManager.default.currentDirectoryPath
+    if args.count == 2, args[1] == "setup" {
+        let real = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
+        guard let policy = try? Policy.load(from: paths.policy).get(), let scope = policy.project(containing: real), scope.excluded != true else {
+            fputs("이 폴더는 허용한 프로젝트가 아닙니다. 프로젝트 폴더에서 실행하세요.\n", stderr); exit(1)
+        }
+        print(TerminalGuide.mcpSetup(helper: HookInstaller.stableHelperPath(support: paths.support), paths: paths,
+                                     project: ProjectIdentity.projectId(root: scope.root)))
+        if scope.terminalReadAllowed != true {
+            print("\n주의: 이 프로젝트는 아직 브레인 읽기가 꺼져 있습니다. 세컨드 브레인 창의 '이 프로젝트의 브레인 읽기 허용'을 켜야 도구가 답합니다.")
+        }
+        exit(0)
+    }
+    guard args.count == 1 || (args.count == 3 && args[1] == "--expect-project") else {
+        fputs("inotch mcp [--expect-project <project id>] | inotch mcp setup\n", stderr); exit(64)
+    }
+    let server = BrainMCP.server(paths: paths, cwd: folder, expectedProject: args.count == 3 ? args[2] : nil, version: "0.1")
+    server.serve(readLine: { readLine(strippingNewline: true) }) { reply in
+        FileHandle.standardOutput.write(reply + Data([0x0A]))
+    }
 case "hooks":
     // inotch hooks status|plan|install|remove --agent codex|claude --project /absolute/project
     guard args.count == 6, ["status", "plan", "install", "remove"].contains(args[1]), args[2] == "--agent",
@@ -211,6 +235,6 @@ case "doctor":
     print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
-default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / snap / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
+default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / snap / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff / mcp [--expect-project <id>] | mcp setup\n", stderr); exit(64)
 }
 

@@ -23,6 +23,8 @@
   바뀐 파일, 미검증으로 표시한 에이전트 보고를 남기고, 모든 줄이 원본 이벤트로 연결됩니다. 디스크 저장이 검증된 뒤에만 짧은
   장갑 애니메이션이 나옵니다. 앱이 켜져 있으면 터미널에서 `inotch snap`으로 같은 스냅을 요청할 수 있습니다.
 - **인계**: 검증된 인계 문서와, 다음 에이전트가 그것을 읽게 하는 터미널 명령을 제공합니다.
+- **에이전트가 직접 조회(MCP)**: 읽기를 허용한 프로젝트에서는 Claude Code와 Codex가 이전 결정·이유·남은 작업·인계 문서를
+  읽기 전용 도구로 직접 찾아봅니다(`inotch mcp`). 결과에는 출처 아이디가 붙고, 참고 자료이지 지시가 아니라고 표시됩니다.
 - **세컨드 브레인 창** 에서 프로젝트의 보석, 결정, 출처, 관계 그래프를 봅니다(⌘W 닫기, ⌘M 최소화).
 
 여섯 보석은 모은 지식의 종류(연결·지식·검증·이력·의도·실행)를 나타내는 상태 표시이며, 별도의 모델이 아닙니다.
@@ -70,6 +72,17 @@ open -g build/InfinityNotch.app
 
 Antigravity와 Hermes는 이벤트 어댑터와 설정 템플릿(`inotch template …`)만 있고 설치 기능은 아직 없습니다.
 
+훅 명령은 앱 데이터 폴더 안의 고정 연결 파일(`~/Library/Application Support/InfinityNotch/bin/inotch`)을 가리킵니다.
+앱은 실행될 때 이 연결을 자기 자신으로 맞추므로, 앱을 옮기거나 다시 빌드해도 훅을 다시 설치하거나 다시 신뢰할 필요가 없습니다.
+
+### 에이전트가 이전 기록을 읽게 하기
+
+1. 세컨드 브레인 창의 **터미널 연결**에서 *이 프로젝트의 브레인 읽기 허용*을 켭니다(기본 꺼짐, 프로젝트별).
+2. 같은 화면의 **MCP 연결 명령 복사**(또는 프로젝트 폴더에서 `inotch mcp setup`)로 나온 명령을 한 번 실행합니다.
+   Claude Code는 그 프로젝트에만, Codex는 사용자 설정에 등록되며 실행한 폴더의 프로젝트만 읽습니다.
+3. 에이전트는 `brain_status`, `brain_search`, `brain_source`, `brain_handoff` 네 도구를 쓸 수 있습니다. 모두 읽기 전용이고,
+   읽기 허용을 끄면 이미 떠 있는 서버도 다음 호출부터 거절합니다. 읽은 내용은 사용하는 모델의 대화에 포함될 수 있습니다.
+
 ## 개인정보
 
 - 로컬 전용입니다. 앱은 네트워크 요청을 하지 않고 언어 모델도 호출하지 않습니다.
@@ -83,7 +96,7 @@ Antigravity와 Hermes는 이벤트 어댑터와 설정 템플릿(`inotch templat
 
 ```
 Sources/InfinityCore      이벤트 모델, 수집 정책, SQLite 원장, 스냅 트랜잭션, 위키 렌더러, 훅 설치기
-Sources/inotch            훅 수신기와 CLI (ingest, hooks, project, snap, doctor, context, pause/resume)
+Sources/inotch            훅 수신기와 CLI (ingest, hooks, project, snap, doctor, context, mcp, pause/resume)
 Sources/InfinityNotchApp  AppKit/SwiftUI 노치 패널, 세컨드 브레인 창, 스냅 애니메이션
 Tests/InfinityCoreTests   Swift Testing 테스트
 scripts/                  빌드·번들·화면 검사 스크립트 (검사는 build/ 아래 격리 폴더에서 실행)

@@ -2353,3 +2353,131 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(throws: HookInstaller.InstallError.invalidHelper) { try HookInstaller.refreshStableHelper(support: support, pointingAt: "relative/inotch") }
     #expect(try FileManager.default.contentsOfDirectory(atPath: support.appendingPathComponent("bin").path) == ["inotch"])
 }
+
+@Test func mcpServerSpeaksToolsOnlyJSONRPC() throws {
+    var calls: [(String, [String: Any])] = []
+    let server = MCPServer(name: "MOCK", version: "0", instructions: "개발용 예시(MOCK)", tools: [
+        .init(name: "echo", description: "MOCK", inputSchema: ["type": "object"])]) { tool, arguments in
+        calls.append((tool, arguments))
+        if arguments["fail"] != nil { throw MCPServer.ToolFailure("denied: MOCK") }
+        return "줄 하나\n줄 둘 / \(arguments["text"] as? String ?? "")"
+    }
+    func send(_ json: String) throws -> [String: Any]? {
+        guard let reply = server.respond(to: Data(json.utf8)) else { return nil }
+        #expect(!reply.contains(0x0A))                                   // one message per line
+        return try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+    }
+    func result(_ json: String) throws -> [String: Any] { try #require(try send(json)?["result"] as? [String: Any]) }
+    func code(_ json: String) throws -> Int? { (try send(json)?["error"] as? [String: Any])?["code"] as? Int }
+
+    let hello = try result(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"MOCK","version":"0"}}}"#)
+    #expect(hello["protocolVersion"] as? String == "2025-03-26" && (hello["capabilities"] as? [String: Any])?["tools"] != nil)
+    #expect((hello["serverInfo"] as? [String: Any])?["name"] as? String == "MOCK")
+    let future = try result(#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#)
+    #expect(future["protocolVersion"] as? String == MCPServer.protocolVersions[0])
+    #expect(try send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == nil)
+    #expect(try send(#"{"jsonrpc":"2.0","id":7,"result":{}}"#) == nil)                 // a reply from the client is not a request
+    #expect(try result(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).isEmpty)
+    let listed = try #require(try result(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)["tools"] as? [[String: Any]])
+    #expect(listed.count == 1 && listed[0]["name"] as? String == "echo" && listed[0]["inputSchema"] != nil)
+
+    let ok = try result(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"text":"a/b"}}}"#)
+    #expect(ok["isError"] as? Bool == false)
+    #expect(((ok["content"] as? [[String: Any]])?.first?["text"] as? String) == "줄 하나\n줄 둘 / a/b")
+    let failed = try result(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo","arguments":{"fail":true}}}"#)
+    #expect(failed["isError"] as? Bool == true && ((failed["content"] as? [[String: Any]])?.first?["text"] as? String) == "denied: MOCK")
+    #expect(try result(#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"echo"}}"#)["isError"] as? Bool == false)
+    #expect(calls.count == 3)
+
+    #expect(try code(#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"other"}}"#) == -32602)
+    #expect(try code(#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"echo","arguments":[1]}}"#) == -32602)
+    #expect(try code(#"{"jsonrpc":"2.0","id":10,"method":"resources/list"}"#) == -32601)
+    #expect(try code("{not json") == -32700)
+    #expect(try code("[]") == -32600)
+    #expect(calls.count == 3)
+
+    var input = [#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "   ", #"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#, #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#][...]
+    var written = 0
+    server.serve(readLine: { input.popFirst() }) { _ in written += 1 }
+    #expect(written == 2)
+}
+
+@Test func brainToolsReadOnlyWhatThePolicyAllowsRightNow() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("Support"), root = f.dir.appendingPathComponent("MOCK project")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let real = root.resolvingSymlinksInPath().path, project = ProjectIdentity.projectId(root: real)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: real)
+    scope.terminalReadAllowed = true
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    try Policy(projects: [scope]).save(to: paths.policy)
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let snap = SnapCoordinator(store: store, brain: f.brain)
+
+    let server = BrainMCP.server(paths: paths, cwd: real, expectedProject: project, version: "0")
+    func call(_ server: MCPServer, _ tool: String, _ arguments: [String: Any] = [:]) throws -> (text: String, failed: Bool) {
+        let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": arguments]]
+        let reply = try #require(server.respond(to: try JSONSerialization.data(withJSONObject: request)))
+        let result = try #require((try JSONSerialization.jsonObject(with: reply) as? [String: Any])?["result"] as? [String: Any])
+        return (try #require((result["content"] as? [[String: Any]])?.first?["text"] as? String), result["isError"] as? Bool == true)
+    }
+    func body(_ text: String) throws -> [String: Any] {
+        #expect(text.hasPrefix(BrainMCP.notice + "\n"))
+        return try #require(JSONSerialization.jsonObject(with: Data(text.dropFirst(BrainMCP.notice.count + 1).utf8)) as? [String: Any])
+    }
+
+    let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
+    let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+    #expect(catalog.count == 4 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(try body(call(server, "brain_status").text)["state"] as? String == "no_snapshot")
+    #expect(try call(server, "brain_handoff").text.hasPrefix("snapshot_not_found"))
+
+    var decision = f.event("[결정 store] 개발용 예시(MOCK) 저장은 JSON 파일 이유: 외부 의존성 없음", at: 10)
+    decision.projectRoot = real; decision.projectId = project
+    try store.insert(decision)
+    let saved = try snap.snap(projectId: project)
+    #expect(saved.status == .verified)
+
+    let status = try body(call(server, "brain_status").text)
+    #expect(status["state"] as? String == "verified" && status["snapshot"] as? String == saved.snapId)
+    let found = try body(call(server, "brain_search", ["query": "JSON"]).text)
+    let entry = try #require((found["entries"] as? [[String: Any]])?.first)
+    #expect(entry["reason"] as? String == "외부 의존성 없음" && (entry["title"] as? String)?.contains("JSON") == true)
+    let citation = try #require((entry["citations"] as? [[String: Any]])?.first?["id"] as? String)
+    #expect(citation == decision.deliveryId)
+    #expect(try (body(call(server, "brain_search").text)["entries"] as? [[String: Any]])?.count == 1)
+    #expect(try (body(call(server, "brain_search", ["query": "없는낱말MOCK"]).text)["entries"] as? [[String: Any]])?.isEmpty == true)
+    let source = try call(server, "brain_source", ["snapshot": saved.snapId, "id": citation])
+    #expect(!source.failed && source.text.contains("외부 의존성 없음"))
+    let handoff = try call(server, "brain_handoff")
+    #expect(!handoff.failed && handoff.text.contains("개발용 예시(MOCK) 인계입니다.") && handoff.text.contains(BrainMCP.notice))
+    #expect(handoff.text.contains("# 작업 인계") && handoff.text.contains("외부 의존성 없음"))
+
+    #expect(try call(server, "brain_source", ["snapshot": saved.snapId]).text.hasPrefix("invalid_arguments"))
+    #expect(try call(server, "brain_source", ["snapshot": "s_MOCK_none", "id": citation]).text.hasPrefix("snapshot_not_found"))
+    #expect(try call(server, "brain_search", ["query": 3]).failed)
+
+    // Registered once for every folder (no project id): the project is the one containing the starting folder.
+    let shared = BrainMCP.server(paths: paths, cwd: real, expectedProject: nil, version: "0")
+    #expect(try body(call(shared, "brain_status").text)["snapshot"] as? String == saved.snapId)
+    let elsewhere = BrainMCP.server(paths: paths, cwd: f.dir.path, expectedProject: nil, version: "0")
+    #expect(try call(elsewhere, "brain_search").text.hasPrefix("denied"))
+    let setup = TerminalGuide.mcpSetup(helper: "/MOCK's folder/bin/inotch", paths: paths, project: project)
+    #expect(setup.contains("claude mcp add infinity-notch") && setup.contains("-- '/MOCK'\\''s folder/bin/inotch' mcp --expect-project '\(project)'"))
+    #expect(setup.contains("codex mcp add infinity-notch") && setup.hasSuffix("-- '/MOCK'\\''s folder/bin/inotch' mcp"))
+
+    // Started for another project id, or from a folder outside the project: refused.
+    let other = BrainMCP.server(paths: paths, cwd: real, expectedProject: "p_00000000", version: "0")
+    #expect(try call(other, "brain_search").text.hasPrefix("project_mismatch"))
+    let outside = BrainMCP.server(paths: paths, cwd: f.dir.path, expectedProject: project, version: "0")
+    #expect(try call(outside, "brain_handoff").text.hasPrefix("denied"))
+
+    // Revoking read permission takes effect on the next call of an already running server.
+    scope.terminalReadAllowed = false
+    try Policy(projects: [scope]).save(to: paths.policy)
+    for tool in ["brain_status", "brain_search", "brain_handoff"] {
+        let refused = try call(server, tool)
+        #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
+    }
+}
