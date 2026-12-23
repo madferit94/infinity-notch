@@ -23,7 +23,9 @@ public struct KnowledgeCandidate: Codable, Sendable, Equatable {
 
     public func itemId(project: String) -> String {
         let norm = content.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return "k_" + String(Hashing.sha256Hex("\(project)|\(kind.rawValue)|\(norm)|\(attrs["exit_code"] ?? "")").prefix(20))
+        // The file of a failed tool is part of its identity; items without one keep the ids they always had.
+        let file = attrs["file"].map { "|" + $0 } ?? ""
+        return "k_" + String(Hashing.sha256Hex("\(project)|\(kind.rawValue)|\(norm)|\(attrs["exit_code"] ?? "")\(file)").prefix(20))
     }
 }
 
@@ -58,6 +60,10 @@ public struct RuleFactsExtractor: KnowledgeExtractor {
                 if let code = e.payload["exit_code"] { attrs["exit_code"] = code }
                 if let command = e.payload["command"] { add(.command, .reality, command, attrs, .observed) }
                 if e.eventType == .toolFailed || e.payload["exit_code"].flatMap(Int.init).map({ $0 != 0 }) == true {
+                    // A failed Read/Edit has no command; without its file the line says nothing ("Read 실패").
+                    if e.payload["command"] == nil, let file = e.payload["files"]?.split(separator: "\n").first {
+                        attrs["file"] = String(file)
+                    }
                     add(.error, .reality, e.payload["command"] ?? (tool.isEmpty ? "도구 실패" : tool + " 실패"), attrs, .observed)
                 }
             case .turnStopped:

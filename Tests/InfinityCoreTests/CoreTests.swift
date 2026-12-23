@@ -2255,3 +2255,59 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(SnapRequest.pending(support: support, now: now).isEmpty)
     #expect(!SnapRequest.Reply(status: "denied", message: "").succeeded)
 }
+
+@Test func receptionReportReadsASessionThatInheritedAPaseoId() throws {
+    // A native session started by a Paseo agent carries PASEO_AGENT_ID; its link label is "hook_env", not an event origin.
+    let store = try Store(path: ":memory:")
+    let root = "/MOCK", project = ProjectIdentity.projectId(root: root)
+    try store.insert(CommonEvent(agentType: .claude, sessionId: "MOCK-child", projectId: project,
+        projectRoot: root, eventType: .sessionStarted, timestamp: Date(timeIntervalSince1970: 7),
+        origin: .hook, sourceName: "개발용 예시(MOCK)", providerKeys: ["paseo_id": "MOCK-agent"]))
+    #expect(try store.db.query("SELECT origin FROM paseo_links").map { $0.str("origin") } == ["hook_env"])
+    let rows = try ReceptionReport.readReceipts(store.db)
+    #expect(rows.map(\.provider).sorted { $0.rawValue < $1.rawValue } == [.claude, .paseo])
+    #expect(rows.allSatisfy { $0.origin == .hook && $0.lastReceived == Date(timeIntervalSince1970: 7) })
+}
+
+@Test func receptionReportPointsAtUntrustedCodexHooks() throws {
+    // Observed with codex-cli 0.166.0: only the trusted SessionStart hook ran, so the ledger held session starts alone.
+    let store = try Store(path: ":memory:")
+    let root = "/MOCK", project = ProjectIdentity.projectId(root: root)
+    func add(_ agent: AgentType, _ type: EventType, _ origin: EventOrigin, _ time: Double) throws {
+        try store.insert(CommonEvent(agentType: agent, sessionId: "MOCK-\(agent.rawValue)-\(origin.rawValue)", projectId: project,
+            projectRoot: root, eventType: type, timestamp: Date(timeIntervalSince1970: time), origin: origin, sourceName: "개발용 예시(MOCK)"))
+    }
+    try add(.codex, .sessionStarted, .hook, 1)
+    try add(.claude, .sessionStarted, .hook, 2)
+    try add(.claude, .promptSubmitted, .hook, 3)
+    try add(.hermes, .sessionStarted, .devMock, 4)
+    let report = ReceptionReport(receipts: try ReceptionReport.readReceipts(store.db), ledgerUnavailable: false, drops: [], pending: 0)
+    let hints = report.lines(for: root).filter { $0.contains("세션 시작만") }
+    #expect(hints.count == 1 && hints[0].hasPrefix("Codex") && hints[0].contains("/hooks"))
+    try add(.codex, .turnStopped, .hook, 5)
+    #expect(try ReceptionReport.readReceipts(store.db).allSatisfy { $0.silentHint == nil })
+}
+
+@Test func wikiNamesTheFileOfAFailedToolAndMarksFilesOutsideTheProject() throws {
+    let f = try Fixture()
+    let outside = "/MOCK_Elsewhere/memory/note.md", other = "/MOCK_Elsewhere/memory/index.md", inside = "/MOCK_Project/todo.py"
+    func tool(_ type: EventType, _ name: String, _ file: String, _ time: Double) -> CommonEvent {
+        var e = f.event(at: time)
+        e.eventType = type; e.verification = .observed
+        e.providerKeys = ["tool_use_id": "MOCK-\(time)"]
+        e.payload = ["tool_name": name, "files": file]
+        return e
+    }
+    try f.store.insert(f.event(at: 1))
+    try f.store.insert(tool(.toolFailed, "Read", outside, 2))
+    try f.store.insert(tool(.toolFailed, "Read", other, 3))
+    try f.store.insert(tool(.toolCompleted, "Write", outside, 4))
+    try f.store.insert(tool(.toolCompleted, "Write", inside, 5))
+    #expect(try f.save().status == .verified)
+    let pages = f.brain.appendingPathComponent("wiki/projects")
+    let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
+    let page = try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
+    #expect(page.contains("- Read 실패 `\(outside)`") && page.contains("- Read 실패 `\(other)`"))   // two files, two lines
+    #expect(page.contains("- `\(outside)` · 프로젝트 밖"))
+    #expect(page.contains("- `\(inside)` · `observed`"))
+}

@@ -34,6 +34,10 @@ public enum Renderer {
         let h = NSHomeDirectory()
         return p.hasPrefix(h) ? "~" + p.dropFirst(h.count) : p
     }
+    static func isInside(_ path: String, root: String) -> Bool {
+        let base = root.hasSuffix("/") ? String(root.dropLast()) : root
+        return path == base || path.hasPrefix(base + "/")
+    }
     static func src(_ ids: [String], _ v: ProjectSnapshotView) -> String {
         let shown = Array(Set(ids)).sorted().prefix(3).map { "`\($0)`" }.joined(separator: ", ")
         return "src: \(shown)\(ids.count > 3 ? " +\(ids.count - 3)" : "")"
@@ -100,6 +104,9 @@ public enum Renderer {
         if items.isEmpty { return s + "- 없음\n" }
         for i in items.prefix(limit) {
             var line = "- \(i.kind == .fileChanged ? "`\(home(i.content))`" : quote(i.content))"
+            if i.kind == .error, let file = i.attrs["file"] { line += " `\(home(file))`" }
+            // An agent may write outside the folder it was started in (its own memory, a sibling checkout).
+            if i.kind == .fileChanged, i.content.hasPrefix("/"), !isInside(i.content, root: v.root) { line += " · 프로젝트 밖" }
             if let x = i.attrs["exit_code"] { line += " → exit \(x)" } else if i.kind == .command { line += " → 결과 미확인" }
             line += " · `\(i.verification.rawValue)` · \(src(i.sources, v))\(mockTag(i.isMock))"
             s += line + "\n"

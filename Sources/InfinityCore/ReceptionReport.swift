@@ -7,6 +7,16 @@ public struct ReceptionReport {
         public let provider: AgentType
         public let origin: EventOrigin
         public let lastReceived: Date?
+        /// False when only session start/end arrived: the agent is running but its other hooks are not.
+        public var activity = true
+
+        /// Codex trusts each hook separately; with only SessionStart trusted nothing else is delivered.
+        public var silentHint: String? {
+            guard !activity, origin == .hook, provider != .paseo else { return nil }
+            let advice = provider == .codex ? "Codex에서 /hooks를 열어 이 프로젝트의 훅을 모두 신뢰하세요"
+                : "훅 설치 상태를 확인하세요"
+            return "\(provider.title) · 세션 시작만 들어옴 · 요청을 보낸 뒤에도 그대로면 \(advice)"
+        }
 
         public var label: String {
             let source = origin == .devMock ? "개발용 예시(MOCK)" : "일반 입력"
@@ -27,7 +37,7 @@ public struct ReceptionReport {
         guard !observed.isEmpty else { return ["수신 기록 없음"] }
         let providers = Set(observed.map(\.provider))
         let missing = AgentType.allCases.filter { !providers.contains($0) }.map(\.title).sorted()
-        var lines = observed.map(\.label)
+        var lines = observed.map(\.label) + observed.compactMap(\.silentHint)
         if !missing.isEmpty { lines.append("수신 기록 없음 · " + missing.joined(separator: ", ")) }
         return lines
     }
@@ -51,21 +61,24 @@ public struct ReceptionReport {
         let columns = try db.query("PRAGMA table_info(paseo_links)")
         let last = columns.contains { $0.str("name") == "last_received" } ? "MAX(l.last_received)" : "NULL"
         var sql = """
-            SELECT e.project_id, s.agent_type AS provider, e.origin, MAX(e.ts) AS received
+            SELECT e.project_id, s.agent_type AS provider, e.origin, MAX(e.ts) AS received,
+                   MAX(e.event_type NOT IN ('session.started','session.ended')) AS activity
             FROM events e JOIN sessions s USING(session_key) GROUP BY e.project_id, s.agent_type, e.origin
             """
         if !columns.isEmpty {
             sql += """
 
                  UNION ALL
-                 SELECT s.project_id, 'paseo' AS provider, l.origin, \(last) AS received
-                 FROM paseo_links l JOIN sessions s USING(session_key) GROUP BY s.project_id,l.origin
+                 SELECT s.project_id, 'paseo' AS provider,
+                        CASE l.origin WHEN 'hook_env' THEN 'hook' ELSE l.origin END AS origin, \(last) AS received, 1 AS activity
+                 FROM paseo_links l JOIN sessions s USING(session_key) GROUP BY s.project_id, 3
                 """
         }
         return try db.query(sql + " ORDER BY project_id,provider,origin").map { row in
             guard let project = row.str("project_id"), let agent = AgentType(rawValue: row.str("provider") ?? ""),
                   let origin = EventOrigin(rawValue: row.str("origin") ?? "") else { throw CocoaError(.fileReadCorruptFile) }
-            return Receipt(project: project, provider: agent, origin: origin, lastReceived: row.str("received").flatMap(ISOTime.date))
+            return Receipt(project: project, provider: agent, origin: origin, lastReceived: row.str("received").flatMap(ISOTime.date),
+                           activity: row.int("activity") != 0)
         }
     }
 

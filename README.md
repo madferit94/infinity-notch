@@ -72,6 +72,8 @@ The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add de
    settings, backs up the previous file and refuses your home folder (which would make them user-wide settings).
    If the app is moved, the hook exits silently and never blocks the agent.
 3. Approve once in each agent: Codex asks you to review the new hooks in `/hooks`; Claude Code asks you to trust the folder.
+   Codex trusts every hook separately. Trust **all twelve hooks of the project**; with only some trusted you will see
+   session starts but no requests, commands or stops (`inotch doctor` points this out).
 4. Sessions you start in that folder from now on appear in the notch.
 
 Antigravity and Hermes have event adapters and configuration templates (`inotch template …`) but no installer yet.
