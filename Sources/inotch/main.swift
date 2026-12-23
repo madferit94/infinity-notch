@@ -73,6 +73,35 @@ case "project":
     } catch {
         fputs("프로젝트 설정 실패 · \(error)\n", stderr); exit(1)
     }
+case "snap":
+    // inotch snap [--project /absolute/path] [--wait seconds]   (default: current folder, 30 s)
+    var folder = FileManager.default.currentDirectoryPath
+    var wait: TimeInterval = 30
+    var rest = Array(args.dropFirst())
+    while rest.count >= 2 {
+        if rest[0] == "--project", rest[1].hasPrefix("/") { folder = rest[1] }
+        else if rest[0] == "--wait", let seconds = TimeInterval(rest[1]), (1...600).contains(seconds) { wait = seconds }
+        else { break }
+        rest.removeFirst(2)
+    }
+    guard rest.isEmpty else { fputs("inotch snap [--project /absolute/path] [--wait seconds]\n", stderr); exit(64) }
+    let root = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
+    guard let policy = try? Policy.load(from: paths.policy).get(), let project = policy.project(containing: root),
+          project.excluded != true else {
+        fputs("수집을 허용한 프로젝트 폴더가 아닙니다. inotch project list로 확인하세요.\n", stderr); exit(1)
+    }
+    do {
+        let request = try SnapRequest.submit(projectRoot: project.root, support: paths.support)
+        guard let reply = request.awaitReply(support: paths.support, timeout: wait) else {
+            request.cancel(support: paths.support)
+            fputs("응답이 없습니다. Infinity Notch 앱이 실행 중인지 확인하세요.\n", stderr); exit(2)
+        }
+        print(reply.message)
+        if let snapshot = reply.snapshot { print("snapshot " + snapshot) }
+        exit(reply.succeeded ? 0 : 1)
+    } catch {
+        fputs("스냅 요청 실패 · \(error.localizedDescription)\n", stderr); exit(1)
+    }
 case "pause", "resume":
     do {
         let policy = try Policy.update(at: paths.policy) { $0.paused = args.first == "pause" }
@@ -175,6 +204,6 @@ case "doctor":
     print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
-default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
+default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / snap / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff\n", stderr); exit(64)
 }
 

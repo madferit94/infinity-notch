@@ -2230,3 +2230,28 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     try f.store.insert(changed)
     #expect(try f.store.sessions().count == 1)
 }
+
+@Test func snapRequestsExpireAndAnswerOnce() throws {
+    let f = try Fixture(), support = f.dir.appendingPathComponent("Support")
+    let now = Date()   // replies are aged by their file date, so the clock here is the real one
+    let old = try SnapRequest.submit(projectRoot: "/MOCK/old", support: support, now: now.addingTimeInterval(-SnapRequest.maxAge - 1))
+    let first = try SnapRequest.submit(projectRoot: "/MOCK/a", support: support, now: now.addingTimeInterval(-2))
+    let second = try SnapRequest.submit(projectRoot: "/MOCK/b", support: support, now: now.addingTimeInterval(-1))
+    _ = try SnapRequest.submit(projectRoot: "/MOCK/future", support: support, now: now.addingTimeInterval(30))
+    let dir = SnapRequest.directory(support: support)
+    try Data("{".utf8).write(to: dir.appendingPathComponent("snap-broken.json"))
+    try Data("{}".utf8).write(to: dir.appendingPathComponent("snap-.._evil.json"))
+    #expect(SnapRequest.pending(support: support, now: now) == [first, second])
+    let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+    #expect(left == ["snap-\(first.id).json", "snap-\(second.id).json"].sorted())
+    #expect(!left.contains("snap-\(old.id).json"))
+    #expect(first.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)
+    try first.reply(.init(status: "verified", message: "개발용 예시(MOCK)", snapshot: "s_MOCK"), support: support)
+    #expect(SnapRequest.pending(support: support, now: now) == [second])
+    let reply = try #require(first.awaitReply(support: support, timeout: 1, poll: 0.01))
+    #expect(reply.succeeded && reply.snapshot == "s_MOCK")
+    #expect(first.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)   // read once
+    second.cancel(support: support)
+    #expect(SnapRequest.pending(support: support, now: now).isEmpty)
+    #expect(!SnapRequest.Reply(status: "denied", message: "").succeeded)
+}

@@ -20,14 +20,15 @@ context to the next agent.
 - **Watches sessions you allow.** Codex and Claude Code send lifecycle events through their official, project-scoped
   hooks. Each session shows as one row: working, running a tool, waiting for approval, waiting for input, finished.
   A session that has been silent for too long is shown as *unconfirmed* instead of pretending to be live.
+  Right-click (two-finger click) a row to remove it from the list; it comes back when that session does something new.
 - **Optional Paseo status link** (off by default) reads the local Paseo agent list and pending approvals
   (`paseo ls`, `paseo permit ls`). Conversations are never read.
 - **Quick Snap** saves the new activity of a session (or a whole project) into a local wiki: requests, decisions with
   their reasons, commands that ran with their exit codes when the agent reports them, changed files, and the agent's own report marked as
   unverified. Every line links back to the event it came from. A short glove animation plays only after the save is
-  verified on disk.
+  verified on disk. The same snap can be asked for from a terminal with `inotch snap` while the app is running.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
-- **Second brain window** to browse a project's gems, decisions, sources and a relation graph.
+- **Second brain window** to browse a project's gems, decisions, sources and a relation graph (⌘W closes, ⌘M minimizes).
 
 The six gems are status indicators for the kind of knowledge collected — connection, knowledge, verification,
 history, intent and execution. They are not separate models.
@@ -89,7 +90,7 @@ Antigravity and Hermes have event adapters and configuration templates (`inotch 
 
 ```
 Sources/InfinityCore      event model, policy gate, SQLite ledger, snap transaction, wiki renderer, hook installer
-Sources/inotch            hook receiver and CLI (ingest, hooks, doctor, context, pause/resume)
+Sources/inotch            hook receiver and CLI (ingest, hooks, project, snap, doctor, context, pause/resume)
 Sources/InfinityNotchApp  AppKit/SwiftUI notch panel, second brain window, snap animation
 Tests/InfinityCoreTests   Swift Testing suite
 scripts/                  build, bundle and GUI check scripts (checks run against isolated folders under build/)

@@ -376,6 +376,7 @@ final class PanelModel: ObservableObject {
         refreshFreshness()
         pollPaseo()
         checkWindowPolicy()
+        serveSnapRequests()
         guard ready, !busy, !polling, Date() >= retrySpoolAfter else { return }
         polling = true
         withStorage { [self] engine in
@@ -384,6 +385,45 @@ final class PanelModel: ObservableObject {
                 self.polling = false
                 if pending && !self.busy { self.run { _ in nil } }
             }
+        }
+    }
+
+    // MARK: terminal snap requests (`inotch snap`)
+    private var checkingRequests = false
+    private func serveSnapRequests() {
+        guard ready, !busy, !processing, sequence == nil, !checkingRequests else { return }
+        checkingRequests = true
+        withStorage { [weak self] engine in
+            let support = engine.paths.support
+            let request = SnapRequest.pending(support: support).first
+            // The policy on disk decides, not the copy the panel last displayed.
+            let disk = request == nil ? nil : try? Policy.current(at: engine.paths.policy)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingRequests = false
+                guard let request else { return }
+                guard self.ready, !self.busy, !self.processing, self.sequence == nil else { return }   // retried on the next poll
+                self.serve(request, policy: disk, support: support)
+            }
+        }
+    }
+
+    private func serve(_ request: SnapRequest, policy disk: Policy?, support: URL) {
+        func answer(_ status: String, _ message: String, _ snapshot: String? = nil) {
+            withStorage { _ in try? request.reply(.init(status: status, message: message, snapshot: snapshot), support: support) }
+        }
+        let root = URL(fileURLWithPath: request.projectRoot).standardizedFileURL.resolvingSymlinksInPath().path
+        guard let disk, !disk.paused, let project = disk.project(containing: root), project.excluded != true else {
+            answer("denied", "수집을 허용한 프로젝트가 아니거나 수집이 일시정지되어 있습니다."); return
+        }
+        guard project.wikiEnabled else { answer("denied", Self.wikiOff); return }
+        let id = ProjectIdentity.projectId(root: project.root)
+        let waiting = cards.filter { $0.session.projectId == id && $0.session.unsnappedCount > 0 }
+        guard let anchor = waiting.first(where: { $0.id == selection }) ?? waiting.first else {
+            answer(SnapStatus.noop.rawValue, "새로운 내용 없음"); return
+        }
+        snap(cards: waiting, anchor: anchor, projectWide: waiting.count > 1) { status, summary, snapshot in
+            answer(status, summary, snapshot)
         }
     }
 
@@ -456,9 +496,11 @@ final class PanelModel: ObservableObject {
         policy.project(containing: card.session.projectRoot)?.wikiEnabled ?? true
     }
 
-    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool) {
-        guard !busy else { return }
-        guard wikiEnabled(card) else { message = Self.wikiOff; return }
+    /// `completion` (status, summary, snapshot id) runs once the ledger outcome is known, before the animation ends.
+    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool,
+                      completion: ((String, String, String?) -> Void)? = nil) {
+        guard !busy else { completion?(SnapStatus.failed.rawValue, "다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도하세요.", nil); return }
+        guard wikiEnabled(card) else { message = Self.wikiOff; completion?("denied", Self.wikiOff, nil); return }
         let sessionKeys = Set(cards.map(\.id))
         selection = card.id
         detail = nil
@@ -477,9 +519,11 @@ final class PanelModel: ObservableObject {
         run { engine in
             var playback = initial
             let summary: String
+            var snapshot: String?
             do {
                 guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
                 let result = try ledger.snap(projectId: card.session.projectId, sessionKeys: Array(sessionKeys))
+                snapshot = result.snapId
                 playback.finish(result, ledger: ledger, at: ProcessInfo.processInfo.systemUptime)
                 switch playback.outcome {
                 case .verified:
@@ -504,8 +548,10 @@ final class PanelModel: ObservableObject {
                 summary = "저장 실패 · " + error.localizedDescription
             }
             let final = playback
+            let saved = snapshot
             DispatchQueue.main.async {
                 self.sequence = final
+                completion?((final.outcome ?? .failed).rawValue, summary, saved)
                 if final.outcome == .waiting {
                     self.waitingNotice = (card.session.projectId, summary)
                     self.message = summary
