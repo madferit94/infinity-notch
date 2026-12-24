@@ -73,7 +73,9 @@ The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add de
 The quickest way is one terminal line. Look at the preview first; the same command with `--yes` applies it.
 
 ```sh
-INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"    # appears once the app has run
+# A fixed path that appears once the app installed by install-local.sh has run.
+# (With only the development bundle, use build/InfinityNotch.app/Contents/MacOS/inotch.)
+INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"
 "$INOTCH" connect /path/to/project --metadata-only          # preview: shows what would be written, writes nothing
 "$INOTCH" connect /path/to/project --metadata-only --yes    # allow the project + install Codex and Claude Code hooks
 "$INOTCH" disconnect /path/to/project --yes                 # remove the hooks and the permission (saved records stay)

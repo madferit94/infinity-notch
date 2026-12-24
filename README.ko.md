@@ -63,7 +63,9 @@ open -g build/InfinityNotch.app
 가장 빠른 길은 터미널 한 줄입니다. 먼저 미리보기를 보고, 같은 명령에 `--yes`를 붙이면 적용됩니다.
 
 ```sh
-INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"    # 앱을 한 번 실행하면 생깁니다
+# install-local.sh로 설치한 앱을 한 번 실행하면 생기는 고정 경로입니다.
+# (개발용 번들만 쓴다면 build/InfinityNotch.app/Contents/MacOS/inotch 를 쓰세요.)
+INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"
 "$INOTCH" connect /path/to/project --metadata-only          # 미리보기: 무엇을 쓸지 보여 주고 아무것도 쓰지 않음
 "$INOTCH" connect /path/to/project --metadata-only --yes    # 프로젝트 허용 + Codex·Claude Code 훅 설치
 "$INOTCH" disconnect /path/to/project --yes                 # 훅과 허용을 거둠(저장된 기록은 그대로)
