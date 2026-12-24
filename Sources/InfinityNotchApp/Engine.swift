@@ -402,6 +402,9 @@ final class PanelModel: ObservableObject {
         withStorage { [weak self] engine in
             let support = engine.paths.support
             let request = SnapRequest.pending(support: support).first
+            // `claude -p …; inotch snap`: the last hook may have written its record a moment before the request.
+            // Take those records into the ledger first; the request is served on the next poll.
+            let undrained = request != nil && !engine.paths.spool.pending().isEmpty
             // The policy on disk decides, not the copy the panel last displayed.
             let disk = request == nil ? nil : try? Policy.current(at: engine.paths.policy)
             DispatchQueue.main.async {
@@ -409,6 +412,7 @@ final class PanelModel: ObservableObject {
                 self.checkingRequests = false
                 guard let request else { return }
                 guard self.ready, !self.busy, !self.processing, self.sequence == nil else { return }   // retried on the next poll
+                if undrained { self.run { _ in nil }; return }
                 self.serve(request, policy: disk, support: support)
             }
         }

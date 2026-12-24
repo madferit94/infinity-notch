@@ -69,9 +69,12 @@ public extension BrainGraph {
     func addingFiles(_ history: [FileHistory], root: String, permits: (String) -> Bool) -> BrainGraph {
         var nodes = nodes, links = links
         var known = Set(nodes.map(\.id))
-        for file in history.prefix(Self.fileLimit) {
+        // Filter before limiting: newer files of a session the reader may not see must not use up the limit.
+        let visible = history.compactMap { file -> (file: FileHistory, allowed: [FileHistory.Change])? in
             let allowed = file.changes.filter { permits($0.sessionKey) }
-            guard !allowed.isEmpty else { continue }
+            return allowed.isEmpty ? nil : (file, allowed)
+        }
+        for (file, allowed) in visible.prefix(Self.fileLimit) {
             let id = "file/" + file.path, shown = FileHistory.display(file.path, root: root)
             let sessions = Set(allowed.map(\.sessionKey)).count
             nodes.append(.init(id: id, kind: "file", label: shown,

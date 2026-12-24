@@ -2253,6 +2253,9 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(first.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)   // read once
     second.cancel(support: support)
     #expect(SnapRequest.pending(support: support, now: now).isEmpty)
+    try second.reply(.init(status: "verified", message: "개발용 예시(MOCK)"), support: support)   // the terminal gave up: no orphan reply
+    #expect(second.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     #expect(!SnapRequest.Reply(status: "denied", message: "").succeeded)
 }
 
@@ -2285,6 +2288,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let hints = report.lines(for: root).filter { $0.contains("세션 시작만") }
     #expect(hints.count == 1 && hints[0].hasPrefix("Codex") && hints[0].contains("/hooks"))
     try add(.codex, .turnStopped, .hook, 5)
+    #expect(try ReceptionReport.readReceipts(store.db).allSatisfy { $0.silentHint == nil })
+    // Trust lost again later (a changed hook command): a new session start with nothing after it brings the hint back.
+    try add(.codex, .sessionStarted, .hook, 6)
+    #expect(try ReceptionReport.readReceipts(store.db).compactMap(\.silentHint).count == 1)
+    try add(.codex, .toolCompleted, .hook, 7)
     #expect(try ReceptionReport.readReceipts(store.db).allSatisfy { $0.silentHint == nil })
 }
 
@@ -2358,6 +2366,16 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let filtered = empty.addingFiles(history, root: "/MOCK_Project") { $0 != "codex:MOCK_c" }
     #expect(filtered.nodes.filter { $0.kind == "file" }.map(\.label) == ["todo.py", far])
     #expect(!filtered.nodes.contains { $0.id == "session/codex:MOCK_c" })
+
+    // The limit counts files the reader may see: newer files of an excluded session must not use it up.
+    let crowd = (0..<BrainGraph.fileLimit).map { n in
+        FileHistory(path: "/MOCK_Project/hidden-\(n).md", changes: [
+            .init(deliveryId: "MOCK-hidden-\(n)", sessionKey: "codex:MOCK_hidden", sessionId: "MOCK_hidden", tool: "Edit",
+                  agent: .codex, timestamp: Date(timeIntervalSince1970: 900), mock: true)])
+    }
+    let crowded = empty.addingFiles(crowd + history, root: "/MOCK_Project") { $0 != "codex:MOCK_hidden" }
+    #expect(crowded.nodes.filter { $0.kind == "file" }.map(\.label) == ["docs/note.md", "todo.py", far])
+    #expect(empty.addingFiles(crowd + history, root: "/MOCK_Project") { _ in true }.nodes.filter { $0.kind == "file" }.count == BrainGraph.fileLimit)
 
     let pages = f.brain.appendingPathComponent("wiki/projects")
     let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
@@ -2510,6 +2528,14 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(try call(server, "brain_source", ["snapshot": saved.snapId]).text.hasPrefix("invalid_arguments"))
     #expect(try call(server, "brain_source", ["snapshot": "s_MOCK_none", "id": citation]).text.hasPrefix("snapshot_not_found"))
     #expect(try call(server, "brain_search", ["query": 3]).failed)
+
+    // A newer snapshot that never verified must not hide the latest verified handoff ("비우면 최신").
+    try store.db.run("INSERT INTO snapshots(snap_id,project_id,kind,status,gen_dir,manifest_sha,created_at) VALUES (?,?,?,?,?,?,?)",
+                     [.text("s_MOCK_unverified"), .text(project), .text("quick"), .text("failed"), .text("MOCK-none"), .text("-"),
+                      .text(ISOTime.string(Date()))])
+    let latest = try call(server, "brain_handoff")
+    #expect(!latest.failed && latest.text.contains("# 작업 인계") && latest.text.contains("외부 의존성 없음"))
+    #expect(try body(call(server, "brain_status").text)["snapshot"] as? String == saved.snapId)
 
     // Registered once for every folder (no project id): the project is the one containing the starting folder.
     let shared = BrainMCP.server(paths: paths, cwd: real, expectedProject: nil, version: "0")

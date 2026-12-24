@@ -94,7 +94,8 @@ case "snap":
         let request = try SnapRequest.submit(projectRoot: project.root, support: paths.support)
         guard let reply = request.awaitReply(support: paths.support, timeout: wait) else {
             request.cancel(support: paths.support)
-            fputs("응답이 없습니다. Infinity Notch 앱이 실행 중인지 확인하세요.\n", stderr); exit(2)
+            fputs("\(Int(wait))초 안에 응답을 받지 못했습니다. Infinity Notch 앱이 꺼져 있거나, 저장이 아직 진행 중일 수 있습니다. "
+                  + "앱을 확인한 뒤 다시 실행하세요(이미 저장됐다면 \"새로운 내용 없음\"으로 나옵니다).\n", stderr); exit(2)
         }
         print(reply.message)
         if let snapshot = reply.snapshot { print("snapshot " + snapshot) }
@@ -195,12 +196,9 @@ case "hooks":
         fputs("inotch hooks status|plan|install|remove --agent codex|claude --project /absolute/project\n", stderr); exit(64)
     }
     guard let executable = HookInstaller.currentExecutablePath() else { fputs("실행 파일 경로를 확인할 수 없습니다.\n", stderr); exit(1) }
-    // Hook commands name a fixed link in the app's data folder; only `install` points it at this executable.
-    if args[1] == "install" {
-        do { try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable) }
-        catch { fputs("수신기 연결 파일을 만들 수 없습니다 · \(error)\n", stderr); exit(1) }
-    }
-    let installer = HookInstaller(support: paths.support, helper: HookInstaller.stableHelperPath(support: paths.support))
+    // Hook commands name a fixed link in the app's data folder, which the running app keeps pointed at itself.
+    let stable = HookInstaller.stableHelperPath(support: paths.support)
+    let installer = HookInstaller(support: paths.support, helper: stable)
     do {
         switch args[1] {
         case "status":
@@ -211,8 +209,15 @@ case "hooks":
             let plan = try installer.plan(agent, project: args[5])
             print("\(agent.title) · \(plan.path) · \(plan.existed ? "기존 파일 수정(백업)" : "새 파일") · 이벤트 \(plan.addedEvents.count)종 · 기존 훅 그룹 \(plan.preservedHookGroups)개 유지")
             if args[1] == "plan" { print(String(decoding: plan.after, as: UTF8.self), terminator: "") }
-            else if plan.alreadyInstalled { print("이미 설치됨 · 변경 없음") }
-            else { try installer.apply(plan); print("설치 완료 · " + agent.trustStep) }
+            else {
+                // Every project's hooks share the link. Create it only when nothing usable is there, and only now that
+                // the project is known to be valid: a failed or repeated install must not re-point the others.
+                if !FileManager.default.isExecutableFile(atPath: stable) {
+                    try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
+                }
+                if plan.alreadyInstalled { print("이미 설치됨 · 변경 없음") }
+                else { try installer.apply(plan); print("설치 완료 · " + agent.trustStep) }
+            }
         default:
             try installer.remove(agent, project: args[5]); print("\(agent.title) 훅 제거 완료")
         }

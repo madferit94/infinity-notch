@@ -190,8 +190,11 @@ public enum BrainMCP {
             guard !missing else { throw ContextError.snapshotMissing }
             return try json(coordinator().context(project: scope, policy: policy, snapshot: snapshot, citation: id))
         case "brain_handoff":
-            let snapshot = try text("snapshot")
-            guard !missing, let document = try coordinator().verifiedHandoff(project: scope, policy: policy, snapshot: snapshot) else {
+            guard !missing else { throw ContextError.snapshotMissing }
+            let reader = try coordinator()
+            // Without an id this is the latest verified snapshot, even while a newer one has not verified.
+            let wanted = try text("snapshot") ?? reader.context(project: scope, policy: policy, statusOnly: true).snapshot
+            guard let wanted, let document = try reader.verifiedHandoff(project: scope, policy: policy, snapshot: wanted) else {
                 throw ContextError.snapshotMissing
             }
             return (document.includesMock ? "개발용 예시(MOCK) 인계입니다. " : "") + notice + "\n\n" + document.text

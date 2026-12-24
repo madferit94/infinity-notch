@@ -69,7 +69,9 @@ public struct SnapRequest: Codable, Equatable, Sendable {
     }
 
     /// The reply is written before the request disappears, so a waiting terminal never sees neither.
+    /// A terminal that gave up has removed its request; answering it would only leave a file nobody reads.
     public func reply(_ reply: Reply, support: URL) throws {
+        guard FileManager.default.fileExists(atPath: Self.requestURL(id, support: support).path) else { return }
         try AtomicFile.write(try Self.coder.0.encode(reply), to: Self.replyURL(id, support: support), permissions: 0o600)
         try? FileManager.default.removeItem(at: Self.requestURL(id, support: support))
     }

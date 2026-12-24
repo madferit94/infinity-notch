@@ -7,7 +7,8 @@ public struct ReceptionReport {
         public let provider: AgentType
         public let origin: EventOrigin
         public let lastReceived: Date?
-        /// False when only session start/end arrived: the agent is running but its other hooks are not.
+        /// False when nothing but session start/end has arrived since the latest session start: the agent is running
+        /// but its other hooks are not (or the session has not been given a request yet).
         public var activity = true
 
         /// Codex trusts each hook separately; with only SessionStart trusted nothing else is delivered.
@@ -62,7 +63,8 @@ public struct ReceptionReport {
         let last = columns.contains { $0.str("name") == "last_received" } ? "MAX(l.last_received)" : "NULL"
         var sql = """
             SELECT e.project_id, s.agent_type AS provider, e.origin, MAX(e.ts) AS received,
-                   MAX(e.event_type NOT IN ('session.started','session.ended')) AS activity
+                   coalesce(MAX(CASE WHEN e.event_type NOT IN ('session.started','session.ended') THEN e.ts END)
+                            >= coalesce(MAX(CASE WHEN e.event_type='session.started' THEN e.ts END), ''), 0) AS activity
             FROM events e JOIN sessions s USING(session_key) GROUP BY e.project_id, s.agent_type, e.origin
             """
         if !columns.isEmpty {
