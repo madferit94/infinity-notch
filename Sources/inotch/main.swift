@@ -47,6 +47,7 @@ let usage = """
     inotch — Infinity Notch의 터미널 도구 (앱이 켜져 있어야 스냅·수신이 반영됩니다)
 
     살펴보기
+      inotch status                         프로젝트마다 쌓인 결정·남은 작업·세션·저장 안 한 기록 수를 보여 줍니다
       inotch doctor                         허용한 프로젝트, 마지막 수신, 거절된 입력을 보여 줍니다
       inotch project list                   허용한 프로젝트와 설정을 보여 줍니다
 
@@ -374,6 +375,26 @@ case "hooks":
         }
     } catch {
         fputs("훅 작업 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
+    }
+case "status":
+    // inotch status   What the brain holds for each allowed project (counts only).
+    do {
+        let all = try ProjectStatus.load(paths: paths)
+        if all.isEmpty { print("허용된 프로젝트가 없습니다. inotch connect <폴더> 로 연결하세요.") }
+        let clock = DateFormatter()
+        clock.dateFormat = "yyyy-MM-dd HH:mm"
+        for status in all {
+            print(URL(fileURLWithPath: status.root).lastPathComponent.precomposedStringWithCanonicalMapping + " · " + status.root.precomposedStringWithCanonicalMapping)
+            print("  " + status.summary)
+            if let last = status.lastSnap {
+                print("  마지막 스냅 \(clock.string(from: last)) · 검증된 스냅 \(status.snapshots)개")
+                if let slug = status.slug { print("  위키 " + paths.brain.appendingPathComponent("wiki/projects/\(slug).md").path) }
+            } else {
+                print("  아직 스냅한 적이 없습니다" + (status.sessions == 0 ? " · 수신한 세션도 없습니다(inotch doctor로 확인)" : ""))
+            }
+        }
+    } catch {
+        fputs("상태를 읽을 수 없습니다 · Brain 경로와 정책 파일을 확인하세요(inotch doctor).\n", stderr); exit(1)
     }
 case "doctor":
     let report = ReceptionReport.load(paths: paths)

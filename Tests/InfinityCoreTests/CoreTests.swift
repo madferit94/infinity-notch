@@ -2892,3 +2892,49 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(a.projectId == b.projectId && a.projectId == ProjectIdentity.projectId(root: root))
     #expect(Array(a.projectRoot.unicodeScalars) == Array(b.projectRoot.unicodeScalars))
 }
+
+@Test func projectStatusCountsWhatTheBrainHolds() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("Support"), root = f.dir.appendingPathComponent("MOCK project")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    let real = root.resolvingSymlinksInPath().path, project = ProjectIdentity.projectId(root: real)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    try Policy(projects: [Policy.Project(root: real), Policy.Project(root: "/MOCK/never-seen")]).save(to: paths.policy)
+
+    // No ledger yet: every allowed project is listed with zeros.
+    var all = try ProjectStatus.load(paths: paths)
+    #expect(all.map(\.root) == [real, "/MOCK/never-seen"] && all.allSatisfy { $0.sessions == 0 && $0.lastSnap == nil && $0.snapshots == 0 })
+    #expect(all[0].summary == "결정 0 · 남은 작업 0 · 세션 0 · 저장 안 한 기록 없음")
+
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let snap = SnapCoordinator(store: store, brain: f.brain)
+    var n = 0.0
+    func say(_ text: String, session: String = "MOCK_local", type: EventType = .promptSubmitted, claim: Bool = false) throws {
+        n += 1
+        var e = f.event(text, at: 10 + n)
+        e.projectRoot = real; e.projectId = project; e.sessionId = session; e.providerKeys = ["n": String(n)]
+        if type == .turnStopped { e.eventType = .turnStopped; e.payload = ["last_assistant_message": text]; e.verification = .agentClaim }
+        try store.insert(e)
+    }
+    try say("[결정 store] 개발용 예시(MOCK) JSON 파일 이유: 의존성 없음")
+    try say("배포는 금요일에 하기로 했어요. 이유는 주말 전에 확인하기 위해서입니다.")
+    try say("[할일 a] 개발용 예시(MOCK) 첫 작업\n[할일 b] 둘째 작업\n[할일 c] 셋째 작업")
+    try say("[완료 a]")
+    try say("[완료 b]", session: "MOCK_other", type: .turnStopped)
+    #expect(try snap.snap(projectId: project).status == .verified)
+    try say("개발용 예시(MOCK) 아직 저장하지 않은 요청")
+    var lifecycle = f.event(at: 99)
+    lifecycle.projectRoot = real; lifecycle.projectId = project; lifecycle.eventType = .sessionEnded; lifecycle.payload = [:]
+    lifecycle.providerKeys = ["end": "1"]
+    try store.insert(lifecycle)
+
+    all = try ProjectStatus.load(paths: paths)
+    let status = all[0]
+    #expect(status.decisions == 1 && status.candidates == 1)
+    #expect(status.openTodos == 1 && status.doneTodos == 1 && status.claimedTodos == 1)
+    #expect(status.sessions == 2 && status.snapshots == 1 && status.lastSnap != nil && status.slug != nil)
+    #expect(status.unsavedContent == 1)                              // the session end is not content
+    #expect(status.summary == "결정 1 · 검토할 후보 1 · 남은 작업 1 (완료 1, 완료 주장 1) · 세션 2 · 저장 안 한 기록 1건")
+    #expect(all[1].sessions == 0 && all[1].slug == nil)
+}
