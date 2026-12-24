@@ -142,6 +142,9 @@ final class NotchPanel: NSPanel {
 
 final class HoverHost: NSHostingView<PanelView> {
     var hover: ((Bool) -> Void)?
+    /// Development checks drive the panel themselves. The real pointer passing over the notch while a check runs
+    /// must not collapse or expand it (that made checks fail whenever the Mac was in use).
+    static var ignoresPointer = false
     private var tracking: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -151,7 +154,7 @@ final class HoverHost: NSHostingView<PanelView> {
         tracking = area
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { hover?(true) }
-    override func mouseExited(with event: NSEvent) { hover?(false) }
+    override func mouseEntered(with event: NSEvent) { if !Self.ignoresPointer { hover?(true) } }
+    override func mouseExited(with event: NSEvent) { if !Self.ignoresPointer { hover?(false) } }
 }
 

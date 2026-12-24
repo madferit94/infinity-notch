@@ -322,6 +322,7 @@ if !diagnosticFlags.isDisjoint(with: CommandLine.arguments),
     fputs("개발 검사에는 독립된 Brain 및 Support 절대경로가 필요합니다.\n", stderr)
     exit(64)
 }
+HoverHost.ignoresPointer = !diagnosticFlags.isDisjoint(with: CommandLine.arguments)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = Delegate()
