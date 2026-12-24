@@ -236,8 +236,15 @@ final class PanelModel: ObservableObject {
             do {
                 let message = try work(engine)
                 var received: [String: [String: Set<Stone>]] = [:]
+                var arrived: [CommonEvent] = []
                 let cards = try engine.refresh { event in
                     received[event.projectId, default: [:]][event.sessionKey, default: []].formUnion(Stone.triggered(by: event))
+                    arrived.append(event)
+                }
+                // The policy on disk decides whether these records schedule an auto snap, not the panel's copy.
+                let disk = arrived.isEmpty ? nil : try? Policy.current(at: engine.paths.policy)
+                let newRecords = arrived.map { event in
+                    (event, disk?.paused == false && disk?.project(containing: event.projectRoot)?.autoSnapEnabled == true)
                 }
                 var arrivals: [String: Set<Stone>] = [:]
                 for card in cards {
@@ -268,6 +275,8 @@ final class PanelModel: ObservableObject {
                         if !active.isEmpty { self.stonesActivated?(active) }
                     }
                     self.cards = cards
+                    let now = Date()
+                    for (event, enabled) in newRecords { self.autoSnap.received(event, enabled: enabled, now: now) }
                     if let prior = self.sequence, prior.outcome == .noop,
                        cards.contains(where: { $0.id == prior.session && $0.session.unsnappedCount > 0 }) {
                         self.sequenceTimer?.invalidate()
@@ -383,6 +392,7 @@ final class PanelModel: ObservableObject {
         pollPaseo()
         checkWindowPolicy()
         serveSnapRequests()
+        serveAutoSnap()
         guard ready, !busy, !polling, Date() >= retrySpoolAfter else { return }
         polling = true
         withStorage { [self] engine in
@@ -390,6 +400,30 @@ final class PanelModel: ObservableObject {
             DispatchQueue.main.async {
                 self.polling = false
                 if pending && !self.busy { self.run { _ in nil } }
+            }
+        }
+    }
+
+    // MARK: auto snap (per project, off by default)
+    private var autoSnap = AutoSnapSchedule()
+    private var checkingAutoSnap = false
+    private func serveAutoSnap() {
+        guard ready, !busy, !processing, sequence == nil, !autoSnap.isEmpty, !checkingAutoSnap else { return }
+        guard let session = autoSnap.next(now: Date()) else { return }
+        checkingAutoSnap = true
+        withStorage { [weak self] engine in
+            let disk = try? Policy.current(at: engine.paths.policy)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingAutoSnap = false
+                // The setting may have been turned off, or the session saved by hand, while it waited.
+                guard let disk, !disk.paused, let card = self.cards.first(where: { $0.id == session }),
+                      card.session.unsnappedContent > 0,
+                      disk.project(containing: card.session.projectRoot)?.autoSnapEnabled == true else { return }
+                guard self.ready, !self.busy, !self.processing, self.sequence == nil else {
+                    self.autoSnap.postpone(session, until: Date().addingTimeInterval(2)); return
+                }
+                self.snap(cards: [card], anchor: card, projectWide: false, label: "자동 스냅 · ")
             }
         }
     }
@@ -515,7 +549,7 @@ final class PanelModel: ObservableObject {
     }
 
     /// `completion` (status, summary, snapshot id) runs once the ledger outcome is known, before the animation ends.
-    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool,
+    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool, label: String = "",
                       completion: ((String, String, String?) -> Void)? = nil) {
         guard !busy else { completion?(SnapStatus.failed.rawValue, "다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도하세요.", nil); return }
         guard wikiEnabled(card) else { message = Self.wikiOff; completion?("denied", Self.wikiOff, nil); return }
@@ -550,7 +584,7 @@ final class PanelModel: ObservableObject {
                     let scope = projectWide ? "프로젝트 세션 \(sessionKeys.count)개 · " : ""
                     // Lifecycle-only records (a subagent or turn ending) are saved as sources but add no wiki line.
                     let items = result.newItems > 0 ? " · 새 항목 \(result.newItems)개" : " · 위키에 새로 쓴 항목 없음(기록만 보관)"
-                    summary = "위키 저장 완료 · " + scope + "기록 \(result.eventCount)건" + items + note + path
+                    summary = label + "위키 저장 완료 · " + scope + "기록 \(result.eventCount)건" + items + note + path
                 case .noop: summary = "새로운 내용 없음"
                 case .waiting:
                     let requested = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent

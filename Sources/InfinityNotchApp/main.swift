@@ -13,6 +13,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     var surfaces: [Surface] = []
     var actionWindow: SnapActionWindow?
+    /// The screen is locked or asleep: save as usual, but open no snap window and play no sound.
+    var screenHidden = false
     var panel: NotchPanel { surfaces[0].panel }
     var host: HoverHost { surfaces[0].host }
     var timer: Timer?
@@ -81,7 +83,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("--check-window-keys") { checkWindowKeys() }
         if CommandLine.arguments.contains("--check-reopen") { checkReopenedWorkflow() }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.model.poll() }
+        refreshScreenVisibility()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.refreshScreenVisibility()
+            self?.model.poll()
+        }
         if CommandLine.arguments.contains("--measure-mock") {
             measureMock()
         }

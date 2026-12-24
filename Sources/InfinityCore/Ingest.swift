@@ -19,6 +19,9 @@ public struct Policy: Codable, Equatable, Sendable {
         /// `false`: status view only. No event bodies, ledger rows, snaps or wiki pages for this project.
         public var wiki: Bool?
         public var wikiEnabled: Bool { wiki != false }
+        /// `true`: a session is snapped by itself a quiet moment after its agent stops a turn or ends. Off by default.
+        public var autoSnap: Bool?
+        public var autoSnapEnabled: Bool { autoSnap == true && wikiEnabled && excluded != true }
         public init(root: String, mode: SessionMode = .allSessions, textMode: TextMode = .scanned) {
             self.root = root; self.mode = mode; self.textMode = textMode
         }

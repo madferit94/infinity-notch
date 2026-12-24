@@ -87,7 +87,8 @@ struct PolicyView: View {
                     Text(project.excluded == true ? "수집 제외" :
                         (project.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") +
                         " · " + (project.mode == .allSessions ? "모든 세션" : "지정 세션") +
-                        (project.wikiEnabled ? "" : " · 위키 저장 꺼짐(상태 보기만)"))
+                        (project.wikiEnabled ? "" : " · 위키 저장 꺼짐(상태 보기만)") +
+                        (project.autoSnapEnabled ? " · 자동 스냅" : ""))
                     HStack {
                         Button("범위·텍스트 변경…") { configure(project) }
                         Button("내보내기…") { model.exportProject(projectRoot: project.root) }
@@ -102,6 +103,14 @@ struct PolicyView: View {
                                 }
                             }
                         }.help("끄면 요청·응답·명령을 저장하지 않고 세션 상태만 표시합니다. 스냅도 하지 않습니다.")
+                        Button(project.autoSnap == true ? "자동 스냅 끄기" : "자동 스냅 켜기") {
+                            model.updatePolicy { policy in
+                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
+                                    policy.projects[i].autoSnap = project.autoSnap == true ? nil : true
+                                }
+                            }
+                        }.disabled(!project.wikiEnabled || project.excluded == true)
+                         .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
                         Button(project.excluded == true ? "허용" : "제외") {
                             model.updatePolicy { policy in
                                 if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {

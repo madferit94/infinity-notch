@@ -2619,3 +2619,59 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
     }
 }
+
+@Test func autoSnapWaitsForAQuietMomentAfterAnAgentStops() throws {
+    let f = try Fixture()
+    func event(_ type: EventType, session: String = "MOCK_a") -> CommonEvent {
+        var e = f.event(at: 0)
+        e.eventType = type; e.sessionId = session
+        return e
+    }
+    let start = Date(timeIntervalSince1970: 1_000), settle = AutoSnapSchedule.settle
+    var schedule = AutoSnapSchedule()
+    #expect(schedule.isEmpty && schedule.next(now: start) == nil)
+
+    // Off (the default): nothing is ever scheduled.
+    schedule.received(event(.turnStopped), enabled: false, now: start)
+    #expect(schedule.isEmpty)
+
+    // A stopped turn is due only after the quiet moment.
+    schedule.received(event(.turnStopped), enabled: true, now: start)
+    #expect(schedule.next(now: start.addingTimeInterval(settle - 1)) == nil)
+    #expect(schedule.next(now: start.addingTimeInterval(settle)) == "codex:MOCK_a")
+    #expect(schedule.isEmpty)                                         // handed out once
+
+    // The user went on before the moment passed: not saved until the next stop.
+    schedule.received(event(.turnStopped), enabled: true, now: start)
+    schedule.received(event(.promptSubmitted), enabled: true, now: start.addingTimeInterval(5))
+    #expect(schedule.next(now: start.addingTimeInterval(settle * 3)) == nil)
+    schedule.received(event(.toolCompleted), enabled: true, now: start.addingTimeInterval(6))
+    schedule.received(event(.turnStopped), enabled: true, now: start.addingTimeInterval(30))
+    schedule.received(event(.subagentStopped), enabled: true, now: start.addingTimeInterval(31))   // a note, not new work
+    #expect(schedule.next(now: start.addingTimeInterval(30 + settle)) == "codex:MOCK_a")
+
+    // A session kept open by an orchestrator only stops turns; one that closes ends. Both count, longest wait first.
+    schedule.received(event(.sessionEnded, session: "MOCK_b"), enabled: true, now: start.addingTimeInterval(2))
+    schedule.received(event(.turnStopped, session: "MOCK_a"), enabled: true, now: start.addingTimeInterval(1))
+    #expect(schedule.next(now: start.addingTimeInterval(100)) == "codex:MOCK_a")
+    #expect(schedule.next(now: start.addingTimeInterval(100)) == "codex:MOCK_b")
+
+    // Turned off while waiting; put back when another save had just started.
+    schedule.received(event(.turnStopped), enabled: true, now: start)
+    schedule.received(event(.sessionEnded), enabled: false, now: start.addingTimeInterval(1))
+    #expect(schedule.isEmpty)
+    schedule.postpone("codex:MOCK_a", until: start.addingTimeInterval(2))
+    #expect(schedule.next(now: start.addingTimeInterval(1)) == nil && schedule.next(now: start.addingTimeInterval(2)) == "codex:MOCK_a")
+
+    // The setting: off unless asked for, and never while the project is excluded or its wiki is off.
+    var project = Policy.Project(root: "/MOCK")
+    #expect(!project.autoSnapEnabled)
+    project.autoSnap = true
+    #expect(project.autoSnapEnabled)
+    project.wiki = false
+    #expect(!project.autoSnapEnabled)
+    project.wiki = nil; project.excluded = true
+    #expect(!project.autoSnapEnabled)
+    let old = try JSONDecoder().decode(Policy.Project.self, from: Data(#"{"root":"/MOCK","mode":"all_sessions","textMode":"scanned"}"#.utf8))
+    #expect(old.autoSnap == nil && !old.autoSnapEnabled)              // files written before this setting still load
+}

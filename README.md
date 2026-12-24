@@ -29,6 +29,9 @@ context to the next agent.
   recorded; a file changed by a shell command only shows up as that command.) Every line links back to the event it
   came from. A short glove animation plays only after the save is verified on disk. The same snap can be asked for
   from a terminal with `inotch snap` while the app is running.
+- **Auto snap** (optional, off by default): turned on for a project, a session is snapped by itself once its agent has
+  finished a turn or ended and nothing new has arrived for 20 seconds. While the screen is locked or asleep the save
+  happens without the animation or sound.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
   decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry

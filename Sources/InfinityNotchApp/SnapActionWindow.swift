@@ -135,13 +135,16 @@ final class SnapActionWindow {
 
 extension Delegate {
     func installSnapAction() {
-        model.stonesActivated = { [weak self] stones in self?.sounds.activate(stones) }
+        model.stonesActivated = { [weak self] stones in
+            guard let self, !self.screenHidden else { return }
+            self.sounds.activate(stones)
+        }
         model.seatingSoundDuration = { [weak self] in self?.sounds.prepare(.seated)?.duration ?? 0 }
         model.actionChanged = { [weak self] sequence in
             guard let self else { return }
             if sequence.outcome != nil {
                 if self.actionWindow?.started == sequence.started { self.actionWindow?.finish(sequence) }
-            } else {
+            } else if !self.screenHidden {
                 self.sounds.prepare(.snap)
                 self.presentAction(sequence, rehearsal: false)
             }
