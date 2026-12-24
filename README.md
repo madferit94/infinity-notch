@@ -26,8 +26,9 @@ context to the next agent.
 - **Quick Snap** saves the new activity of a session (or a whole project) into a local wiki: requests, decisions with
   their reasons, commands that ran with their exit codes when the agent reports them, changed files and who changed them,
   a per-session summary, and the agent's own report marked as unverified. (Files changed with an editing tool are
-  recorded; a file changed by a shell command only shows up as that command.) Every line links back to the event it came from. A short glove animation plays only after the save is
-  verified on disk. The same snap can be asked for from a terminal with `inotch snap` while the app is running.
+  recorded; a file changed by a shell command only shows up as that command.) Every line links back to the event it
+  came from. A short glove animation plays only after the save is verified on disk. The same snap can be asked for
+  from a terminal with `inotch snap` while the app is running.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
   decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry
