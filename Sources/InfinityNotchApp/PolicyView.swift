@@ -83,42 +83,7 @@ struct PolicyView: View {
                 if model.policy.projects.isEmpty { CollectionNotice() }
                 ForEach(model.policy.projects, id: \.root) { project in
                     Divider()
-                    Text(project.root).font(.caption)
-                    Text(project.excluded == true ? "수집 제외" :
-                        (project.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") +
-                        " · " + (project.mode == .allSessions ? "모든 세션" : "지정 세션") +
-                        (project.wikiEnabled ? "" : " · 위키 저장 꺼짐(상태 보기만)") +
-                        (project.autoSnapEnabled ? " · 자동 스냅" : ""))
-                    HStack {
-                        Button("범위·텍스트 변경…") { configure(project) }
-                        Button("내보내기…") { model.exportProject(projectRoot: project.root) }
-                            .help("이 프로젝트의 위키·메모·인계 문서·스냅 세대·원본 이벤트를 선택한 폴더에 복사합니다. 원본은 바뀌지 않습니다.")
-                        Button("훅 설치·제거…") { model.manageHooks(projectRoot: project.root) }
-                            .disabled(project.excluded == true)
-                            .help("이 프로젝트에만 Codex·Claude Code 훅을 설치하거나 제거합니다. 설치 전 미리보기를 보여 줍니다.")
-                        Button(project.wikiEnabled ? "위키 저장 끄기" : "위키 저장 켜기") {
-                            model.updatePolicy { policy in
-                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
-                                    policy.projects[i].wiki = project.wikiEnabled ? false : nil
-                                }
-                            }
-                        }.help("끄면 요청·응답·명령을 저장하지 않고 세션 상태만 표시합니다. 스냅도 하지 않습니다.")
-                        Button(project.autoSnap == true ? "자동 스냅 끄기" : "자동 스냅 켜기") {
-                            model.updatePolicy { policy in
-                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
-                                    policy.projects[i].autoSnap = project.autoSnap == true ? nil : true
-                                }
-                            }
-                        }.disabled(!project.wikiEnabled || project.excluded == true)
-                         .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
-                        Button(project.excluded == true ? "허용" : "제외") {
-                            model.updatePolicy { policy in
-                                if let i = policy.projects.firstIndex(where: { $0.root == project.root }) {
-                                    policy.projects[i].excluded = project.excluded != true
-                                }
-                            }
-                        }
-                    }
+                    ProjectSettingsRow(model: model, project: project) { configure(project) }
                 }
                 Text(model.message).font(.caption)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -233,5 +198,47 @@ struct CollectionNotice: View {
         }
         .padding(8).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
         .accessibilityIdentifier("collection-notice")
+    }
+}
+
+/// One registered project in the settings list. Two rows of buttons: six in one row did not fit the 420 pt panel.
+struct ProjectSettingsRow: View {
+    @ObservedObject var model: PanelModel
+    let project: Policy.Project
+    let configure: () -> Void
+
+    private func update(_ edit: @escaping (inout Policy.Project) -> Void) {
+        let root = project.root
+        model.updatePolicy { policy in
+            if let i = policy.projects.firstIndex(where: { $0.root == root }) { edit(&policy.projects[i]) }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(project.root).font(.caption).lineLimit(2).truncationMode(.middle).help(project.root)
+            Text(project.excluded == true ? "수집 제외" :
+                (project.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") +
+                " · " + (project.mode == .allSessions ? "모든 세션" : "지정 세션") +
+                (project.wikiEnabled ? "" : " · 위키 저장 꺼짐(상태 보기만)") +
+                (project.autoSnapEnabled ? " · 자동 스냅" : ""))
+            HStack {
+                Button("범위·텍스트 변경…", action: configure)
+                Button("내보내기…") { model.exportProject(projectRoot: project.root) }
+                    .help("이 프로젝트의 위키·메모·인계 문서·스냅 세대·원본 이벤트를 선택한 폴더에 복사합니다. 원본은 바뀌지 않습니다.")
+                Button("훅 설치·제거…") { model.manageHooks(projectRoot: project.root) }
+                    .disabled(project.excluded == true)
+                    .help("이 프로젝트에만 Codex·Claude Code 훅을 설치하거나 제거합니다. 설치 전 미리보기를 보여 줍니다.")
+            }
+            HStack {
+                let wikiOn = project.wikiEnabled, autoOn = project.autoSnap == true, excluded = project.excluded == true
+                Button(wikiOn ? "위키 저장 끄기" : "위키 저장 켜기") { update { $0.wiki = wikiOn ? false : nil } }
+                    .help("끄면 요청·응답·명령을 저장하지 않고 세션 상태만 표시합니다. 스냅도 하지 않습니다.")
+                Button(autoOn ? "자동 스냅 끄기" : "자동 스냅 켜기") { update { $0.autoSnap = autoOn ? nil : true } }
+                    .disabled(!wikiOn || excluded)
+                    .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
+                Button(excluded ? "허용" : "제외") { update { $0.excluded = !excluded } }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

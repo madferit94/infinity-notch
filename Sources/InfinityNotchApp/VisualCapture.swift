@@ -233,6 +233,25 @@ struct VisualCapture {
     }
 
     /// Use AppKit backing for the live panel's native scroll and button controls.
+    /// System controls (buttons, toggles) are AppKit views, which ImageRenderer replaces with a placeholder.
+    /// Lay the view out in a real window at its fitting size and read that back instead.
+    private func hosted<V: View>(_ content: V, to file: URL) throws {
+        let host = NSHostingView(rootView: content.environment(\.colorScheme, .dark))
+        let size = host.fittingSize
+        let window = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        host.sizingOptions = []
+        window.contentView = host
+        host.frame.size = size
+        window.displayIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CocoaError(.coderInvalidValue) }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.coderInvalidValue) }
+        try data.write(to: file, options: .withoutOverwriting)
+    }
+
     private func panel(_ model: PanelModel, expanded: Bool, notched: Bool = true, to file: URL) throws {
         let geometry = sampleDisplay(notched: notched, expanded: expanded)
         let size = geometry.frame.size
@@ -291,6 +310,11 @@ struct VisualCapture {
         try panel(model, expanded: false, to: output.appendingPathComponent("notch.png"))
 
         try panel(model, expanded: false, notched: false, to: output.appendingPathComponent("virtual-notch.png"))
+        // The project row of the settings list at the panel's real content width, with every option switched on.
+        var row = Policy.Project(root: "/Users/MOCK/workspace/a-project-with-a-rather-long-folder-name/개발용-예시-MOCK")
+        row.autoSnap = true
+        try hosted(ProjectSettingsRow(model: model, project: row) {}.padding(12).frame(width: 420).background(Color(white: 0.11)),
+                   to: output.appendingPathComponent("settings-project-row.png"))
         try png(RailSheet(), to: output.appendingPathComponent("micro-states.png"))
 
         model.detail = try engine.sourceDetail(for: initial)

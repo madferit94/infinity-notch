@@ -239,8 +239,10 @@ def render(fallback=False):
             assert status == "noop"
     expected = {item["file"] for item in report["frames"]}
     expected.update(["stones.png", "stones-later.png", "reduced-stones.png", "reduced-stones-later.png",
-                     "panel.png", "gauntlet-four.png", "gauntlet-six.png", "gauntlet-contact.png", "sources-pending.png", "sources-verified.png", "notch.png", "virtual-notch.png", "micro-states.png", "snap-sequence.png"])
+                     "panel.png", "gauntlet-four.png", "gauntlet-six.png", "gauntlet-contact.png", "sources-pending.png", "sources-verified.png", "notch.png", "virtual-notch.png", "micro-states.png", "snap-sequence.png", "settings-project-row.png"])
     assert {p.name for p in frames.glob("*.png")} == expected
+    # The project row must keep the panel's width: a row of buttons too wide for it grows the rendered image.
+    assert struct.unpack(">II", (frames / "settings-project-row.png").read_bytes()[16:24])[0] == 840
     for name in expected:
         data = (frames / name).read_bytes()
         assert data[:8] == b"\x89PNG\r\n\x1a\n" and all(struct.unpack(">II", data[16:24])), name
