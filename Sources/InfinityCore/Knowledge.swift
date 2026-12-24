@@ -102,6 +102,20 @@ public enum MarkerParser {
         return out
     }
 
+    /// The one line a user sends to make an automatically found candidate a decision of their own:
+    /// `[결정 key] statement 이유: reason`. The key is only a suggestion; a topic name reads better.
+    public static func confirmation(of candidate: DecisionVersion) -> String {
+        confirmation(versionId: candidate.versionId, statement: candidate.statement, reason: candidate.reason)
+    }
+
+    public static func confirmation(versionId: String, statement: String, reason: String?) -> String {
+        func flat(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        // "v_3f2a1c…" → "d-3f2a1c": a valid marker key that differs per candidate.
+        let tail = versionId.firstIndex(of: "_").map { String(versionId[versionId.index(after: $0)...]) } ?? versionId
+        let key = "d-" + String(tail.filter(\.isHexDigit).prefix(6)).lowercased()
+        return "[결정 \(key)] " + flat(statement) + " 이유: " + flat(reason ?? "")
+    }
+
     public static func stripMarkers(_ text: String) -> String {
         text.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { parse(String($0)).isEmpty }
@@ -215,6 +229,21 @@ public enum DecisionResolver {
             }
             result.append(contentsOf: order.compactMap { versions[$0] })
         }
+        // A candidate found automatically is settled once the user states the same sentence as a decision of
+        // their own (see MarkerParser.confirmation). The explicit decision carries it from then on and also cites
+        // the sentence it was first found in; the candidate leaves the review list.
+        for index in result.indices where result[index].pendingReason != "semantic_inference"
+            && (result[index].status == .current || result[index].status == .superseded) {
+            let sentence = norm(result[index].statement)
+            for candidate in result where candidate.status == .pending && candidate.pendingReason == "semantic_inference"
+                && norm(candidate.statement) == sentence {
+                result[index].sources.append(contentsOf: candidate.sources.filter { !result[index].sources.contains($0) })
+            }
+        }
+        let settled = Set(result.filter { $0.pendingReason != "semantic_inference" && ($0.status == .current || $0.status == .superseded) }
+            .map { norm($0.statement) })
+        result.removeAll { $0.status == .pending && $0.pendingReason == "semantic_inference" && settled.contains(norm($0.statement)) }
+
         // Todos
         let todos = candidates.filter { ($0.kind == .todo || $0.kind == .todoDone) && $0.topicKey != nil }
         for (key, group) in Dictionary(grouping: todos, by: { $0.topicKey! }).sorted(by: { $0.key < $1.key }) {

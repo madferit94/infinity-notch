@@ -334,6 +334,15 @@ struct BrainHomeView: View {
                     if !entry.reason.isEmpty { Text("결정 이유   " + entry.reason).foregroundStyle(secondaryInk) }
                 }
             }
+            if entry.isInferredCandidate {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("이 후보를 결정으로 확정하려면 아래 한 줄을 이 프로젝트의 에이전트 대화에 직접 보내세요. 다음 스냅에서 결정으로 바뀝니다. 키(d-…)는 주제 이름으로 바꿔도 됩니다.")
+                        .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+                    Button { home.copyConfirmation(of: entry) } label: { Label("확정 문구 복사", systemImage: "checkmark.seal") }
+                        .buttonStyle(.bordered).accessibilityIdentifier("copy-confirmation")
+                    if !home.note.isEmpty { Text(home.note).font(.caption).foregroundStyle(cyan) }
+                }
+            }
             if !agents.isEmpty { BrainBranches(stone: stone, sessions: agents) }
             Label("근거 세션 " + String(agents.count) + "개", systemImage: "link").font(.headline)
             ForEach(entry.citations) { citationCard($0) }

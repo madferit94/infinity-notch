@@ -2675,3 +2675,61 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let old = try JSONDecoder().decode(Policy.Project.self, from: Data(#"{"root":"/MOCK","mode":"all_sessions","textMode":"scanned"}"#.utf8))
     #expect(old.autoSnap == nil && !old.autoSnapEnabled)              // files written before this setting still load
 }
+
+@Test func aCandidateBecomesADecisionWhenTheUserStatesItThemselves() throws {
+    let f = try Fixture()
+    // 1. A plain declaration: found automatically, waits for review.
+    let declared = f.event("저장은 JSON 파일로 유지하기로 했어요. 이유는 외부 의존성이 없어야 하기 때문입니다.", at: 10)
+    try f.store.insert(declared)
+    #expect(try f.save().status == .verified)
+    func versions() throws -> [[String: SQLValue]] {
+        try f.store.db.query("SELECT version_id,topic_key,statement,reason,status,pending_reason,sources_json FROM decision_versions WHERE kind='decision' AND computed_in_snap=(SELECT snap_id FROM snapshots ORDER BY rowid DESC LIMIT 1)")
+    }
+    let before = try versions()
+    #expect(before.count == 1 && before[0].str("pending_reason") == "semantic_inference" && before[0].str("status") == "pending")
+    let pages = f.brain.appendingPathComponent("wiki/projects")
+    func page() throws -> String {
+        let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
+        return try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
+    }
+    #expect(try page().contains("## 자동 추출한 결정 후보 (검토 대기)\n확정하려면"))
+
+    // 2. The line the app offers to copy, sent by the user.
+    let candidate = DecisionVersion(versionId: try #require(before[0].str("version_id")), kind: "decision", topicKey: "",
+                                    statement: try #require(before[0].str("statement")), reason: before[0].str("reason"),
+                                    status: .pending, supersededBy: nil, pendingReason: "semantic_inference",
+                                    firstTs: Date(timeIntervalSince1970: 10), sources: [], isMock: true)
+    let line = MarkerParser.confirmation(of: candidate)
+    #expect(line.hasPrefix("[결정 d-") && line.hasSuffix("] 저장은 JSON 파일로 유지하기로 했어요 이유: 외부 의존성이 없어야 하기 때문입니다"))
+    #expect(!line.contains("\n"))
+    let parsed = try #require(MarkerParser.parse(line).first)
+    #expect(parsed.kind == .decision && parsed.statement == "저장은 JSON 파일로 유지하기로 했어요" && parsed.reason == "외부 의존성이 없어야 하기 때문입니다")
+
+    // An agent repeating the line settles nothing: only the user's own statement does.
+    var claim = f.event(at: 20)
+    claim.eventType = .turnStopped; claim.verification = .agentClaim
+    claim.payload = ["last_assistant_message": line]; claim.providerKeys = ["turn": "1"]
+    try f.store.insert(claim)
+    #expect(try f.save().status == .verified)
+    #expect(try versions().contains { $0.str("pending_reason") == "semantic_inference" })
+    #expect(try page().contains("자동 추출한 결정 후보"))
+
+    var confirm = f.event(line, at: 30)
+    confirm.providerKeys = ["prompt_id": "confirm"]
+    try f.store.insert(confirm)
+    #expect(try f.save().status == .verified)
+    let after = try versions()
+    let current = try #require(after.first { $0.str("status") == "current" })
+    #expect(current.str("topic_key") == parsed.key && current.str("reason") == "외부 의존성이 없어야 하기 때문입니다")
+    #expect(!after.contains { $0.str("pending_reason") == "semantic_inference" })     // the candidate is settled
+    // The decision cites the confirmation, the sentence it was first found in, and the agent's earlier repetition.
+    let sources = try JSONDecoder().decode([String].self, from: Data((current.str("sources_json") ?? "[]").utf8))
+    #expect(Set(sources) == [confirm.deliveryId, declared.deliveryId, claim.deliveryId] && sources.count == 3)
+    let text = try page()
+    #expect(text.contains("- **현재**: 저장은 JSON 파일로 유지하기로 했어요 · 이유: 외부 의존성이 없어야 하기 때문입니다") && !text.contains("자동 추출한 결정 후보"))
+
+    // A candidate without a reason gets a line that still needs one: sent as is, it stays a proposal.
+    let bare = MarkerParser.confirmation(of: DecisionVersion(versionId: "v_0a1b2c3d4e", kind: "decision", topicKey: "", statement: "배포는\n금요일에 하기로 했어요",
+        reason: nil, status: .pending, supersededBy: nil, pendingReason: "semantic_inference", firstTs: Date(), sources: [], isMock: true))
+    #expect(bare == "[결정 d-0a1b2c] 배포는 금요일에 하기로 했어요 이유: ")
+}

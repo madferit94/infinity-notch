@@ -36,6 +36,10 @@ context to the next agent.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
   decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry
   source ids and are labelled as reference material, not instructions.
+- **Confirming a decision candidate.** A sentence said on its own, such as "we decided to … because …", is picked up as a
+  candidate and waits for review. In the second brain window the candidate screen offers **확정 문구 복사**: send the
+  copied line (`[결정 key] sentence 이유: reason`) to an agent yourself and the next snap makes it a decision. An agent
+  repeating the line does not confirm it.
 - **Second brain window** to browse a project's gems, decisions, sources and a relation graph (⌘W closes, ⌘M minimizes).
   The graph links decisions and tasks to the sessions they came from, and changed files to the sessions that changed
   them. A file that several agents edited shows up as the link between their sessions.

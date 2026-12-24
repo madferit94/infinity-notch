@@ -87,6 +87,7 @@ public enum Renderer {
         }
         if !candidates.isEmpty {
             s += "\n## 자동 추출한 결정 후보 (검토 대기)\n"
+            s += "확정하려면 같은 문장을 `[결정 키] 문장 이유: 이유` 형식의 한 줄로 에이전트 대화에 직접 보내세요. 다음 스냅에서 결정으로 바뀝니다.\n\n"
             for d in candidates.sorted(by: { ($0.firstTs, $0.versionId) > ($1.firstTs, $1.versionId) }) {
                 let reason = d.reason.map { " · 이유: " + quote($0) } ?? ""
                 s += "- \(quote(d.statement))\(reason) · \(src(d.sources, v))\(mockTag(d.isMock))\n"
