@@ -25,6 +25,8 @@ final class Engine {
         writer = fd
         acquired = true
         coordinator = snap
+        // The ontology's definitions live next to the wiki, readable without the app (schema.yaml, rules.yaml).
+        try? Ontology.publishFiles(brain: paths.brain)
         // The app that holds the ledger keeps the hooks' fixed link pointed at its own receiver, so moving or
         // rebuilding the app never changes a hook command.
         if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch").path,

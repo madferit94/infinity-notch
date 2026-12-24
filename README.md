@@ -112,10 +112,28 @@ The app points that link at itself when it starts, so moving or rebuilding the a
 2. Run once the command from **MCP 연결 명령 복사** on that screen (or `inotch mcp setup` in the project folder).
    Claude Code registers it for that project only; Codex registers it in the user configuration and it reads only the
    project of the folder it is started in.
-3. The agent gets five tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`.
-   `brain_activity` returns what each session did and the change history of each file (which session of which agent
-   changed it). All are read-only, and turning reading off makes an already running server refuse from the next call.
-   What an agent reads may become part of the conversation of the model you use.
+3. The agent gets six tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`,
+   `brain_related`. `brain_activity` returns what each session did and the change history of each file;
+   `brain_related` returns what is related to what (the ontology). All are read-only, and turning reading off makes an
+   already running server refuse from the next call. What an agent reads may become part of the conversation of the
+   model you use.
+
+### Ontology
+
+The kinds of things in the brain and their relations have one definition. It lives in
+`~/InfinityBrain/ontology/schema.yaml` (object types with properties and actions, and the pairs of types each relation
+may connect) and `rules.yaml` (six rules), readable without the app.
+
+- Objects: project, agent (orchestrators included), session, task, decision, changed file, evidence record
+- Relations: belongs to · performs · produces · references · validates · supersedes · delegated to
+- Rules: no relation to an object that does not exist; none between types the schema does not allow; a fact without a
+  source is not marked recorded; no success without a run record; a changed decision is kept and linked by
+  "supersedes"; anything unconfirmed is marked for review
+
+`inotch ontology` in a project folder prints that project's object and relation counts, what waits for confirmation
+and the result of the rule check (`--json` for everything, `schema` and `rules` for the definitions). Relation types
+the brief names but nothing records yet (uses, depends_on, contradicts, related_to) are listed in the schema as not
+recorded.
 
 ## Privacy
 
@@ -131,7 +149,7 @@ The app points that link at itself when it starts, so moving or rebuilding the a
 
 ```
 Sources/InfinityCore      event model, policy gate, SQLite ledger, snap transaction, wiki renderer, hook installer
-Sources/inotch            hook receiver and CLI (ingest, hooks, project, snap, doctor, context, mcp, pause/resume)
+Sources/inotch            hook receiver and CLI (connect, status, snap, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
 Sources/InfinityNotchApp  AppKit/SwiftUI notch panel, second brain window, snap animation
 Tests/InfinityCoreTests   Swift Testing suite
 scripts/                  build, bundle and GUI check scripts (checks run against isolated folders under build/)

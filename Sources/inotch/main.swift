@@ -68,6 +68,7 @@ let usage = """
       inotch snap [--project <폴더>] [--wait 초]
                                             새 기록을 위키에 저장합니다 (앱의 Quick Snap과 같음)
       inotch mcp setup                      에이전트가 위키를 직접 조회하게 하는 등록 명령을 보여 줍니다
+      inotch ontology [check] [--json]      이 프로젝트의 객체·관계와 규칙 검사 결과 (schema, rules: 정의 보기)
       inotch context status|search|source|handoff|questions --expect-project <id> …
                                             이전 결정·원문·인계 문서를 읽습니다 (프로젝트 폴더 안에서, 읽기 허용 필요)
 
@@ -375,6 +376,42 @@ case "hooks":
         }
     } catch {
         fputs("훅 작업 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
+    }
+case "ontology":
+    // inotch ontology schema | rules          the definitions (no project needed)
+    // inotch ontology [check] [--json]        this project's objects and relations (project folder, read permission)
+    switch args.dropFirst().first {
+    case "schema": print(Ontology.schemaYAML, terminator: "")
+    case "rules": print(Ontology.rulesYAML, terminator: "")
+    default:
+        let options = Array(args.dropFirst())
+        guard options.allSatisfy({ ["check", "--json"].contains($0) }) else {
+            fputs("inotch ontology schema | rules | [check] [--json]\n", stderr); exit(64)
+        }
+        do {
+            let graph = try BrainMCP.ontology(paths: paths, cwd: FileManager.default.currentDirectoryPath)
+            let violations = graph.validate()
+            if options.contains("--json") {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                print(String(decoding: try encoder.encode(graph), as: UTF8.self))
+            } else {
+                let counts = graph.counts
+                func line(_ values: [String: Int], order: [String]) -> String {
+                    order.compactMap { name in values[name].map { "\(name) \($0)" } }.joined(separator: " · ")
+                }
+                print("객체 · " + (graph.objects.isEmpty ? "없음(아직 스냅한 기록이 없습니다)" : line(counts.objects, order: Ontology.ObjectType.allCases.map(\.rawValue))))
+                print("관계 · " + (graph.relations.isEmpty ? "없음" : line(counts.relations, order: Ontology.RelationType.allCases.map(\.rawValue))))
+                let waiting = graph.objects.filter(\.review)
+                print("확인을 기다리는 항목 · \(waiting.count)개")
+                for object in waiting { print("  \(object.type) · \(object.label)" + (object.properties["pending_reason"].map { " (\($0))" } ?? "")) }
+                print("규칙 위반 · \(violations.count)건" + (violations.isEmpty ? " (규칙 \(Ontology.rules.count)개 모두 통과)" : ""))
+            }
+            for violation in violations { fputs("  \(violation.rule) · \(violation.subject) · \(violation.message)\n", stderr) }
+            exit(violations.isEmpty ? 0 : 1)
+        } catch {
+            fputs(BrainMCP.explain(error as? ContextError ?? .integrity) + "\n", stderr); exit(1)
+        }
     }
 case "status":
     // inotch status   What the brain holds for each allowed project (counts only).

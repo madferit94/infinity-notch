@@ -49,7 +49,7 @@ public enum Ontology {
         case .decision: return .init(meaning: "이유와 함께 남긴 결정, 또는 검토를 기다리는 결정 후보",
                                      properties: ["statement", "reason", "status", "pending_reason"],
                                      actions: ["같은 키로 다시 말해 바꾸기", "후보를 확정 문구로 확정"])
-        case .artifact: return .init(meaning: "편집 도구로 바뀐 파일", properties: ["path", "changes"], actions: ["관계 그래프에서 바꾼 세션 보기"])
+        case .artifact: return .init(meaning: "편집 도구로 바뀐 파일", properties: ["path", "changes", "outside_project"], actions: ["관계 그래프에서 바꾼 세션 보기"])
         case .evidence: return .init(meaning: "관계의 근거가 되는 원본 기록 한 건", properties: ["kind", "at", "session", "exit_code"],
                                      actions: ["원문 보기"])
         }
@@ -213,7 +213,10 @@ public struct OntologyGraph: Encodable, Equatable, Sendable {
         for file in files {
             guard !file.changes.isEmpty else { continue }
             let artifact = "artifact/" + file.path
-            add(artifact, .artifact, FileHistory.display(file.path, root: root), ["path": FileHistory.display(file.path, root: root), "changes": String(file.changes.count)])
+            var properties = ["path": FileHistory.display(file.path, root: root), "changes": String(file.changes.count)]
+            // A session of this project may write elsewhere (an agent's own memory folder, a sibling checkout).
+            if !Renderer.isInside(file.path, root: root) { properties["outside_project"] = "true" }
+            add(artifact, .artifact, FileHistory.display(file.path, root: root), properties)
             var all: [String] = []
             for (session, changes) in Dictionary(grouping: file.changes, by: \.policySession).sorted(by: { $0.key < $1.key }) {
                 let cited = changes.map { change in

@@ -98,9 +98,24 @@ Antigravity와 Hermes는 이벤트 어댑터와 설정 템플릿(`inotch templat
 1. 세컨드 브레인 창의 **터미널 연결**에서 *이 프로젝트의 브레인 읽기 허용*을 켭니다(기본 꺼짐, 프로젝트별).
 2. 같은 화면의 **MCP 연결 명령 복사**(또는 프로젝트 폴더에서 `inotch mcp setup`)로 나온 명령을 한 번 실행합니다.
    Claude Code는 그 프로젝트에만, Codex는 사용자 설정에 등록되며 실행한 폴더의 프로젝트만 읽습니다.
-3. 에이전트는 `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity` 다섯 도구를 쓸 수 있습니다.
-   `brain_activity`는 세션별 작업 요약과 파일별 변경 이력(어느 에이전트의 어느 세션이 바꿨는지)을 돌려줍니다. 모두 읽기 전용이고,
-   읽기 허용을 끄면 이미 떠 있는 서버도 다음 호출부터 거절합니다. 읽은 내용은 사용하는 모델의 대화에 포함될 수 있습니다.
+3. 에이전트는 `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`, `brain_related` 여섯 도구를 쓸 수
+   있습니다. `brain_activity`는 세션별 작업 요약과 파일별 변경 이력을, `brain_related`는 무엇이 무엇과 어떤 관계인지(온톨로지)를
+   돌려줍니다. 모두 읽기 전용이고, 읽기 허용을 끄면 이미 떠 있는 서버도 다음 호출부터 거절합니다. 읽은 내용은 사용하는 모델의
+   대화에 포함될 수 있습니다.
+
+### 온톨로지
+
+브레인에 있는 것들의 유형과 관계를 하나의 정의로 둡니다. 정의는 `~/InfinityBrain/ontology/schema.yaml`(객체 유형·속성·할 수 있는
+일, 관계 유형이 이을 수 있는 유형 쌍)과 `rules.yaml`(규칙 여섯 개)에 있고 앱 없이도 읽을 수 있습니다.
+
+- 객체: 프로젝트, 에이전트(조율 도구 포함), 세션, 할 일, 결정, 바뀐 파일, 근거 기록
+- 관계: 속한다 · 수행했다 · 만들거나 바꿨다 · 근거로 든다 · 뒷받침한다 · 대체했다 · 일을 맡겼다
+- 규칙: 없는 객체에 잇지 않는다, 허용되지 않은 유형끼리 잇지 않는다, 근거 없는 사실을 기록된 것으로 표시하지 않는다, 실행 기록
+  없이 성공을 기록하지 않는다, 바뀐 결정을 지우지 않고 대체 관계로 남긴다, 확인되지 않은 것은 검토 대상으로 둔다
+
+프로젝트 폴더에서 `inotch ontology`를 실행하면 그 프로젝트의 객체·관계 수와 확인을 기다리는 항목, 규칙 검사 결과가 나옵니다
+(`--json`은 전체, `schema`·`rules`는 정의). 지시서에 있는 관계 중 아직 기록하지 않는 것(uses, depends_on, contradicts,
+related_to)은 스키마에 "아직 기록하지 않음"으로 적혀 있습니다.
 
 ## 개인정보
 
@@ -115,7 +130,7 @@ Antigravity와 Hermes는 이벤트 어댑터와 설정 템플릿(`inotch templat
 
 ```
 Sources/InfinityCore      이벤트 모델, 수집 정책, SQLite 원장, 스냅 트랜잭션, 위키 렌더러, 훅 설치기
-Sources/inotch            훅 수신기와 CLI (ingest, hooks, project, snap, doctor, context, mcp, pause/resume)
+Sources/inotch            훅 수신기와 CLI (connect, status, snap, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
 Sources/InfinityNotchApp  AppKit/SwiftUI 노치 패널, 세컨드 브레인 창, 스냅 애니메이션
 Tests/InfinityCoreTests   Swift Testing 테스트
 scripts/                  빌드·번들·화면 검사 스크립트 (검사는 build/ 아래 격리 폴더에서 실행)

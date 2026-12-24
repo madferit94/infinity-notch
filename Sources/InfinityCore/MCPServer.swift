@@ -130,6 +130,8 @@ public enum BrainMCP {
                                    "id": ["type": "string", "description": "인용(citation)의 id"]], required: ["snapshot", "id"]), readOnly: true),
         .init(name: "brain_activity", description: "누가 무엇을 했는지 돌려줍니다: 세션별 요약(에이전트, 기간, 요청·도구·실패 횟수, 바꾼 파일)과 파일별 변경 이력(어느 에이전트의 어느 세션이 어떤 도구로 언제 바꿨는지). 다른 에이전트가 이미 손댄 파일인지 확인할 때 씁니다. 셸 명령으로 바꾼 파일은 여기에 나오지 않습니다.",
               inputSchema: object([:]), readOnly: true),
+        .init(name: "brain_related", description: "무엇이 무엇과 어떤 관계인지 돌려줍니다(온톨로지). about에 파일 이름, 결정의 키나 낱말, 세션 id를 넣으면 맞는 객체와 그 객체의 관계(누가 바꿨는지, 어떤 결정을 대체했는지, 어느 세션에 속하는지)와 근거 기록 id를 줍니다. 비우면 객체·관계 수와 사용자 확인을 기다리는 항목을 줍니다. 관계의 status가 review이면 아직 확인되지 않은 것입니다.",
+              inputSchema: object(["about": ["type": "string", "description": "찾을 파일 이름·키·낱말·세션 id. 비우면 요약."]]), readOnly: true),
         .init(name: "brain_handoff", description: "검증된 인계 문서(결정, 남은 작업, 최근 요청, 바뀐 파일, 성공한 명령, 실패, 마지막 에이전트 보고)를 Markdown으로 돌려줍니다. 이전 작업을 이어받을 때 먼저 읽으세요.",
               inputSchema: object(["snapshot": ["type": "string", "description": "특정 스냅 아이디. 비우면 최신."]]), readOnly: true),
     ]
@@ -143,7 +145,63 @@ public enum BrainMCP {
         }
     }
 
-    static func explain(_ error: ContextError) -> String {
+    /// The project's ontology for a terminal or an agent: the same gate as every other read (allowed folder, read
+    /// permission on, matching project). An empty graph when nothing has been saved yet.
+    public static func ontology(paths: RuntimePaths, cwd: String, expectedProject given: String? = nil) throws -> OntologyGraph {
+        guard let policy = try? Policy.load(from: paths.policy).get() else { throw ContextError.denied }
+        let folder = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath().path
+        guard let expected = given ?? policy.project(containing: folder).map({ ProjectIdentity.projectId(root: $0.root) }) else {
+            throw ContextError.denied
+        }
+        let scope = try policy.terminalScope(cwd: cwd, expected: expected)
+        let database = paths.brain.appendingPathComponent("memory.db")
+        var info = stat()
+        if lstat(database.path, &info) != 0 && errno == ENOENT { return OntologyGraph() }
+        return try SnapCoordinator(store: Store(path: database.path, readOnly: true), brain: paths.brain).ontology(project: scope, policy: policy)
+    }
+
+    static let relatedLimit = 8
+
+    /// JSON for `brain_related`: a summary when `about` is empty, otherwise the matching objects with their relations.
+    static func related(in graph: OntologyGraph, about: String) throws -> String {
+        let byId = Dictionary(graph.objects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func brief(_ object: OntologyGraph.Object) -> [String: Any] {
+            var row: [String: Any] = ["id": object.id, "type": object.type, "label": object.label]
+            if object.review { row["review"] = true }
+            return row
+        }
+        // Evidence is named by the record id that brain_source takes.
+        func records(_ ids: [String]) -> [String] { ids.map { String($0.dropFirst("evidence/".count)) } }
+        var body: [String: Any]
+        if about.trimmingCharacters(in: .whitespaces).isEmpty {
+            let counts = graph.counts
+            body = ["objects": counts.objects, "relations": counts.relations,
+                    "waiting_for_review": graph.objects.filter(\.review).map(brief),
+                    "hint": "about에 파일 이름이나 결정의 키를 넣으면 그 객체의 관계를 볼 수 있습니다."]
+        } else {
+            let found = graph.find(about)
+            body = ["matches": found.prefix(relatedLimit).map { object -> [String: Any] in
+                var row = brief(object)
+                row["properties"] = object.properties
+                row["relations"] = graph.relations(of: object.id).compactMap { relation -> [String: Any]? in
+                    let outgoing = relation.from == object.id
+                    guard let other = byId[outgoing ? relation.to : relation.from] else { return nil }
+                    // The evidence object itself adds nothing beyond its id, which the relation already carries.
+                    guard other.type != Ontology.ObjectType.evidence.rawValue || relation.type == Ontology.RelationType.validates.rawValue else { return nil }
+                    return ["relation": relation.type, "direction": outgoing ? "to" : "from", "other": brief(other),
+                            "status": relation.status, "evidence": records(relation.evidence)]
+                }
+                if object.type == Ontology.ObjectType.decision.rawValue || object.type == Ontology.ObjectType.task.rawValue {
+                    row["evidence"] = records(graph.relations(of: object.id).filter { $0.type == Ontology.RelationType.references.rawValue }.map(\.to))
+                }
+                return row
+            }]
+            if found.count > relatedLimit { body["more"] = found.count - relatedLimit }
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+    }
+
+    public static func explain(_ error: ContextError) -> String {
         switch error {
         case .denied: return "denied: 이 폴더는 브레인 읽기가 허용되지 않았습니다. 사용자가 Infinity Notch의 세컨드 브레인 창에서 '이 프로젝트의 브레인 읽기 허용'을 켜야 합니다."
         case .projectMismatch: return "project_mismatch: 이 서버는 다른 프로젝트용으로 시작됐습니다."
@@ -218,6 +276,10 @@ public enum BrainMCP {
             }
             let body = try JSONSerialization.data(withJSONObject: ["sessions": digest, "files": files], options: [.sortedKeys, .withoutEscapingSlashes])
             return notice + "\n" + String(decoding: body, as: UTF8.self)
+        case "brain_related":
+            let about = try text("about") ?? ""
+            let graph = missing ? OntologyGraph() : try coordinator().ontology(project: scope, policy: policy)
+            return notice + "\n" + (try related(in: graph, about: about))
         case "brain_handoff":
             guard !missing else { throw ContextError.snapshotMissing }
             let reader = try coordinator()

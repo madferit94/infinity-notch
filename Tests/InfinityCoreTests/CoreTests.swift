@@ -2571,7 +2571,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
 
     let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
     let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-    #expect(catalog.count == 5 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(catalog.count == 6 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
     #expect(try body(call(server, "brain_status").text)["state"] as? String == "no_snapshot")
     #expect(try call(server, "brain_handoff").text.hasPrefix("snapshot_not_found"))
 
@@ -2600,6 +2600,15 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(digest["first_request"] == nil)                          // that request was a marker line only
     #expect(handoff.text.contains("\n## 세션별 작업\n") && handoff.text.contains("- Codex · `MOCK_loc` · "))
     #expect((activity["files"] as? [[String: Any]])?.isEmpty == true)
+    // The ontology through the same server: a summary, then the relations of what a word matches.
+    let overview = try body(call(server, "brain_related").text)
+    #expect((overview["objects"] as? [String: Int])?["decision"] == 1 && (overview["objects"] as? [String: Int])?["session"] == 1)
+    #expect((overview["waiting_for_review"] as? [[String: Any]])?.isEmpty == true)
+    let match = try #require((try body(call(server, "brain_related", ["about": "JSON"]).text)["matches"] as? [[String: Any]])?.first)
+    #expect(match["type"] as? String == "decision" && (match["properties"] as? [String: String])?["key"] == "store")
+    #expect(match["evidence"] as? [String] == [decision.deliveryId])        // the id brain_source takes
+    #expect((match["relations"] as? [[String: Any]])?.contains { $0["relation"] as? String == "belongs_to" && $0["status"] as? String == "recorded" } == true)
+    #expect(try (body(call(server, "brain_related", ["about": "없는낱말MOCK"]).text)["matches"] as? [[String: Any]])?.isEmpty == true)
     #expect(handoff.text.contains("# 작업 인계") && handoff.text.contains("외부 의존성 없음"))
 
     #expect(try call(server, "brain_source", ["snapshot": saved.snapId]).text.hasPrefix("invalid_arguments"))
@@ -2633,7 +2642,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // Revoking read permission takes effect on the next call of an already running server.
     scope.terminalReadAllowed = false
     try Policy(projects: [scope]).save(to: paths.policy)
-    for tool in ["brain_status", "brain_search", "brain_handoff", "brain_activity"] {
+    for tool in ["brain_status", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
         let refused = try call(server, tool)
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
     }
@@ -3021,7 +3030,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         try #require(graph.objects.first { $0.type == type && matching($0) })
     }
     let file = try object("artifact") { $0.label == "todo.py" }
-    #expect(file.properties["changes"] == "3")
+    #expect(file.properties["changes"] == "3" && file.properties["outside_project"] == nil)
     let makers = graph.relations(of: file.id).filter { $0.type == "produces" }
     #expect(Set(makers.map(\.from)) == ["session/claude:MOCK_one", "session/codex:MOCK_two"])      // one file links two agents' sessions
     #expect(makers.allSatisfy { $0.status == "recorded" && !$0.evidence.isEmpty })
@@ -3040,6 +3049,17 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let evidence = Set(graph.objects.filter { $0.type == "evidence" }.map(\.id))
     #expect(graph.relations.filter { $0.status == "recorded" }.allSatisfy { !$0.evidence.isEmpty && evidence.isSuperset(of: $0.evidence) })
     #expect(evidence.allSatisfy { id in graph.relations.contains { $0.type == "belongs_to" && $0.from == id } })
+
+    // What an agent gets for "todo": the file, and that two sessions of two agents produced it, with record ids.
+    let answer = try #require(JSONSerialization.jsonObject(with: Data(BrainMCP.related(in: graph, about: "todo").utf8)) as? [String: Any])
+    let hit = try #require((answer["matches"] as? [[String: Any]])?.first)
+    let links = try #require(hit["relations"] as? [[String: Any]])
+    let produced = links.filter { $0["relation"] as? String == "produces" }
+    #expect(hit["label"] as? String == "todo.py" && produced.count == 2 && produced.allSatisfy { $0["direction"] as? String == "from" })
+    #expect(Set(produced.compactMap { ($0["other"] as? [String: Any])?["label"] as? String }) == ["Claude Code · MOCK_one", "Codex · MOCK_two"])
+    #expect(produced.allSatisfy { ($0["evidence"] as? [String])?.isEmpty == false && ($0["evidence"] as? [String])?.allSatisfy { $0.hasPrefix("d_") } == true })
+    let summary = try #require(JSONSerialization.jsonObject(with: Data(BrainMCP.related(in: graph, about: " ").utf8)) as? [String: Any])
+    #expect((summary["waiting_for_review"] as? [[String: Any]])?.count == 2 && (summary["relations"] as? [String: Int])?["supersedes"] == 1)
 
     // Reading: by file name, by key, by a word of a statement; evidence is not a search result.
     #expect(graph.find("todo").map(\.id) == [file.id])
