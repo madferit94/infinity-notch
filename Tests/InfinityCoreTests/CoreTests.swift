@@ -2424,13 +2424,28 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(SessionDigest.digests(events)[0].filesChanged == one.filesChanged)
     #expect(one.first == Date(timeIntervalSince1970: 60) && one.last == Date(timeIntervalSince1970: 3_700) && !one.viaPaseo)
     #expect(one.summary == "요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2" && two.summary == "시작·종료 기록만")
+    #expect(one.topic == "개발용 예시(MOCK)" && two.topic == nil && one.policySession == "claude:MOCK_one")
+    // The topic is the start of the first real request: markers are left out, lines are joined, long text is cut.
+    let long = String(repeating: "가나다라마 ", count: 30)
+    let wordy = SessionDigest.digests([
+        stored(.claude, "MOCK_three", .promptSubmitted, ["text": "[결정 k] 개발용 예시(MOCK) 이유: 표식만 있는 요청"], 10),
+        stored(.claude, "MOCK_three", .promptSubmitted, ["text": "[할일 t] 표식\n" + long + "\n둘째 줄"], 11),
+        stored(.claude, "MOCK_three", .promptSubmitted, ["text": "개발용 예시(MOCK) 나중 요청"], 12)])[0]
+    #expect(wordy.requests == 3 && wordy.topic?.count == SessionDigest.topicLength + 1 && wordy.topic?.hasSuffix("…") == true)
+    #expect(wordy.topic?.hasPrefix("가나다라마 가나다라마") == true && wordy.topic?.contains("\n") == false)
     #expect(two.agent == "Codex" && two.viaPaseo && two.mock && two.filesChanged.isEmpty)
     #expect(Renderer.minute(Date(timeIntervalSince1970: 60)) == "1970-01-01 00:01Z")
     var view = ProjectSnapshotView(slug: "mock", root: "/MOCK_Project", projectId: "p_mock", snapId: "s_MOCK", genDirName: "MOCK",
                                    createdAt: Date(timeIntervalSince1970: 0), items: [], decisions: [], ranges: [], hasMock: true, redactions: 0)
     view.sessions = digests
     let section = Renderer.sessionsSection(view)
-    #expect(section.contains("- Claude Code · `MOCK_one` · 1970-01-01 00:01Z–01:01Z · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2 (`b.py`, `a.py`) · **MOCK"))
+    #expect(section.contains("- Claude Code · `MOCK_one` · 1970-01-01 00:01Z–01:01Z · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2 (`b.py`, `a.py`) · 첫 요청: 개발용 예시(MOCK) · **MOCK"))
+    #expect(Renderer.handoff(view, path: "handoffs/mock/latest.md").contains("\n## 세션별 작업\n"))
+    // The graph says on a session node what that session did (counts only, no text).
+    let nodes = BrainGraph(nodes: [.init(id: "session/claude:MOCK_one", kind: "session", label: "Claude Code", detail: "MOCK_one", status: ""),
+                                   .init(id: "v_MOCK", kind: "decision", label: "개발용 예시(MOCK)", detail: "", status: "current")],
+                           links: [], awaitingVerification: false).describingSessions(digests).nodes
+    #expect(nodes[0].detail == "MOCK_one · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2" && nodes[1].detail == "")
     #expect(section.contains("- Codex · `MOCK_two` · 1970-01-01 00:00Z · 시작·종료 기록만 · Paseo · **MOCK"))
     #expect(section.hasPrefix("## 세션별 작업\n시각은 UTC입니다."))
     #expect(Renderer.sessionsSection(view, limit: 1).hasSuffix("- … 외 1개 세션\n"))
@@ -2582,6 +2597,8 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let activity = try body(call(server, "brain_activity").text)
     let digest = try #require((activity["sessions"] as? [[String: Any]])?.first)
     #expect(digest["agent"] as? String == "Codex" && digest["requests"] as? Int == 1 && digest["mock"] as? Bool == true)
+    #expect(digest["first_request"] == nil)                          // that request was a marker line only
+    #expect(handoff.text.contains("\n## 세션별 작업\n") && handoff.text.contains("- Codex · `MOCK_loc` · "))
     #expect((activity["files"] as? [[String: Any]])?.isEmpty == true)
     #expect(handoff.text.contains("# 작업 인계") && handoff.text.contains("외부 의존성 없음"))
 
@@ -2825,6 +2842,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     var seen = try activity()
     #expect(seen.sessions.count == 1 && seen.sessions[0]["requests"] as? Int == 1)      // the unsnapped request is not counted
     #expect(seen.sessions[0]["files_changed"] as? [String] == ["todo.py"])
+    #expect(seen.sessions[0]["first_request"] as? String == "개발용 예시(MOCK) 요청")
     #expect(seen.files.count == 1 && seen.files[0]["path"] as? String == "todo.py")
     #expect(((seen.files[0]["changes"] as? [[String: Any]])?.first?["tool"] as? String) == "Edit")
 

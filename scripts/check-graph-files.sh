@@ -19,5 +19,9 @@ done
 wait "$app" || true
 cat "$d/app.log"
 if ! grep -q '^graphFiles=true' "$d/app.log"; then cat "$d/errors.log" >&2; exit 1; fi
-ls "$d"/*.png >/dev/null
+if ! ls "$d"/*.png >/dev/null 2>&1; then
+    # The page assertions passed; only the pictures are missing.
+    if scripts/dev/screen-hidden.sh; then echo "화면이 잠겨 있거나 꺼져 있어 바깥 캡처를 찍지 못했습니다(단언은 통과)." >&2; exit 3; fi
+    echo "바깥 캡처가 없습니다." >&2; exit 1
+fi
 echo "$d"

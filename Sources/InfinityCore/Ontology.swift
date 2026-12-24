@@ -31,14 +31,21 @@ public struct FileHistory: Equatable, Sendable {
     }
 }
 
-/// What one session of one agent did in a project, counted from its ledger records. No text is read:
-/// only event types, exit codes and the paths of files changed with an editing tool.
+/// What one session of one agent did in a project, counted from its ledger records: event types, exit codes and
+/// the paths of files changed with an editing tool. The only text taken is the start of the first request, which
+/// says what the session was about (absent when the project stores no text).
 public struct SessionDigest: Equatable, Sendable, Encodable {
+    public static let topicLength = 70
+
     public let sessionKey, agent, sessionId: String
+    /// The name the policy and citations use for this session (`agent:sessionId`).
+    public let policySession: String
     public let first, last: Date
     public let requests, tools, failures: Int
     /// Distinct, in order of first change. A file changed by a shell command is not known here.
     public let filesChanged: [String]
+    /// The start of the first request, on one line, markers left out.
+    public let topic: String?
     public let viaPaseo, mock: Bool
 
     /// One digest per session, most recently active first. `events` may be in any order.
@@ -49,10 +56,16 @@ public struct SessionDigest: Equatable, Sendable, Encodable {
             let group = unordered.sorted { $0.seq < $1.seq }
             var files: [String] = [], seen = Set<String>()
             var requests = 0, tools = 0, failures = 0
+            var topic: String?
             for stored in group {
                 let e = stored.event
                 switch e.eventType {
-                case .promptSubmitted: requests += 1
+                case .promptSubmitted:
+                    requests += 1
+                    if topic == nil, let text = e.payload["text"] {
+                        let line = MarkerParser.stripMarkers(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                        if !line.isEmpty { topic = line.count > topicLength ? line.prefix(topicLength) + "…" : line }
+                    }
                 case .toolCompleted, .toolFailed:
                     tools += 1
                     let failed = e.eventType == .toolFailed || e.payload["exit_code"].flatMap(Int.init).map { $0 != 0 } == true
@@ -66,8 +79,9 @@ public struct SessionDigest: Equatable, Sendable, Encodable {
             let first = group[0].event
             let times = group.map(\.event.timestamp)
             return SessionDigest(sessionKey: key, agent: first.agentType.title, sessionId: first.sessionId,
+                                 policySession: first.sessionKey,
                                  first: times.min() ?? first.timestamp, last: times.max() ?? first.timestamp,
-                                 requests: requests, tools: tools, failures: failures, filesChanged: files,
+                                 requests: requests, tools: tools, failures: failures, filesChanged: files, topic: topic,
                                  viaPaseo: group.contains { $0.event.providerKeys["paseo_id"] != nil },
                                  mock: group.contains { $0.event.origin == .devMock })
         }.sorted { ($0.last, $0.sessionKey) > ($1.last, $1.sessionKey) }
@@ -132,6 +146,15 @@ public extension Store {
 
 public extension BrainGraph {
     static let fileLimit = 12
+
+    /// Says on each session node what that session did ("세션 id · 요청 1 · 도구 2 · 바꾼 파일 1").
+    func describingSessions(_ digests: [SessionDigest]) -> BrainGraph {
+        let summary = Dictionary(digests.map { ("session/" + $0.policySession, $0.summary) }, uniquingKeysWith: { first, _ in first })
+        return BrainGraph(nodes: nodes.map { node in
+            guard node.kind == "session", let text = summary[node.id] else { return node }
+            return .init(id: node.id, kind: node.kind, label: node.label, detail: node.detail + " · " + text, status: node.status)
+        }, links: links, awaitingVerification: awaitingVerification)
+    }
 
     /// Adds the most recently changed files and the sessions that changed them. A file two agents both touched
     /// becomes the visible link between their sessions.

@@ -78,6 +78,8 @@ extension Delegate {
                 _ = await js("buttons.get('session/codex:MOCK_codex').click()")
                 await expect("nodes.get(focus).kind==='session' && Array.from(el('inspector').querySelectorAll('blockquote')).some(q=>q.textContent==='apply_patch · todo.py')")
                 await expect("Array.from(el('inspector').querySelectorAll('.rel.file')).length===2")
+                // The session node says what the session did, counted from its records.
+                await expect("el('inspector').querySelector('.detail').textContent==='MOCK_codex · 요청 1 · 도구 2 · 바꾼 파일 2'")
                 print("graphFiles=true")
                 exit(0)
             }

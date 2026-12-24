@@ -208,9 +208,13 @@ public enum BrainMCP {
                                                   "at": ISOTime.string($0.timestamp), "src": $0.deliveryId, "mock": $0.mock] as [String: Any] }]
             }
             let digest = sessions.map { d -> [String: Any] in
-                ["agent": d.agent, "session": d.sessionId, "from": ISOTime.string(d.first), "to": ISOTime.string(d.last),
-                 "requests": d.requests, "tools": d.tools, "failures": d.failures, "via_paseo": d.viaPaseo, "mock": d.mock,
-                 "files_changed": d.filesChanged.map { FileHistory.display($0, root: scope.root) }]
+                var row: [String: Any] = [
+                    "agent": d.agent, "session": d.sessionId, "from": ISOTime.string(d.first), "to": ISOTime.string(d.last),
+                    "requests": d.requests, "tools": d.tools, "failures": d.failures, "via_paseo": d.viaPaseo, "mock": d.mock,
+                    "files_changed": d.filesChanged.map { FileHistory.display($0, root: scope.root) }]
+                // Request text is shown only where the project stores it and may be read (the same rule as brain_search).
+                if scope.textMode == .scanned, let topic = d.topic { row["first_request"] = topic }
+                return row
             }
             let body = try JSONSerialization.data(withJSONObject: ["sessions": digest, "files": files], options: [.sortedKeys, .withoutEscapingSlashes])
             return notice + "\n" + String(decoding: body, as: UTF8.self)

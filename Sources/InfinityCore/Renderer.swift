@@ -150,6 +150,7 @@ public enum Renderer {
                 line += " (" + names + (d.filesChanged.count > 4 ? " 외 \(d.filesChanged.count - 4)개" : "") + ")"
             }
             if d.viaPaseo { line += " · Paseo" }
+            if let topic = d.topic { line += " · 첫 요청: " + quote(topic) }
             s += line + mockTag(d.mock) + "\n"
         }
         if v.sessions.count > limit { s += "- … 외 \(v.sessions.count - limit)개 세션\n" }
@@ -174,6 +175,7 @@ public enum Renderer {
         s += completedCommands(events, view: v) + "\n"
         s += itemsSection("실패한 시도와 미해결 오류", [.error], v, limit: 10) + "\n"
         s += itemsSection("마지막 에이전트 보고 (미검증)", [.agentReport], v, limit: 2)
+        if !v.sessions.isEmpty { s += "\n" + sessionsSection(v, limit: 6) }
         return s
     }
 

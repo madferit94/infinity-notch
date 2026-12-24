@@ -13,6 +13,11 @@ from PIL import Image
 
 
 def main():
+    # Needs a screen someone could see: outside captures, synthetic clicks and hit tests do not work on a locked
+    # or sleeping display. Say so instead of reporting a failure of the product.
+    if subprocess.run([Path(__file__).resolve().parent / "dev/screen-hidden.sh"]).returncode == 0:
+        print("화면이 잠겨 있거나 꺼져 있어 이 검사를 돌릴 수 없습니다.", file=sys.stderr)
+        raise SystemExit(3)
     repo = Path(__file__).resolve().parents[1]
     app = Path(os.environ.get("INOTCH_APP", repo / "build/InfinityNotch.app"))
     check = subprocess.run([sys.executable, repo / "scripts/check-sessions.py"], check=True,

@@ -73,8 +73,11 @@ public extension SnapCoordinator {
     /// Decisions and todos with their source sessions, plus recently changed files with the sessions that changed them.
     func verifiedGraph(project: Policy.Project, policy: Policy) throws -> BrainGraph {
         let graph = try decisionGraph(project: project, policy: policy)
-        let history = try store.fileHistory(project: ProjectIdentity.projectId(root: project.root))
-        return graph.addingFiles(history, root: project.root) { policy.permits(session: $0, in: project) }
+        let id = ProjectIdentity.projectId(root: project.root)
+        let permits = { (session: String) in policy.permits(session: session, in: project) }
+        let digests = SessionDigest.digests(try store.verifiedEvents(project: id).filter { permits($0.event.sessionKey) })
+        return graph.addingFiles(try store.fileHistory(project: id), root: project.root, permits: permits)
+            .describingSessions(digests)
     }
 
     private func decisionGraph(project: Policy.Project, policy: Policy) throws -> BrainGraph {
