@@ -8,6 +8,9 @@ public struct FileHistory: Equatable, Sendable {
         public let agent: AgentType
         public let timestamp: Date
         public let mock: Bool
+        /// The name the policy and citations use for this session. The ledger key can carry a project suffix when
+        /// the same session id was first seen in another project, and must not be used for permission checks.
+        public var policySession: String { agent.rawValue + ":" + sessionId }
     }
     public let path: String
     /// Newest first.
@@ -132,13 +135,14 @@ public extension BrainGraph {
 
     /// Adds the most recently changed files and the sessions that changed them. A file two agents both touched
     /// becomes the visible link between their sessions.
+    /// `permits` receives the policy name of a session (`agent:sessionId`), as decisions' citations do.
     func addingFiles(_ history: [FileHistory], root: String, permits: (String) -> Bool) -> BrainGraph {
         var nodes = nodes, links = links
         var known = Set(nodes.map(\.id))
         // Filter before limiting, and order by the newest change the reader may see: neither the files nor the
         // recent activity of a session the reader may not see can use up the limit or move a file forward.
         let visible = history.compactMap { file -> (file: FileHistory, allowed: [FileHistory.Change])? in
-            let allowed = file.changes.filter { permits($0.sessionKey) }
+            let allowed = file.changes.filter { permits($0.policySession) }
             return allowed.isEmpty ? nil : (file, allowed)
         }.sorted { a, b in
             let (x, y) = (a.allowed[0].timestamp, b.allowed[0].timestamp)
@@ -146,11 +150,11 @@ public extension BrainGraph {
         }
         for (file, allowed) in visible.prefix(Self.fileLimit) {
             let id = "file/" + file.path, shown = FileHistory.display(file.path, root: root)
-            let sessions = Set(allowed.map(\.sessionKey)).count
+            let sessions = Set(allowed.map(\.policySession)).count
             nodes.append(.init(id: id, kind: "file", label: shown,
                                detail: "변경 \(allowed.count)회 · 세션 \(sessions)개" + (shown.hasPrefix("~") || shown.hasPrefix("/") ? " · 프로젝트 밖" : ""),
                                status: ""))
-            for (key, group) in Dictionary(grouping: allowed, by: \.sessionKey).sorted(by: { $0.key < $1.key }) {
+            for (key, group) in Dictionary(grouping: allowed, by: \.policySession).sorted(by: { $0.key < $1.key }) {
                 guard let first = group.first else { continue }
                 let session = "session/" + key
                 if known.insert(session).inserted {

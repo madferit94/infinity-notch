@@ -2409,7 +2409,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         stored(.claude, "MOCK_one", .promptSubmitted, ["text": "개발용 예시(MOCK)"], 60),
         stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Bash", "command": "true", "exit_code": "0"], 61),
         stored(.claude, "MOCK_one", .toolFailed, ["tool_name": "Bash", "command": "false", "exit_code": "2"], 62),
-        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": "/MOCK_Project/a.py"], 63),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": "/MOCK_Project/b.py"], 63),
         stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Write", "files": "/MOCK_Project/a.py\n/MOCK_Project/b.py"], 64),
         stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": "/MOCK_Project/c.py", "exit_code": "1"], 65),
         stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Read", "files": "/MOCK_Project/d.py"], 66),
@@ -2419,7 +2419,9 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(digests.map(\.sessionKey) == ["claude:MOCK_one", "codex:MOCK_two"])   // most recently active first
     let one = digests[0], two = digests[1]
     #expect(one.requests == 1 && one.tools == 6 && one.failures == 2)
-    #expect(one.filesChanged == ["/MOCK_Project/a.py", "/MOCK_Project/b.py"])   // a failed edit and a read change nothing
+    // In order of first change (b before a), whatever order the records were passed in; a failed edit and a read change nothing.
+    #expect(one.filesChanged == ["/MOCK_Project/b.py", "/MOCK_Project/a.py"])
+    #expect(SessionDigest.digests(events)[0].filesChanged == one.filesChanged)
     #expect(one.first == Date(timeIntervalSince1970: 60) && one.last == Date(timeIntervalSince1970: 3_700) && !one.viaPaseo)
     #expect(one.summary == "요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2" && two.summary == "시작·종료 기록만")
     #expect(two.agent == "Codex" && two.viaPaseo && two.mock && two.filesChanged.isEmpty)
@@ -2428,7 +2430,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
                                    createdAt: Date(timeIntervalSince1970: 0), items: [], decisions: [], ranges: [], hasMock: true, redactions: 0)
     view.sessions = digests
     let section = Renderer.sessionsSection(view)
-    #expect(section.contains("- Claude Code · `MOCK_one` · 1970-01-01 00:01Z–01:01Z · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2 (`a.py`, `b.py`) · **MOCK"))
+    #expect(section.contains("- Claude Code · `MOCK_one` · 1970-01-01 00:01Z–01:01Z · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2 (`b.py`, `a.py`) · **MOCK"))
     #expect(section.contains("- Codex · `MOCK_two` · 1970-01-01 00:00Z · 시작·종료 기록만 · Paseo · **MOCK"))
     #expect(section.hasPrefix("## 세션별 작업\n시각은 UTC입니다."))
     #expect(Renderer.sessionsSection(view, limit: 1).hasSuffix("- … 외 1개 세션\n"))
@@ -2638,8 +2640,18 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // A stopped turn is due only after the quiet moment.
     schedule.received(event(.turnStopped), enabled: true, now: start)
     #expect(schedule.next(now: start.addingTimeInterval(settle - 1)) == nil)
-    #expect(schedule.next(now: start.addingTimeInterval(settle)) == "codex:MOCK_a")
+    let a = AutoSnapSchedule.key(project: "p_mock", session: "codex:MOCK_a"), b = AutoSnapSchedule.key(project: "p_mock", session: "codex:MOCK_b")
+    #expect(schedule.next(now: start.addingTimeInterval(settle)) == a)
     #expect(schedule.isEmpty)                                         // handed out once
+    // The same session id in another project is a different entry.
+    var elsewhere = event(.turnStopped)
+    elsewhere.projectId = "p_other"
+    schedule.received(elsewhere, enabled: true, now: start)
+    #expect(schedule.next(now: start.addingTimeInterval(settle)) == AutoSnapSchedule.key(project: "p_other", session: "codex:MOCK_a"))
+    // A tool running after the stop means the agent went on working: not due.
+    schedule.received(event(.turnStopped), enabled: true, now: start)
+    schedule.received(event(.toolCompleted), enabled: true, now: start.addingTimeInterval(1))
+    #expect(schedule.isEmpty && schedule.next(now: start.addingTimeInterval(settle * 2)) == nil)
 
     // The user went on before the moment passed: not saved until the next stop.
     schedule.received(event(.turnStopped), enabled: true, now: start)
@@ -2648,20 +2660,21 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     schedule.received(event(.toolCompleted), enabled: true, now: start.addingTimeInterval(6))
     schedule.received(event(.turnStopped), enabled: true, now: start.addingTimeInterval(30))
     schedule.received(event(.subagentStopped), enabled: true, now: start.addingTimeInterval(31))   // a note, not new work
-    #expect(schedule.next(now: start.addingTimeInterval(30 + settle)) == "codex:MOCK_a")
+    #expect(schedule.next(now: start.addingTimeInterval(30 + settle)) == a)
 
     // A session kept open by an orchestrator only stops turns; one that closes ends. Both count, longest wait first.
     schedule.received(event(.sessionEnded, session: "MOCK_b"), enabled: true, now: start.addingTimeInterval(2))
     schedule.received(event(.turnStopped, session: "MOCK_a"), enabled: true, now: start.addingTimeInterval(1))
-    #expect(schedule.next(now: start.addingTimeInterval(100)) == "codex:MOCK_a")
-    #expect(schedule.next(now: start.addingTimeInterval(100)) == "codex:MOCK_b")
+    #expect(schedule.next(now: start.addingTimeInterval(100)) == a)
+    #expect(schedule.next(now: start.addingTimeInterval(100)) == b)
 
     // Turned off while waiting; put back when another save had just started.
     schedule.received(event(.turnStopped), enabled: true, now: start)
     schedule.received(event(.sessionEnded), enabled: false, now: start.addingTimeInterval(1))
     #expect(schedule.isEmpty)
-    schedule.postpone("codex:MOCK_a", until: start.addingTimeInterval(2))
-    #expect(schedule.next(now: start.addingTimeInterval(1)) == nil && schedule.next(now: start.addingTimeInterval(2)) == "codex:MOCK_a")
+    schedule.postpone(a, until: start.addingTimeInterval(2))
+    let early = schedule.next(now: start.addingTimeInterval(1)), onTime = schedule.next(now: start.addingTimeInterval(2))
+    #expect(early == nil && onTime == a)
 
     // The setting: off unless asked for, and never while the project is excluded or its wiki is off.
     var project = Policy.Project(root: "/MOCK")
@@ -2722,14 +2735,115 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let current = try #require(after.first { $0.str("status") == "current" })
     #expect(current.str("topic_key") == parsed.key && current.str("reason") == "외부 의존성이 없어야 하기 때문입니다")
     #expect(!after.contains { $0.str("pending_reason") == "semantic_inference" })     // the candidate is settled
-    // The decision cites the confirmation, the sentence it was first found in, and the agent's earlier repetition.
+    // The decision cites what was said under its own key (the agent's repetition and the user's confirmation).
+    // The sentence the candidate was found in is not moved over, so who may read the decision does not change.
     let sources = try JSONDecoder().decode([String].self, from: Data((current.str("sources_json") ?? "[]").utf8))
-    #expect(Set(sources) == [confirm.deliveryId, declared.deliveryId, claim.deliveryId] && sources.count == 3)
+    #expect(Set(sources) == [confirm.deliveryId, claim.deliveryId] && sources.count == 2 && !sources.contains(declared.deliveryId))
     let text = try page()
     #expect(text.contains("- **현재**: 저장은 JSON 파일로 유지하기로 했어요 · 이유: 외부 의존성이 없어야 하기 때문입니다") && !text.contains("자동 추출한 결정 후보"))
+
+    // 3. Repeating the plain sentence while the decision is current changes nothing.
+    func say(_ text: String, at time: Double, id: String) throws {
+        var e = f.event(text, at: time)
+        e.providerKeys = ["prompt_id": id]
+        try f.store.insert(e)
+        #expect(try f.save().status == .verified)
+    }
+    let plain = "저장은 JSON 파일로 유지하기로 했어요. 이유는 외부 의존성이 없어야 하기 때문입니다."
+    try say(plain, at: 40, id: "again")
+    #expect(try !versions().contains { $0.str("pending_reason") == "semantic_inference" })
+    // 4. The decision is replaced under the same key: the old candidate does not come back by itself …
+    try say("[결정 \(parsed.key)] 저장은 SQLite로 옮긴다 이유: 동시 쓰기가 필요해졌다", at: 45, id: "replace")
+    var now = try versions()
+    #expect(now.first { $0.str("status") == "current" }?.str("statement") == "저장은 SQLite로 옮긴다")
+    #expect(now.contains { $0.str("status") == "superseded" } && !now.contains { $0.str("pending_reason") == "semantic_inference" })
+    // … but the plain sentence said again after the replacement is a new signal and waits for review.
+    try say(plain, at: 50, id: "after-replacement")
+    now = try versions()
+    #expect(now.contains { $0.str("pending_reason") == "semantic_inference" && $0.str("status") == "pending" })
+    #expect(now.first { $0.str("status") == "current" }?.str("statement") == "저장은 SQLite로 옮긴다")
 
     // A candidate without a reason gets a line that still needs one: sent as is, it stays a proposal.
     let bare = MarkerParser.confirmation(of: DecisionVersion(versionId: "v_0a1b2c3d4e", kind: "decision", topicKey: "", statement: "배포는\n금요일에 하기로 했어요",
         reason: nil, status: .pending, supersededBy: nil, pendingReason: "semantic_inference", firstTs: Date(), sources: [], isMock: true))
     #expect(bare == "[결정 d-0a1b2c] 배포는 금요일에 하기로 했어요 이유: ")
+    for sent in [bare, String(bare.dropLast())] {                       // with or without the trailing space
+        let marker = try #require(MarkerParser.parse(sent).first)
+        #expect(marker.statement == "배포는 금요일에 하기로 했어요" && marker.reason == nil)
+    }
+    #expect(MarkerParser.parse("[결정 db] SQLite 이유: 로컬 조회").first?.reason == "로컬 조회")
+    var unfinished = f.event(bare, at: 60)
+    unfinished.providerKeys = ["prompt_id": "unfinished"]
+    let held = DecisionResolver.resolve(projectId: "p_mock", ExplicitMarkerExtractor().extract([
+        StoredEvent(sessionKey: unfinished.sessionKey, seq: 1, event: unfinished, dupGroupId: nil, dupStatus: "none")]))
+    #expect(held.count == 1 && held[0].status == .pending && held[0].pendingReason == "no_reason" && held[0].reason == nil)
+}
+
+@Test func brainActivityHonoursTheDenyListForASessionAlsoSeenInAnotherProject() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("Support"), root = f.dir.appendingPathComponent("MOCK project")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    let real = root.resolvingSymlinksInPath().path, project = ProjectIdentity.projectId(root: real)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: real)
+    scope.terminalReadAllowed = true
+    func allow(deny: [String] = [], listed: [String]? = nil) throws {
+        var s = scope
+        if let listed { s.mode = .listedSessions; s.allowedSessions = listed }
+        try Policy(projects: [s], sessionsDeny: deny).save(to: paths.policy)
+    }
+    try allow()
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let snap = SnapCoordinator(store: store, brain: f.brain)
+    // The same session id is first recorded in another project, so this project's ledger key gets a suffix.
+    try store.insert(f.event(at: 1))
+    func here(_ type: EventType, _ payload: [String: String], _ time: Double) throws -> CommonEvent {
+        var e = f.event(at: time)
+        e.projectRoot = real; e.projectId = project; e.eventType = type; e.payload = payload
+        e.providerKeys = ["n": String(time)]; e.verification = type == .promptSubmitted ? .userStated : .observed
+        try store.insert(e)
+        return e
+    }
+    _ = try here(.promptSubmitted, ["text": "개발용 예시(MOCK) 요청"], 10)
+    _ = try here(.toolCompleted, ["tool_name": "Edit", "files": real + "/todo.py"], 11)
+    let keys = try store.db.query("SELECT session_key FROM sessions WHERE project_id=?", [.text(project)]).compactMap { $0.str("session_key") }
+    #expect(keys == ["codex:MOCK_local#" + project])                    // not the name the policy uses
+    #expect(try snap.snap(projectId: project).status == .verified)
+    _ = try here(.promptSubmitted, ["text": "개발용 예시(MOCK) 아직 저장하지 않은 요청"], 20)
+
+    let server = BrainMCP.server(paths: paths, cwd: real, expectedProject: project, version: "0")
+    func activity() throws -> (sessions: [[String: Any]], files: [[String: Any]]) {
+        let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "brain_activity", "arguments": [String: Any]()]]
+        let reply = try #require(server.respond(to: try JSONSerialization.data(withJSONObject: request)))
+        let result = try #require((try JSONSerialization.jsonObject(with: reply) as? [String: Any])?["result"] as? [String: Any])
+        #expect(result["isError"] as? Bool == false)
+        let text = try #require((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+        let body = try #require(JSONSerialization.jsonObject(with: Data(text.dropFirst(BrainMCP.notice.count + 1).utf8)) as? [String: Any])
+        return (try #require(body["sessions"] as? [[String: Any]]), try #require(body["files"] as? [[String: Any]]))
+    }
+    var seen = try activity()
+    #expect(seen.sessions.count == 1 && seen.sessions[0]["requests"] as? Int == 1)      // the unsnapped request is not counted
+    #expect(seen.sessions[0]["files_changed"] as? [String] == ["todo.py"])
+    #expect(seen.files.count == 1 && seen.files[0]["path"] as? String == "todo.py")
+    #expect(((seen.files[0]["changes"] as? [[String: Any]])?.first?["tool"] as? String) == "Edit")
+
+    try allow(deny: ["codex:MOCK_local"])                                // denied by its policy name
+    seen = try activity()
+    #expect(seen.sessions.isEmpty && seen.files.isEmpty)
+    try allow(listed: ["codex:MOCK_other"])                              // listed sessions only, and this one is not listed
+    seen = try activity()
+    #expect(seen.sessions.isEmpty && seen.files.isEmpty)
+    try allow(listed: ["codex:MOCK_local"])                              // listed by its policy name: visible
+    seen = try activity()
+    #expect(seen.sessions.count == 1 && seen.files.count == 1)
+
+    // The graph applies the same name: a change stored under a suffixed ledger key is filtered by "agent:sessionId".
+    let change = FileHistory.Change(deliveryId: "MOCK-d", sessionKey: "claude:MOCK_x#p_other", sessionId: "MOCK_x", tool: "Edit",
+                                    agent: .claude, timestamp: Date(timeIntervalSince1970: 1), mock: true)
+    let history = [FileHistory(path: real + "/a.py", changes: [change])]
+    let empty = BrainGraph(nodes: [], links: [], awaitingVerification: false)
+    #expect(empty.addingFiles(history, root: real) { $0 != "claude:MOCK_x" }.nodes.isEmpty)
+    let shown = empty.addingFiles(history, root: real) { $0 == "claude:MOCK_x" }
+    #expect(shown.nodes.map(\.id) == ["file/" + real + "/a.py", "session/claude:MOCK_x"])
 }

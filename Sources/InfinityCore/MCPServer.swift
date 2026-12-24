@@ -196,10 +196,12 @@ public enum BrainMCP {
             let reader = try coordinator()
             // Same gate as every other read; then only what verified snapshots cover, from sessions the policy permits.
             _ = try reader.context(project: scope, policy: policy, statusOnly: true)
+            // Permission goes by the policy name of a session (agent:sessionId). The ledger key may carry a
+            // project suffix and would slip past a deny list.
             let allowed = { (session: String) in policy.permits(session: session, in: scope) }
-            let sessions = SessionDigest.digests(try reader.store.verifiedEvents(project: expected).filter { allowed($0.sessionKey) })
+            let sessions = SessionDigest.digests(try reader.store.verifiedEvents(project: expected).filter { allowed($0.event.sessionKey) })
             let files = try reader.store.fileHistory(project: expected).compactMap { file -> [String: Any]? in
-                let changes = file.changes.filter { allowed($0.sessionKey) }
+                let changes = file.changes.filter { allowed($0.policySession) }
                 guard !changes.isEmpty else { return nil }
                 return ["path": FileHistory.display(file.path, root: scope.root),
                         "changes": changes.map { ["agent": $0.agent.title, "session": $0.sessionId, "tool": $0.tool,

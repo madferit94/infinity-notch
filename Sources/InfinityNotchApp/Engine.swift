@@ -373,7 +373,8 @@ final class PanelModel: ObservableObject {
     func state(of stone: Stone) -> StoneState {
         guard let card = current else { return .dormant }
         guard let state = card.states[stone] else { return .dormant }
-        if processing && state == .active { return .processing }
+        // Only the session being saved shows as processing (an auto snap may run for another session).
+        if processing && sequence?.session == card.id && state == .active { return .processing }
         if failedSession == card.id && state == .active { return .error }
         if state == .active && collecting[card.id]?.contains(stone) == true { return .collecting }
         return state
@@ -416,14 +417,19 @@ final class PanelModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingAutoSnap = false
-                // The setting may have been turned off, or the session saved by hand, while it waited.
-                guard let disk, !disk.paused, let card = self.cards.first(where: { $0.id == session }),
-                      card.session.unsnappedContent > 0,
-                      disk.project(containing: card.session.projectRoot)?.autoSnapEnabled == true else { return }
+                // The setting may have been turned off, the session excluded or saved by hand, while it waited.
+                let match = { (card: Engine.Card) in
+                    AutoSnapSchedule.key(project: card.session.projectId,
+                                         session: card.session.agentType.rawValue + ":" + card.session.sessionId) == session
+                }
+                guard let disk, !disk.paused, let card = self.cards.first(where: match), card.session.unsnappedContent > 0,
+                      disk.project(containing: card.session.projectRoot)?.autoSnapEnabled == true,
+                      disk.showsSession(agent: card.session.agentType, sessionId: card.session.sessionId,
+                                        projectRoot: card.session.projectRoot) else { return }
                 guard self.ready, !self.busy, !self.processing, self.sequence == nil else {
                     self.autoSnap.postpone(session, until: Date().addingTimeInterval(2)); return
                 }
-                self.snap(cards: [card], anchor: card, projectWide: false, label: "자동 스냅 · ")
+                self.snap(cards: [card], anchor: card, projectWide: false, auto: true)
             }
         }
     }
@@ -549,13 +555,17 @@ final class PanelModel: ObservableObject {
     }
 
     /// `completion` (status, summary, snapshot id) runs once the ledger outcome is known, before the animation ends.
-    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool, label: String = "",
+    /// `auto`: started by the app, not by the user. It must not take over what the user is looking at.
+    private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool, auto: Bool = false,
                       completion: ((String, String, String?) -> Void)? = nil) {
+        let label = auto ? "자동 스냅 · " : ""
         guard !busy else { completion?(SnapStatus.failed.rawValue, "다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도하세요.", nil); return }
         guard wikiEnabled(card) else { message = Self.wikiOff; completion?("denied", Self.wikiOff, nil); return }
         let sessionKeys = Set(cards.map(\.id))
-        selection = card.id
-        detail = nil
+        if !auto {
+            selection = card.id
+            detail = nil
+        }
         sequenceTimer?.invalidate()
         let duration = seatingSoundDuration?() ?? 0
         let initial = SnapSequence(started: ProcessInfo.processInfo.systemUptime, session: card.id,

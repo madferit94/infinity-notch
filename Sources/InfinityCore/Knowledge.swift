@@ -78,7 +78,7 @@ public struct RuleFactsExtractor: KnowledgeExtractor {
 public enum MarkerParser {
     // [결정 key] statement 이유: reason   |  [decision key] statement because: reason
     static let decision = try! NSRegularExpression(pattern:
-        "^\\s*\\[(?:결정|decision)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.+?)(?:\\s+(?:이유|because)\\s*[:：]\\s*(.+?))?\\s*$",
+        "^\\s*\\[(?:결정|decision)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.+?)(?:\\s+(?:이유|because)\\s*[:：]\\s*(.*?))?\\s*$",
         options: [.caseInsensitive, .anchorsMatchLines])
     static let todo = try! NSRegularExpression(pattern: "^\\s*\\[(?:할일|todo)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.+?)\\s*$",
         options: [.caseInsensitive, .anchorsMatchLines])
@@ -95,7 +95,10 @@ public enum MarkerParser {
         }
         let full = NSRange(location: 0, length: ns.length)
         for m in decision.matches(in: text, range: full) {
-            out.append(Marker(kind: .decision, key: g(m, 1)!.lowercased(), statement: g(m, 2)!, reason: g(m, 3)))
+            // "이유:" with nothing after it (the copied confirmation line of a candidate that had no reason) is a
+            // decision without a reason, not a statement ending in "이유:" and not a decision with a blank reason.
+            let reason = g(m, 3)?.trimmingCharacters(in: .whitespaces)
+            out.append(Marker(kind: .decision, key: g(m, 1)!.lowercased(), statement: g(m, 2)!, reason: reason?.isEmpty == false ? reason : nil))
         }
         for m in todo.matches(in: text, range: full) { out.append(Marker(kind: .todo, key: g(m, 1)!.lowercased(), statement: g(m, 2)!, reason: nil)) }
         for m in done.matches(in: text, range: full) { out.append(Marker(kind: .todoDone, key: g(m, 1)!.lowercased(), statement: g(m, 2) ?? "", reason: nil)) }
@@ -173,6 +176,8 @@ public enum DecisionResolver {
 
     public static func resolve(projectId: String, _ candidates: [KnowledgeCandidate], generations: [String: Int64] = [:]) -> [DecisionVersion] {
         var result: [DecisionVersion] = []
+        /// When each topic last got its current decision.
+        var topicChanged: [String: Date] = [:]
         let decisions = candidates.filter { $0.kind == .decision && $0.topicKey != nil }
         for (key, group) in Dictionary(grouping: decisions, by: { $0.topicKey! }).sorted(by: { $0.key < $1.key }) {
             var versions: [String: DecisionVersion] = [:]
@@ -228,21 +233,27 @@ public enum DecisionResolver {
                 order.append(vid)
             }
             result.append(contentsOf: order.compactMap { versions[$0] })
+            topicChanged[key] = currentTs
         }
         // A candidate found automatically is settled once the user states the same sentence as a decision of
-        // their own (see MarkerParser.confirmation). The explicit decision carries it from then on and also cites
-        // the sentence it was first found in; the candidate leaves the review list.
-        for index in result.indices where result[index].pendingReason != "semantic_inference"
-            && (result[index].status == .current || result[index].status == .superseded) {
-            let sentence = norm(result[index].statement)
-            for candidate in result where candidate.status == .pending && candidate.pendingReason == "semantic_inference"
-                && norm(candidate.statement) == sentence {
-                result[index].sources.append(contentsOf: candidate.sources.filter { !result[index].sources.contains($0) })
+        // their own (see MarkerParser.confirmation): the explicit decision carries it and the candidate leaves the
+        // review list. While that decision is current, repeating the plain sentence changes nothing. Once it has
+        // been replaced, the plain sentence said again after the replacement is a new signal and comes back for
+        // review. Sources are not moved, so who may read the decision does not change.
+        var lastSaid: [String: Date] = [:]
+        for c in decisions where c.origin == .semantic {
+            let id = versionID(project: projectId, topic: c.topicKey!, statement: c.content)
+            lastSaid[id] = max(lastSaid[id] ?? c.timestamp, c.timestamp)
+        }
+        let explicit = result.filter { $0.pendingReason != "semantic_inference" && ($0.status == .current || $0.status == .superseded) }
+        result.removeAll { candidate in
+            guard candidate.status == .pending, candidate.pendingReason == "semantic_inference" else { return false }
+            let sentence = norm(candidate.statement), said = lastSaid[candidate.versionId] ?? candidate.firstTs
+            return explicit.contains { decision in
+                norm(decision.statement) == sentence
+                    && (decision.status == .current || said <= (topicChanged[decision.topicKey] ?? .distantFuture))
             }
         }
-        let settled = Set(result.filter { $0.pendingReason != "semantic_inference" && ($0.status == .current || $0.status == .superseded) }
-            .map { norm($0.statement) })
-        result.removeAll { $0.status == .pending && $0.pendingReason == "semantic_inference" && settled.contains(norm($0.statement)) }
 
         // Todos
         let todos = candidates.filter { ($0.kind == .todo || $0.kind == .todoDone) && $0.topicKey != nil }
