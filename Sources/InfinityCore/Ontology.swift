@@ -28,7 +28,73 @@ public struct FileHistory: Equatable, Sendable {
     }
 }
 
+/// What one session of one agent did in a project, counted from its ledger records. No text is read:
+/// only event types, exit codes and the paths of files changed with an editing tool.
+public struct SessionDigest: Equatable, Sendable, Encodable {
+    public let sessionKey, agent, sessionId: String
+    public let first, last: Date
+    public let requests, tools, failures: Int
+    /// Distinct, in order of first change. A file changed by a shell command is not known here.
+    public let filesChanged: [String]
+    public let viaPaseo, mock: Bool
+
+    /// One digest per session, most recently active first. `events` may be in any order.
+    public static func digests(_ events: [StoredEvent]) -> [SessionDigest] {
+        var groups: [String: [StoredEvent]] = [:]
+        for stored in events { groups[stored.sessionKey, default: []].append(stored) }
+        return groups.map { key, unordered -> SessionDigest in
+            let group = unordered.sorted { $0.seq < $1.seq }
+            var files: [String] = [], seen = Set<String>()
+            var requests = 0, tools = 0, failures = 0
+            for stored in group {
+                let e = stored.event
+                switch e.eventType {
+                case .promptSubmitted: requests += 1
+                case .toolCompleted, .toolFailed:
+                    tools += 1
+                    let failed = e.eventType == .toolFailed || e.payload["exit_code"].flatMap(Int.init).map { $0 != 0 } == true
+                    if failed { failures += 1 }
+                    if !failed, EditCapture.tools.contains(e.payload["tool_name"] ?? ""), let changed = e.payload["files"] {
+                        for path in changed.split(separator: "\n").map(String.init) where seen.insert(path).inserted { files.append(path) }
+                    }
+                default: break
+                }
+            }
+            let first = group[0].event
+            let times = group.map(\.event.timestamp)
+            return SessionDigest(sessionKey: key, agent: first.agentType.title, sessionId: first.sessionId,
+                                 first: times.min() ?? first.timestamp, last: times.max() ?? first.timestamp,
+                                 requests: requests, tools: tools, failures: failures, filesChanged: files,
+                                 viaPaseo: group.contains { $0.event.providerKeys["paseo_id"] != nil },
+                                 mock: group.contains { $0.event.origin == .devMock })
+        }.sorted { ($0.last, $0.sessionKey) > ($1.last, $1.sessionKey) }
+    }
+
+    /// "요청 1 · 도구 4 · 실패 1 · 바꾼 파일 2"
+    public var summary: String {
+        // Codex with untrusted hooks, or a session opened and closed: say so instead of "요청 0 · 도구 0".
+        guard requests > 0 || tools > 0 else { return "시작·종료 기록만" }
+        var parts = ["요청 \(requests)", "도구 \(tools)"]
+        if failures > 0 { parts.append("실패 \(failures)") }
+        if !filesChanged.isEmpty { parts.append("바꾼 파일 \(filesChanged.count)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 public extension Store {
+    /// Every record of the project that a verified snapshot covers: what a reader outside the snap transaction may see.
+    func verifiedEvents(project: String) throws -> [StoredEvent] {
+        try locked {
+            try decodeEvents(db.query("""
+                SELECT e.* FROM events e WHERE e.project_id=? AND EXISTS (
+                  SELECT 1 FROM snapshot_ranges r JOIN snapshots n ON n.snap_id=r.snap_id
+                  WHERE r.session_key=e.session_key AND e.seq>r.from_seq AND e.seq<=r.to_seq
+                    AND n.project_id=e.project_id AND n.status='verified')
+                ORDER BY e.seq
+                """, [.text(project)]))
+        }
+    }
+
     /// Files changed in a project, newest change first. `verifiedOnly` keeps events that a verified snapshot covers,
     /// which is what a reader outside the snap transaction may see.
     func fileHistory(project: String, verifiedOnly: Bool = true) throws -> [FileHistory] {

@@ -243,6 +243,7 @@ public final class SnapCoordinator {
                                        ranges: rangeInfo, hasMock: hasMock,
                                        redactions: rangeEvents.reduce(0) { $0 + $1.event.redactionCount })
         view.fileAgents = try fileAgents(items.values.filter { $0.kind == .fileChanged }, project: projectId)
+        view.sessions = SessionDigest.digests(decisionEvents)
         var files: [(gen: String, target: String?, data: Data)] = []
         let projectRel = "wiki/projects/\(slug).md", handoffRel = "handoffs/\(slug)/latest.md"
         files.append(("project.md", projectRel, Data(Renderer.projectPage(view, path: projectRel).utf8)))

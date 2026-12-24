@@ -128,6 +128,8 @@ public enum BrainMCP {
         .init(name: "brain_source", description: "brain_search 결과의 출처 한 건을 원문 그대로 확인합니다. 결정이 실제로 그렇게 말해졌는지 검증할 때 씁니다.",
               inputSchema: object(["snapshot": ["type": "string", "description": "brain_search 결과의 snapshot 값"],
                                    "id": ["type": "string", "description": "인용(citation)의 id"]], required: ["snapshot", "id"]), readOnly: true),
+        .init(name: "brain_activity", description: "누가 무엇을 했는지 돌려줍니다: 세션별 요약(에이전트, 기간, 요청·도구·실패 횟수, 바꾼 파일)과 파일별 변경 이력(어느 에이전트의 어느 세션이 어떤 도구로 언제 바꿨는지). 다른 에이전트가 이미 손댄 파일인지 확인할 때 씁니다. 셸 명령으로 바꾼 파일은 여기에 나오지 않습니다.",
+              inputSchema: object([:]), readOnly: true),
         .init(name: "brain_handoff", description: "검증된 인계 문서(결정, 남은 작업, 최근 요청, 바뀐 파일, 성공한 명령, 실패, 마지막 에이전트 보고)를 Markdown으로 돌려줍니다. 이전 작업을 이어받을 때 먼저 읽으세요.",
               inputSchema: object(["snapshot": ["type": "string", "description": "특정 스냅 아이디. 비우면 최신."]]), readOnly: true),
     ]
@@ -189,6 +191,27 @@ public enum BrainMCP {
             let snapshot = try text("snapshot", required: true)!, id = try text("id", required: true)!
             guard !missing else { throw ContextError.snapshotMissing }
             return try json(coordinator().context(project: scope, policy: policy, snapshot: snapshot, citation: id))
+        case "brain_activity":
+            guard !missing else { return notice + "\n" + #"{"files":[],"sessions":[]}"# }
+            let reader = try coordinator()
+            // Same gate as every other read; then only what verified snapshots cover, from sessions the policy permits.
+            _ = try reader.context(project: scope, policy: policy, statusOnly: true)
+            let allowed = { (session: String) in policy.permits(session: session, in: scope) }
+            let sessions = SessionDigest.digests(try reader.store.verifiedEvents(project: expected).filter { allowed($0.sessionKey) })
+            let files = try reader.store.fileHistory(project: expected).compactMap { file -> [String: Any]? in
+                let changes = file.changes.filter { allowed($0.sessionKey) }
+                guard !changes.isEmpty else { return nil }
+                return ["path": FileHistory.display(file.path, root: scope.root),
+                        "changes": changes.map { ["agent": $0.agent.title, "session": $0.sessionId, "tool": $0.tool,
+                                                  "at": ISOTime.string($0.timestamp), "src": $0.deliveryId, "mock": $0.mock] as [String: Any] }]
+            }
+            let digest = sessions.map { d -> [String: Any] in
+                ["agent": d.agent, "session": d.sessionId, "from": ISOTime.string(d.first), "to": ISOTime.string(d.last),
+                 "requests": d.requests, "tools": d.tools, "failures": d.failures, "via_paseo": d.viaPaseo, "mock": d.mock,
+                 "files_changed": d.filesChanged.map { FileHistory.display($0, root: scope.root) }]
+            }
+            let body = try JSONSerialization.data(withJSONObject: ["sessions": digest, "files": files], options: [.sortedKeys, .withoutEscapingSlashes])
+            return notice + "\n" + String(decoding: body, as: UTF8.self)
         case "brain_handoff":
             guard !missing else { throw ContextError.snapshotMissing }
             let reader = try coordinator()

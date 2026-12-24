@@ -2389,6 +2389,52 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
     let page = try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
     #expect(page.contains("- `\(shared)` · Claude Code 1세션 · Codex 1세션 · `observed`"))
+    #expect(page.contains("\n\n- Codex · `MOCK_c` · 1970-01-01 00:00Z · 요청 0 · 도구 2 · 바꾼 파일 2 (`todo.py`, `docs/note.md`) · **MOCK(개발용 예시)**\n"))
+    #expect(page.contains("- Claude Code · `MOCK_a` · 1970-01-01 00:00Z · 요청 0 · 도구 2 · 바꾼 파일 1 (`todo.py`)"))
+    #expect(page.contains("- Claude Code · `MOCK_b` · 1970-01-01 00:00Z · 요청 0 · 도구 1 · 바꾼 파일 1 (`\(far)`)"))
+}
+
+@Test func sessionDigestCountsWhatEachSessionDid() throws {
+    let f = try Fixture()
+    var seq: Int64 = 0
+    func stored(_ agent: AgentType, _ session: String, _ type: EventType, _ payload: [String: String], _ time: Double,
+                keys: [String: String] = [:]) -> StoredEvent {
+        var e = f.event(at: time)
+        e.agentType = agent; e.sessionId = session; e.eventType = type; e.payload = payload; e.providerKeys = keys
+        seq += 1
+        return StoredEvent(sessionKey: e.sessionKey, seq: seq, event: e, dupGroupId: nil, dupStatus: "none")
+    }
+    let events = [
+        stored(.codex, "MOCK_two", .sessionStarted, [:], 10, keys: ["paseo_id": "MOCK-agent"]),
+        stored(.claude, "MOCK_one", .promptSubmitted, ["text": "개발용 예시(MOCK)"], 60),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Bash", "command": "true", "exit_code": "0"], 61),
+        stored(.claude, "MOCK_one", .toolFailed, ["tool_name": "Bash", "command": "false", "exit_code": "2"], 62),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": "/MOCK_Project/a.py"], 63),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Write", "files": "/MOCK_Project/a.py\n/MOCK_Project/b.py"], 64),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": "/MOCK_Project/c.py", "exit_code": "1"], 65),
+        stored(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Read", "files": "/MOCK_Project/d.py"], 66),
+        stored(.claude, "MOCK_one", .turnStopped, ["last_assistant_message": "개발용 예시(MOCK)"], 3_700),
+    ]
+    let digests = SessionDigest.digests(events.reversed())                // order of the input does not matter
+    #expect(digests.map(\.sessionKey) == ["claude:MOCK_one", "codex:MOCK_two"])   // most recently active first
+    let one = digests[0], two = digests[1]
+    #expect(one.requests == 1 && one.tools == 6 && one.failures == 2)
+    #expect(one.filesChanged == ["/MOCK_Project/a.py", "/MOCK_Project/b.py"])   // a failed edit and a read change nothing
+    #expect(one.first == Date(timeIntervalSince1970: 60) && one.last == Date(timeIntervalSince1970: 3_700) && !one.viaPaseo)
+    #expect(one.summary == "요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2" && two.summary == "시작·종료 기록만")
+    #expect(two.agent == "Codex" && two.viaPaseo && two.mock && two.filesChanged.isEmpty)
+    #expect(Renderer.minute(Date(timeIntervalSince1970: 60)) == "1970-01-01 00:01Z")
+    var view = ProjectSnapshotView(slug: "mock", root: "/MOCK_Project", projectId: "p_mock", snapId: "s_MOCK", genDirName: "MOCK",
+                                   createdAt: Date(timeIntervalSince1970: 0), items: [], decisions: [], ranges: [], hasMock: true, redactions: 0)
+    view.sessions = digests
+    let section = Renderer.sessionsSection(view)
+    #expect(section.contains("- Claude Code · `MOCK_one` · 1970-01-01 00:01Z–01:01Z · 요청 1 · 도구 6 · 실패 2 · 바꾼 파일 2 (`a.py`, `b.py`) · **MOCK"))
+    #expect(section.contains("- Codex · `MOCK_two` · 1970-01-01 00:00Z · 시작·종료 기록만 · Paseo · **MOCK"))
+    #expect(section.hasPrefix("## 세션별 작업\n시각은 UTC입니다."))
+    #expect(Renderer.sessionsSection(view, limit: 1).hasSuffix("- … 외 1개 세션\n"))
+    #expect(!Renderer.projectPage(ProjectSnapshotView(slug: "mock", root: "/MOCK_Project", projectId: "p_mock", snapId: "s_MOCK",
+        genDirName: "MOCK", createdAt: Date(timeIntervalSince1970: 0), items: [], decisions: [], ranges: [], hasMock: true,
+        redactions: 0), path: "wiki/projects/mock.md").contains("세션별 작업"))
 }
 
 @Test func lifecycleRecordsAloneAreNotCountedAsContentToSnap() throws {
@@ -2508,7 +2554,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
 
     let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
     let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-    #expect(catalog.count == 4 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(catalog.count == 5 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
     #expect(try body(call(server, "brain_status").text)["state"] as? String == "no_snapshot")
     #expect(try call(server, "brain_handoff").text.hasPrefix("snapshot_not_found"))
 
@@ -2531,6 +2577,10 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(!source.failed && source.text.contains("외부 의존성 없음"))
     let handoff = try call(server, "brain_handoff")
     #expect(!handoff.failed && handoff.text.contains("개발용 예시(MOCK) 인계입니다.") && handoff.text.contains(BrainMCP.notice))
+    let activity = try body(call(server, "brain_activity").text)
+    let digest = try #require((activity["sessions"] as? [[String: Any]])?.first)
+    #expect(digest["agent"] as? String == "Codex" && digest["requests"] as? Int == 1 && digest["mock"] as? Bool == true)
+    #expect((activity["files"] as? [[String: Any]])?.isEmpty == true)
     #expect(handoff.text.contains("# 작업 인계") && handoff.text.contains("외부 의존성 없음"))
 
     #expect(try call(server, "brain_source", ["snapshot": saved.snapId]).text.hasPrefix("invalid_arguments"))
@@ -2564,7 +2614,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // Revoking read permission takes effect on the next call of an already running server.
     scope.terminalReadAllowed = false
     try Policy(projects: [scope]).save(to: paths.policy)
-    for tool in ["brain_status", "brain_search", "brain_handoff"] {
+    for tool in ["brain_status", "brain_search", "brain_handoff", "brain_activity"] {
         let refused = try call(server, tool)
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
     }

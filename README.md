@@ -24,8 +24,9 @@ context to the next agent.
 - **Optional Paseo status link** (off by default) reads the local Paseo agent list and pending approvals
   (`paseo ls`, `paseo permit ls`). Conversations are never read.
 - **Quick Snap** saves the new activity of a session (or a whole project) into a local wiki: requests, decisions with
-  their reasons, commands that ran with their exit codes when the agent reports them, changed files, and the agent's own report marked as
-  unverified. Every line links back to the event it came from. A short glove animation plays only after the save is
+  their reasons, commands that ran with their exit codes when the agent reports them, changed files and who changed them,
+  a per-session summary, and the agent's own report marked as unverified. (Files changed with an editing tool are
+  recorded; a file changed by a shell command only shows up as that command.) Every line links back to the event it came from. A short glove animation plays only after the save is
   verified on disk. The same snap can be asked for from a terminal with `inotch snap` while the app is running.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
@@ -92,9 +93,10 @@ The app points that link at itself when it starts, so moving or rebuilding the a
 2. Run once the command from **MCP 연결 명령 복사** on that screen (or `inotch mcp setup` in the project folder).
    Claude Code registers it for that project only; Codex registers it in the user configuration and it reads only the
    project of the folder it is started in.
-3. The agent gets four tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`. All are read-only, and turning
-   reading off makes an already running server refuse from the next call. What an agent reads may become part of the
-   conversation of the model you use.
+3. The agent gets five tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`.
+   `brain_activity` returns what each session did and the change history of each file (which session of which agent
+   changed it). All are read-only, and turning reading off makes an already running server refuse from the next call.
+   What an agent reads may become part of the conversation of the model you use.
 
 ## Privacy
 

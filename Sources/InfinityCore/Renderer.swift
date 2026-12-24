@@ -27,6 +27,8 @@ public struct ProjectSnapshotView {
     public var redactions: Int
     /// Changed file path → "Claude Code 2세션 · Codex 1세션" (who changed it, from the events the item cites).
     public var fileAgents: [String: String] = [:]
+    /// What each session did, most recently active first.
+    public var sessions: [SessionDigest] = []
 }
 
 /// Deterministic Markdown rendering. Output depends only on inputs (no wall-clock reads).
@@ -130,7 +132,34 @@ public enum Renderer {
         s += itemsSection("관측된 실행", [.command], v) + "\n"
         s += itemsSection("오류와 실패", [.error], v) + "\n"
         s += itemsSection("에이전트 보고 (미검증)", [.agentReport], v, limit: 10)
+        if !v.sessions.isEmpty { s += "\n" + sessionsSection(v) }
         return s
+    }
+
+    /// Who did what: one line per session. Counts come from the ledger records, not from anything an agent said.
+    static func sessionsSection(_ v: ProjectSnapshotView, limit: Int = 12) -> String {
+        var s = "## 세션별 작업\n시각은 UTC입니다. 횟수는 에이전트의 말이 아니라 수신한 기록에서 센 값입니다.\n\n"
+        for d in v.sessions.prefix(limit) {
+            let from = minute(d.first), to = minute(d.last)
+            // Same day: show the end as a time only.
+            let span = from == to ? from : (from.prefix(10) == to.prefix(10) ? from + "–" + to.suffix(6) : from + " – " + to)
+            var line = "- \(d.agent) · `\(d.sessionId.prefix(8))` · \(span) · \(d.summary)"
+            if !d.filesChanged.isEmpty {
+                let names = d.filesChanged.prefix(4).map { "`\(FileHistory.display($0, root: v.root))`" }.joined(separator: ", ")
+                line += " (" + names + (d.filesChanged.count > 4 ? " 외 \(d.filesChanged.count - 4)개" : "") + ")"
+            }
+            if d.viaPaseo { line += " · Paseo" }
+            s += line + mockTag(d.mock) + "\n"
+        }
+        if v.sessions.count > limit { s += "- … 외 \(v.sessions.count - limit)개 세션\n" }
+        return s
+    }
+
+    /// "2026-12-24 06:02Z": minute precision, UTC, so the page does not depend on where it is rendered.
+    static func minute(_ date: Date) -> String {
+        let text = ISOTime.string(date)          // 2026-12-24T06:02:46.648Z
+        guard text.count >= 16 else { return text }
+        return text.prefix(10) + " " + text.dropFirst(11).prefix(5) + "Z"
     }
 
     public static func handoff(_ v: ProjectSnapshotView, path: String, events: [StoredEvent] = []) -> String {
