@@ -34,9 +34,12 @@ public struct ProjectSnapshotView {
 /// Deterministic Markdown rendering. Output depends only on inputs (no wall-clock reads).
 public enum Renderer {
     static func day(_ d: Date) -> String { ISOTime.string(d) }
+    /// A path as a person reads and searches it: the home folder shortened, and Hangul in composed form.
+    /// File APIs hand paths back decomposed (NFD), which most editors do not match against typed text.
+    /// Display only: project identity and policy matching keep using the path the file system reports.
     static func home(_ p: String) -> String {
         let h = NSHomeDirectory()
-        return p.hasPrefix(h) ? "~" + p.dropFirst(h.count) : p
+        return (p.hasPrefix(h) ? "~" + p.dropFirst(h.count) : p).precomposedStringWithCanonicalMapping
     }
     static func isInside(_ path: String, root: String) -> Bool {
         let base = root.hasSuffix("/") ? String(root.dropLast()) : root

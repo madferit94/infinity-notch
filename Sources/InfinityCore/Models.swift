@@ -212,7 +212,8 @@ public enum ProjectIdentity {
     }
     public static func projectId(root: String) -> String { "p_" + String(Hashing.sha256Hex(root).prefix(8)) }
     public static func slugBase(root: String) -> String {
-        let name = URL(fileURLWithPath: root).lastPathComponent.lowercased()
+        // Composed form, so that a page named after a Hangul folder is found by typing its name.
+        let name = URL(fileURLWithPath: root).lastPathComponent.lowercased().precomposedStringWithCanonicalMapping
         let allowed = name.map { $0.isLetter || $0.isNumber ? $0 : "-" }
         let s = String(allowed).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         return s.isEmpty ? "project" : s

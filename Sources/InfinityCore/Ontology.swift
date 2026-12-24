@@ -26,7 +26,7 @@ public struct FileHistory: Equatable, Sendable {
     /// Shown relative to the project when inside it, with the home folder shortened otherwise.
     public static func display(_ path: String, root: String) -> String {
         let base = root.hasSuffix("/") ? String(root.dropLast()) : root
-        if path.hasPrefix(base + "/") { return String(path.dropFirst(base.count + 1)) }
+        if path.hasPrefix(base + "/") { return String(path.dropFirst(base.count + 1)).precomposedStringWithCanonicalMapping }
         return Renderer.home(path)
     }
 }

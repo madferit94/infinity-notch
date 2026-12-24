@@ -41,6 +41,8 @@ func describe(_ p: Policy.Project) -> String {
         + (p.terminalReadAllowed == true ? " · 브레인 읽기 허용" : "")
 }
 
+enum CLIError: Error { case usage }
+
 let usage = """
     inotch — Infinity Notch의 터미널 도구 (앱이 켜져 있어야 스냅·수신이 반영됩니다)
 
@@ -49,6 +51,9 @@ let usage = """
       inotch project list                   허용한 프로젝트와 설정을 보여 줍니다
 
     프로젝트 연결
+      inotch connect <폴더> --text|--metadata-only [--agents claude,codex] [--auto-snap] [--yes]
+                                            허용 + 훅 설치를 한 번에 합니다. --yes 가 없으면 미리보기만 합니다
+      inotch disconnect <폴더> [--yes]      훅과 허용을 거둡니다 (저장된 기록은 지우지 않음)
       inotch project add <폴더> [--metadata-only] [--wiki-off]
                                             프로젝트를 허용합니다 (--metadata-only: 요청·응답 문장을 저장하지 않음)
       inotch project remove <폴더>          허용을 거둡니다 (저장된 기록은 지우지 않음)
@@ -116,6 +121,108 @@ case "project":
         fputs("홈 폴더나 그 상위 폴더는 허용하지 않습니다(그 아래 모든 프로젝트가 수집됨). 구체적인 프로젝트 폴더를 지정하세요.\n", stderr); exit(1)
     } catch {
         fputs("프로젝트 설정 실패 · \(error)\n", stderr); exit(1)
+    }
+case "connect":
+    // inotch connect <folder> --text|--metadata-only [--agents claude,codex] [--auto-snap] [--yes]
+    // One step for: allow the project, install its hooks, optionally turn on auto snap. Shows the plan and writes
+    // nothing unless --yes is given.
+    do {
+        var rest = Array(args.dropFirst()), flags = Set<String>(), agents = HookInstaller.Agent.allCases
+        guard let folder = rest.first, !folder.hasPrefix("--") else { throw CLIError.usage }
+        rest.removeFirst()
+        while let flag = rest.first {
+            rest.removeFirst()
+            if flag == "--agents", let list = rest.first {
+                rest.removeFirst()
+                let named = list.split(separator: ",").map { HookInstaller.Agent(rawValue: String($0)) }
+                guard !named.isEmpty, !named.contains(nil) else { throw CLIError.usage }
+                agents = named.compactMap { $0 }
+            } else if ["--text", "--metadata-only", "--auto-snap", "--yes"].contains(flag) { flags.insert(flag) } else { throw CLIError.usage }
+        }
+        guard !(flags.contains("--text") && flags.contains("--metadata-only")) else { throw CLIError.usage }
+        let root = try Policy.projectRoot(folder)
+        let policy = try Policy.current(at: paths.policy)
+        let existing = policy.projects.first { $0.root == root }
+        guard let executable = HookInstaller.currentExecutablePath() else { fputs("실행 파일 경로를 확인할 수 없습니다.\n", stderr); exit(1) }
+        let stable = HookInstaller.stableHelperPath(support: paths.support)
+        let installer = HookInstaller(support: paths.support, helper: stable)
+        let plans = try agents.map { try installer.plan($0, project: root) }
+
+        print("연결할 프로젝트 · " + root)
+        if let existing {
+            print("  이미 허용된 프로젝트입니다 · " + describe(existing))
+            if existing.excluded == true { print("  주의: 수집 제외 상태입니다. 앱 설정에서 \"허용\"으로 바꿔야 기록이 들어옵니다.") }
+            if flags.contains("--text"), existing.textMode == .metadataOnly {
+                print("  본문 저장으로 넓히는 것은 터미널에서 하지 않습니다. 앱 설정의 \"범위·텍스트 변경…\"에서 바꾸세요.")
+            }
+        } else {
+            guard flags.contains("--text") || flags.contains("--metadata-only") else {
+                print("""
+                      새 프로젝트입니다. 무엇을 저장할지 골라 다시 실행하세요. 지금은 아무것도 쓰지 않았습니다.
+                        --metadata-only   요청·응답 문장은 저장하지 않고, 세션 상태·도구 이름·파일 경로·종료 코드만 남깁니다
+                        --text            요청과 에이전트의 마지막 답도 저장합니다(비밀값으로 보이는 문자열은 가립니다).
+                                          결정·이유·인계 문서는 이 방식에서만 만들어집니다
+                      """)
+                exit(64)
+            }
+            print("  새로 허용합니다 · " + (flags.contains("--text") ? "마스킹한 텍스트 포함" : "메타데이터만") + " · 모든 세션")
+        }
+        if flags.contains("--auto-snap") { print("  자동 스냅을 켭니다(에이전트가 답을 마치면 스스로 저장)") }
+        for plan in plans {
+            print("  \(plan.agent.title) 훅 · " + plan.path + " · "
+                  + (plan.alreadyInstalled ? "이미 설치됨" : (plan.existed ? "기존 파일에 추가(이전 파일은 백업)" : "새 파일")
+                     + " · 이벤트 \(plan.addedEvents.count)종" + (plan.preservedHookGroups > 0 ? " · 기존 훅 \(plan.preservedHookGroups)개는 그대로" : "")))
+        }
+        guard flags.contains("--yes") else {
+            print("\n여기까지는 미리보기입니다. 아무것도 쓰지 않았습니다. 그대로 적용하려면 같은 명령 끝에 --yes 를 붙이세요.")
+            exit(0)
+        }
+        let saved = try Policy.update(at: paths.policy) { policy in
+            policy.allow(root: root, metadataOnly: existing == nil && flags.contains("--metadata-only"))
+            if flags.contains("--auto-snap"), let i = policy.projects.firstIndex(where: { $0.root == root }) { policy.projects[i].autoSnap = true }
+        }
+        if !FileManager.default.isExecutableFile(atPath: stable) {
+            try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
+        }
+        for plan in plans where !plan.alreadyInstalled { try installer.apply(plan) }
+        print("\n연결했습니다 · " + (saved.projects.first { $0.root == root }.map(describe) ?? root))
+        print("남은 일")
+        for agent in agents { print("  " + agent.trustStep) }
+        print("  이 폴더에서 새로 시작한 세션부터 노치에 나타납니다. 들어오는지는 inotch doctor 로 확인하세요.")
+    } catch CLIError.usage {
+        fputs("inotch connect <폴더> --text|--metadata-only [--agents claude,codex] [--auto-snap] [--yes]\n", stderr); exit(64)
+    } catch Policy.ProjectError.notADirectory {
+        fputs("폴더가 없거나 절대 경로가 아닙니다. /로 시작하는 기존 폴더 경로를 지정하세요.\n", stderr); exit(1)
+    } catch Policy.ProjectError.tooBroad {
+        fputs("홈 폴더나 그 상위 폴더는 연결하지 않습니다(그 아래 모든 프로젝트가 수집됨). 구체적인 프로젝트 폴더를 지정하세요.\n", stderr); exit(1)
+    } catch {
+        fputs("연결 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
+    }
+case "disconnect":
+    // inotch disconnect <folder> [--yes]   Removes this project's hooks and its permission. Saved records stay.
+    do {
+        guard (2...3).contains(args.count), !args[1].hasPrefix("--"), args.count == 2 || args[2] == "--yes" else { throw CLIError.usage }
+        let url = URL(fileURLWithPath: args[1]).standardizedFileURL.resolvingSymlinksInPath()
+        let policy = try Policy.current(at: paths.policy)
+        let listed = policy.projects.contains { [args[1], url.path].contains($0.root) }
+        let installer = HookInstaller(support: paths.support, helper: HookInstaller.stableHelperPath(support: paths.support))
+        let hooked = HookInstaller.Agent.allCases.filter { installer.installed($0, project: url.path) }
+        print("연결을 끊을 프로젝트 · " + url.path)
+        print("  허용 목록 · " + (listed ? "제거합니다" : "목록에 없습니다"))
+        print("  훅 · " + (hooked.isEmpty ? "설치된 훅이 없습니다" : hooked.map(\.title).joined(separator: ", ") + " 훅을 제거합니다(다른 설정은 그대로)"))
+        print("  이미 저장된 위키·인계 문서·원장은 지우지 않습니다.")
+        guard listed || !hooked.isEmpty else { exit(1) }
+        guard args.count == 3 else {
+            print("\n여기까지는 미리보기입니다. 아무것도 바꾸지 않았습니다. 그대로 적용하려면 같은 명령 끝에 --yes 를 붙이세요.")
+            exit(0)
+        }
+        for agent in hooked { try installer.remove(agent, project: url.path) }
+        if listed { try Policy.update(at: paths.policy) { _ = $0.revoke(path: args[1]) } }
+        print("\n연결을 끊었습니다.")
+    } catch CLIError.usage {
+        fputs("inotch disconnect <폴더> [--yes]\n", stderr); exit(64)
+    } catch {
+        fputs("연결 해제 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
     }
 case "snap":
     // inotch snap [--project /absolute/path] [--wait seconds]   (default: current folder, 30 s)

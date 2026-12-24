@@ -60,20 +60,27 @@ open -g build/InfinityNotch.app
 
 ## 에이전트 연결
 
+가장 빠른 길은 터미널 한 줄입니다. 먼저 미리보기를 보고, 같은 명령에 `--yes`를 붙이면 적용됩니다.
+
+```sh
+INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"    # 앱을 한 번 실행하면 생깁니다
+"$INOTCH" connect /path/to/project --metadata-only          # 미리보기: 무엇을 쓸지 보여 주고 아무것도 쓰지 않음
+"$INOTCH" connect /path/to/project --metadata-only --yes    # 프로젝트 허용 + Codex·Claude Code 훅 설치
+"$INOTCH" disconnect /path/to/project --yes                 # 훅과 허용을 거둠(저장된 기록은 그대로)
+```
+
+`--metadata-only`는 요청·응답 문장을 저장하지 않고, `--text`는 저장합니다(결정·이유·인계 문서는 `--text`에서만 만들어집니다).
+`--auto-snap`을 붙이면 자동 스냅도 켭니다. 이미 연결한 프로젝트의 저장 범위를 터미널에서 넓히지는 않습니다.
+
+같은 일을 단계별로 하려면:
+
 1. 패널 설정에서 프로젝트 폴더를 추가합니다(홈이나 workspace 전체가 아니라 구체적인 프로젝트 하나). 요청·응답 문장을 저장하지
    않으려면 *메타데이터만*, 세션 상태만 보려면 *위키 저장 끄기* 를 고르세요.
-2. 그 프로젝트에만 훅을 설치합니다. 설정의 프로젝트 줄(**훅 설치·제거…**) 또는 터미널에서:
-
-   ```sh
-   INOTCH=build/local/InfinityNotch.app/Contents/MacOS/inotch
-   $INOTCH hooks plan    --agent codex  --project /path/to/project   # 미리보기, 아무것도 쓰지 않음
-   $INOTCH hooks install --agent codex  --project /path/to/project
-   $INOTCH hooks install --agent claude --project /path/to/project
-   $INOTCH hooks remove  --agent codex  --project /path/to/project
-   ```
+2. 그 프로젝트에만 훅을 설치합니다. 설정의 프로젝트 줄(**훅 설치·제거…**) 또는 `inotch hooks plan|install|remove --agent
+   codex|claude --project <폴더>`를 씁니다.
 
    `<프로젝트>/.codex/hooks.json`과 `<프로젝트>/.claude/settings.local.json`만 씁니다. 기존 설정은 보존하고 이전 파일은 백업하며,
-   홈 폴더(사용자 전체 설정이 됨)는 거부합니다. 앱을 옮기면 훅은 조용히 끝나고 에이전트를 막지 않습니다.
+   홈 폴더(사용자 전체 설정이 됨)는 거부합니다. 앱이 없어지면 훅은 조용히 끝나고 에이전트를 막지 않습니다.
 3. 각 에이전트에서 한 번 승인합니다. Codex는 `/hooks`에서 새 훅을 검토·신뢰하고, Claude Code는 폴더 신뢰를 수락합니다.
    Codex는 훅을 하나씩 따로 신뢰합니다. **이 프로젝트의 훅 12개를 모두** 신뢰해야 하며, 일부만 신뢰하면 세션 시작만 보이고
    요청·명령·종료는 들어오지 않습니다(`inotch doctor`가 이 상태를 알려 줍니다).

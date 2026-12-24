@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import unicodedata
 
 
 def main():
@@ -55,10 +56,21 @@ def main():
         ("codex", "MOCK-e2e-codex", "session.started"), ("claude", "MOCK-e2e-claude", "prompt.submitted")}, spooled
     assert all(e["providerKeys"].get("paseo_id") == "MOCK-paseo-" + e["agentType"] for e in spooled), spooled
     assert all(b"INOTCHCANARY" not in p.read_bytes() for p in (support / "spool").glob("*.json"))
-    # Fail-open: the same command with the helper moved away exits 0 silently.
-    moved = subprocess.run(["/bin/sh", "-c", commands["codex"].replace(str(inotch), str(inotch) + "-moved")],
-                           input="{}", text=True, capture_output=True, env=env)
-    assert moved.returncode == 0 and moved.stdout == "" and moved.stderr == "", moved
+    # Hook commands name the fixed link in the data folder, which points at the receiver that installed them.
+    link = support / "bin/inotch"
+    # The repository path contains Hangul: compare in one Unicode form (the CLI and Python may differ).
+    nfc = lambda text: unicodedata.normalize("NFC", str(text))
+    assert all(nfc(link) in nfc(command) and nfc(inotch) not in nfc(command) for command in commands.values()), commands
+    assert link.is_symlink() and nfc(os.path.realpath(link)) == nfc(os.path.realpath(inotch)), os.readlink(link)
+    # Fail-open: with the link gone (the app was deleted) the same command exits 0 silently and spools nothing.
+    before = len(list((support / "spool").glob("*.json")))
+    target = os.readlink(link)
+    link.unlink()
+    for agent, command in commands.items():
+        gone = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payloads[agent]), text=True, capture_output=True, env=env)
+        assert gone.returncode == 0 and gone.stdout == "" and gone.stderr == "", gone
+    assert len(list((support / "spool").glob("*.json"))) == before
+    os.symlink(target, link)
     for agent in ["codex", "claude"]:
         assert "제거 완료" in cli("remove", "--agent", agent, "--project", str(project))
     assert not (project / ".codex").exists()
@@ -66,8 +78,51 @@ def main():
     refused = subprocess.run([inotch, "hooks", "plan", "--agent", "codex", "--project", os.path.expanduser("~")],
                              env=env, text=True, capture_output=True)
     assert refused.returncode == 1 and "홈 폴더" in refused.stderr and "projectNotAllowed" not in refused.stderr, refused
+
+    # `inotch connect`: allow + hooks in one step, for a second project that is not in the policy yet.
+    other = root / "MOCK-second"
+    (other / ".claude").mkdir(parents=True)
+    (other / ".claude/settings.local.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
+
+    def tool(*args):
+        return subprocess.run([inotch, *args], env=env, text=True, capture_output=True)
+
+    def listed():
+        return {nfc(p["root"]): p for p in json.loads(policy.read_text())["projects"]}
+
+    undecided = tool("connect", str(other))
+    assert undecided.returncode == 64 and "--metadata-only" in undecided.stdout and "--text" in undecided.stdout, undecided
+    preview = tool("connect", str(other), "--metadata-only", "--auto-snap")
+    assert preview.returncode == 0 and "미리보기" in preview.stdout and "새로 허용합니다 · 메타데이터만" in preview.stdout, preview
+    assert nfc(other.resolve()) not in listed() and not (other / ".codex").exists()            # a preview writes nothing
+    assert json.loads((other / ".claude/settings.local.json").read_text()) == {"permissions": {"allow": ["Bash(ls)"]}}
+    done = tool("connect", str(other), "--metadata-only", "--auto-snap", "--yes")
+    assert done.returncode == 0 and "연결했습니다" in done.stdout and "/hooks" in done.stdout, done
+    entry = listed()[nfc(other.resolve())]
+    assert entry["textMode"] == "metadata_only" and entry["autoSnap"] is True and "excluded" not in entry, entry
+    assert len(json.loads((other / ".codex/hooks.json").read_text())["hooks"]) == 12
+    kept = json.loads((other / ".claude/settings.local.json").read_text())
+    assert kept["permissions"] == {"allow": ["Bash(ls)"]} and len(kept["hooks"]) == 12
+    # Asking for text on a project that is already metadata-only does not widen it from the terminal.
+    again = tool("connect", str(other), "--text", "--yes")
+    assert again.returncode == 0 and "넓히는 것은 터미널에서 하지 않습니다" in again.stdout and "이미 설치됨" in again.stdout, again
+    assert listed()[nfc(other.resolve())]["textMode"] == "metadata_only"
+    only = tool("connect", str(other), "--agents", "nosuch")
+    assert only.returncode == 64, only
+    home = tool("connect", os.path.expanduser("~"), "--metadata-only", "--yes")
+    assert home.returncode == 1 and "홈 폴더" in home.stderr, home
+    # `inotch disconnect`: preview, then hooks and permission are removed and the user's own settings stay.
+    look = tool("disconnect", str(other))
+    assert look.returncode == 0 and "미리보기" in look.stdout and nfc(other.resolve()) in listed() and (other / ".codex").exists(), look
+    bye = tool("disconnect", str(other), "--yes")
+    assert bye.returncode == 0 and "연결을 끊었습니다" in bye.stdout, bye
+    assert nfc(other.resolve()) not in listed() and nfc(project.resolve()) in listed()
+    assert not (other / ".codex").exists()
+    assert json.loads((other / ".claude/settings.local.json").read_text()) == {"permissions": {"allow": ["Bash(ls)"]}}
+    assert tool("disconnect", str(other), "--yes").returncode == 1                                  # nothing left to undo
     print("합성 훅 입력(개발용 예시) · 임시 프로젝트에 Codex·Claude 훅 설치 → 설치된 명령 실행 → 스풀 2건(PASEO_AGENT_ID 연결, "
-          "비밀값 마스킹) → 앱 이동 시 조용히 종료 → 제거 후 기존 설정 그대로 · 홈 폴더 설치 거부")
+          "비밀값 마스킹) → 고정 연결이 사라지면 조용히 종료 → 제거 후 기존 설정 그대로 · 홈 폴더 설치 거부 · "
+          "connect(미리보기는 아무것도 안 씀, 적용, 범위 안 넓힘) → disconnect")
 
 
 if __name__ == "__main__":

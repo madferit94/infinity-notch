@@ -70,22 +70,30 @@ The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add de
 
 ## Connecting agents
 
+The quickest way is one terminal line. Look at the preview first; the same command with `--yes` applies it.
+
+```sh
+INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"    # appears once the app has run
+"$INOTCH" connect /path/to/project --metadata-only          # preview: shows what would be written, writes nothing
+"$INOTCH" connect /path/to/project --metadata-only --yes    # allow the project + install Codex and Claude Code hooks
+"$INOTCH" disconnect /path/to/project --yes                 # remove the hooks and the permission (saved records stay)
+```
+
+`--metadata-only` stores no request or response text; `--text` does (decisions, reasons and the handoff document exist
+only with `--text`). Add `--auto-snap` to turn auto snap on as well. A project that is already connected is never
+widened from the terminal.
+
+The same thing step by step:
+
 1. In the panel settings, add a project folder (pick a specific project, not your whole home or workspace folder).
    Choose *메타데이터만* (metadata only) if you do not want request/response text stored, or use *위키 저장 끄기* (wiki storage off) to only show
    session status.
-2. Install the hooks for that project only, from the settings row (**훅 설치·제거…**, install/remove hooks) or the terminal:
-
-   ```sh
-   INOTCH=build/local/InfinityNotch.app/Contents/MacOS/inotch
-   $INOTCH hooks plan    --agent codex  --project /path/to/project   # preview, writes nothing
-   $INOTCH hooks install --agent codex  --project /path/to/project
-   $INOTCH hooks install --agent claude --project /path/to/project
-   $INOTCH hooks remove  --agent codex  --project /path/to/project
-   ```
+2. Install the hooks for that project only, from the settings row (**훅 설치·제거…**, install/remove hooks) or with
+   `inotch hooks plan|install|remove --agent codex|claude --project <folder>`.
 
    This writes only `<project>/.codex/hooks.json` and `<project>/.claude/settings.local.json`, keeps your existing
    settings, backs up the previous file and refuses your home folder (which would make them user-wide settings).
-   If the app is moved, the hook exits silently and never blocks the agent.
+   If the app is gone, the hook exits silently and never blocks the agent.
 3. Approve once in each agent: Codex asks you to review the new hooks in `/hooks`; Claude Code asks you to trust the folder.
    Codex trusts every hook separately. Trust **all twelve hooks of the project**; with only some trusted you will see
    session starts but no requests, commands or stops (`inotch doctor` points this out).

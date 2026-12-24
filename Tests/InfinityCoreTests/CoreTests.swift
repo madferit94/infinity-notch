@@ -2865,3 +2865,30 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let shown = empty.addingFiles(history, root: real) { $0 == "claude:MOCK_x" }
     #expect(shown.nodes.map(\.id) == ["file/" + real + "/a.py", "session/claude:MOCK_x"])
 }
+
+@Test func hangulPathsAreOneProjectAndReadInComposedForm() throws {
+    // File APIs return Hangul decomposed (NFD); agents may report the same folder composed (NFC).
+    let composed = "/MOCK/workspace/프로젝트", decomposed = composed.decomposedStringWithCanonicalMapping
+    #expect(composed == decomposed && Array(composed.unicodeScalars) != Array(decomposed.unicodeScalars))   // equal as text, two byte forms
+    // Display: one composed form, whichever came in.
+    #expect(Array(Renderer.home(decomposed).unicodeScalars) == Array(composed.unicodeScalars))
+    #expect(Array(Renderer.home(composed).unicodeScalars) == Array(composed.unicodeScalars))
+    #expect(Array(FileHistory.display(decomposed + "/할 일.py", root: decomposed).unicodeScalars) == Array("할 일.py".unicodeScalars))
+    #expect(Array(ProjectIdentity.slugBase(root: decomposed).unicodeScalars) == Array("프로젝트".unicodeScalars))
+    // Identity: Swift compares strings by canonical equivalence, so both forms are the same policy root …
+    let policy = Policy(projects: [Policy.Project(root: decomposed)])
+    #expect(policy.project(containing: composed)?.root == decomposed)
+    #expect(policy.project(containing: composed + "/src") != nil && policy.project(containing: "/MOCK/workspace/프로젝트2") == nil)
+    // … and the gate gives one project id for a folder that exists on disk, in either form.
+    let f = try Fixture(), folder = f.dir.appendingPathComponent("한글 프로젝트")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let root = try Policy.projectRoot(folder.path)
+    let gate = IngestGate(policy: Policy(projects: [Policy.Project(root: root)]))
+    func event(_ cwd: String) throws -> CommonEvent {
+        let fields = ["cwd": cwd, "session_id": "MOCK-form", "hook_event_name": "UserPromptSubmit", "prompt": "개발용 예시(MOCK)"]
+        return try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject: fields)).get()
+    }
+    let a = try event(folder.path.precomposedStringWithCanonicalMapping), b = try event(folder.path.decomposedStringWithCanonicalMapping)
+    #expect(a.projectId == b.projectId && a.projectId == ProjectIdentity.projectId(root: root))
+    #expect(Array(a.projectRoot.unicodeScalars) == Array(b.projectRoot.unicodeScalars))
+}
