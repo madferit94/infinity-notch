@@ -396,6 +396,7 @@ final class PanelModel: ObservableObject {
 
     // MARK: terminal snap requests (`inotch snap`)
     private var checkingRequests = false
+    private var drainFirst = SnapRequest.DrainFirst()
     private func serveSnapRequests() {
         guard ready, !busy, !processing, sequence == nil, !checkingRequests else { return }
         checkingRequests = true
@@ -403,16 +404,16 @@ final class PanelModel: ObservableObject {
             let support = engine.paths.support
             let request = SnapRequest.pending(support: support).first
             // `claude -p …; inotch snap`: the last hook may have written its record a moment before the request.
-            // Take those records into the ledger first; the request is served on the next poll.
+            // Take those records into the ledger first (once per request); the request is served on the next poll.
             let undrained = request != nil && !engine.paths.spool.pending().isEmpty
             // The policy on disk decides, not the copy the panel last displayed.
             let disk = request == nil ? nil : try? Policy.current(at: engine.paths.policy)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingRequests = false
-                guard let request else { return }
+                guard let request else { _ = self.drainFirst.needed(for: nil, spoolHasFiles: false); return }
                 guard self.ready, !self.busy, !self.processing, self.sequence == nil else { return }   // retried on the next poll
-                if undrained { self.run { _ in nil }; return }
+                if self.drainFirst.needed(for: request, spoolHasFiles: undrained) { self.run { _ in nil }; return }
                 self.serve(request, policy: disk, support: support)
             }
         }

@@ -2253,6 +2253,12 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(first.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)   // read once
     second.cancel(support: support)
     #expect(SnapRequest.pending(support: support, now: now).isEmpty)
+    // Records still in the spool are taken into the ledger first, once per request; a file that stays cannot hold it.
+    var drain = SnapRequest.DrainFirst()
+    let asked: [(SnapRequest?, Bool)] = [(nil, true), (first, true), (first, true), (second, true), (second, false),
+                                         (nil, false), (first, false), (first, true)]
+    let answers = asked.map { drain.needed(for: $0.0, spoolHasFiles: $0.1) }
+    #expect(answers == [false, true, false, true, false, false, false, true])
     try second.reply(.init(status: "verified", message: "개발용 예시(MOCK)"), support: support)   // the terminal gave up: no orphan reply
     #expect(second.awaitReply(support: support, timeout: 0.05, poll: 0.01) == nil)
     #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
@@ -2363,8 +2369,10 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(graph.links.allSatisfy { ids.contains($0.record) && ids.contains($0.session) && !$0.evidence.isEmpty })
 
     // A session the policy does not permit contributes neither a link nor, alone, a file.
+    // Order follows the newest change the reader may see: Codex touched todo.py last (30), but without that session
+    // its newest visible change (20) is older than the one to the other file (25).
     let filtered = empty.addingFiles(history, root: "/MOCK_Project") { $0 != "codex:MOCK_c" }
-    #expect(filtered.nodes.filter { $0.kind == "file" }.map(\.label) == ["todo.py", far])
+    #expect(filtered.nodes.filter { $0.kind == "file" }.map(\.label) == [far, "todo.py"])
     #expect(!filtered.nodes.contains { $0.id == "session/codex:MOCK_c" })
 
     // The limit counts files the reader may see: newer files of an excluded session must not use it up.
@@ -2535,6 +2543,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
                       .text(ISOTime.string(Date()))])
     let latest = try call(server, "brain_handoff")
     #expect(!latest.failed && latest.text.contains("# 작업 인계") && latest.text.contains("외부 의존성 없음"))
+    #expect(try call(server, "brain_handoff", ["snapshot": ""]).text == latest.text)        // "비우면 최신"
     #expect(try body(call(server, "brain_status").text)["snapshot"] as? String == saved.snapId)
 
     // Registered once for every folder (no project id): the project is the one containing the starting folder.

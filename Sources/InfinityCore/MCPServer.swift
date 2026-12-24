@@ -193,7 +193,8 @@ public enum BrainMCP {
             guard !missing else { throw ContextError.snapshotMissing }
             let reader = try coordinator()
             // Without an id this is the latest verified snapshot, even while a newer one has not verified.
-            let wanted = try text("snapshot") ?? reader.context(project: scope, policy: policy, statusOnly: true).snapshot
+            let given = try text("snapshot").flatMap { $0.isEmpty ? nil : $0 }
+            let wanted = try given ?? reader.context(project: scope, policy: policy, statusOnly: true).snapshot
             guard let wanted, let document = try reader.verifiedHandoff(project: scope, policy: policy, snapshot: wanted) else {
                 throw ContextError.snapshotMissing
             }

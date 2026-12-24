@@ -69,6 +69,19 @@ public struct SnapRequest: Codable, Equatable, Sendable {
     }
 
     /// The reply is written before the request disappears, so a waiting terminal never sees neither.
+    /// `claude -p …; inotch snap`: a record the last hook wrote a moment before the request must reach the ledger
+    /// before the request is served. One attempt per request: a file the ledger cannot take stays in the spool
+    /// (and other projects keep writing to it), which must not hold the request until the terminal gives up.
+    public struct DrainFirst {
+        private var attempted: String?
+        public init() {}
+        public mutating func needed(for request: SnapRequest?, spoolHasFiles: Bool) -> Bool {
+            guard let request else { attempted = nil; return false }
+            if spoolHasFiles, attempted != request.id { attempted = request.id; return true }
+            return false
+        }
+    }
+
     /// A terminal that gave up has removed its request; answering it would only leave a file nobody reads.
     public func reply(_ reply: Reply, support: URL) throws {
         guard FileManager.default.fileExists(atPath: Self.requestURL(id, support: support).path) else { return }

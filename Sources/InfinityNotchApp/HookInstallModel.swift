@@ -92,14 +92,7 @@ extension PanelModel {
     }
 
     static func describe(_ error: Error) -> String {
-        switch error as? HookInstaller.InstallError {
-        case .projectNotAllowed: return "홈 폴더나 그 상위 폴더에는 설치하지 않습니다(전역 설정이 됨)"
-        case .unsafePath: return "설정 폴더가 링크이거나 파일이 아닙니다"
-        case .unreadableSettings: return "기존 설정 파일을 JSON으로 읽을 수 없어 건드리지 않았습니다"
-        case .changedSincePreview: return "미리보기 후 파일이 바뀌었습니다. 다시 시도하세요"
-        case .invalidHelper: return "수신기 경로가 올바르지 않습니다"
-        case nil: return error.localizedDescription
-        }
+        (error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription
     }
 }
 

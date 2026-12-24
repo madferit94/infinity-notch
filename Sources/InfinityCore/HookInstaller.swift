@@ -28,6 +28,17 @@ public struct HookInstaller {
         case unreadableSettings       // existing file is not a JSON object; nothing is written
         case changedSincePreview      // file changed between preview and apply
         case invalidHelper
+
+        /// Plain wording for the settings dialog and the terminal.
+        public var explanation: String {
+            switch self {
+            case .projectNotAllowed: return "프로젝트 폴더가 없거나, 홈 폴더 또는 그 상위 폴더입니다(홈에는 설치하지 않습니다. 전역 설정이 되기 때문입니다)"
+            case .unsafePath: return "설정 폴더가 링크이거나 파일이 아닙니다"
+            case .unreadableSettings: return "기존 설정 파일을 JSON으로 읽을 수 없어 건드리지 않았습니다"
+            case .changedSincePreview: return "미리보기 후 파일이 바뀌었습니다. 다시 시도하세요"
+            case .invalidHelper: return "수신기 경로가 올바르지 않습니다"
+            }
+        }
     }
 
     public struct Plan: Equatable, Sendable {

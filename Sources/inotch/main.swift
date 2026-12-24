@@ -222,7 +222,7 @@ case "hooks":
             try installer.remove(agent, project: args[5]); print("\(agent.title) 훅 제거 완료")
         }
     } catch {
-        fputs("훅 작업 실패 · \(error)\n", stderr); exit(1)
+        fputs("훅 작업 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
     }
 case "doctor":
     let report = ReceptionReport.load(paths: paths)

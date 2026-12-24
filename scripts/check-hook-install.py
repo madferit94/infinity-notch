@@ -65,7 +65,7 @@ def main():
     assert json.loads((project / ".claude/settings.local.json").read_text()) == {"permissions": {"allow": ["Bash(ls)"]}}
     refused = subprocess.run([inotch, "hooks", "plan", "--agent", "codex", "--project", os.path.expanduser("~")],
                              env=env, text=True, capture_output=True)
-    assert refused.returncode == 1 and "projectNotAllowed" in refused.stderr, refused
+    assert refused.returncode == 1 and "홈 폴더" in refused.stderr and "projectNotAllowed" not in refused.stderr, refused
     print("합성 훅 입력(개발용 예시) · 임시 프로젝트에 Codex·Claude 훅 설치 → 설치된 명령 실행 → 스풀 2건(PASEO_AGENT_ID 연결, "
           "비밀값 마스킹) → 앱 이동 시 조용히 종료 → 제거 후 기존 설정 그대로 · 홈 폴더 설치 거부")
 

@@ -69,10 +69,14 @@ public extension BrainGraph {
     func addingFiles(_ history: [FileHistory], root: String, permits: (String) -> Bool) -> BrainGraph {
         var nodes = nodes, links = links
         var known = Set(nodes.map(\.id))
-        // Filter before limiting: newer files of a session the reader may not see must not use up the limit.
+        // Filter before limiting, and order by the newest change the reader may see: neither the files nor the
+        // recent activity of a session the reader may not see can use up the limit or move a file forward.
         let visible = history.compactMap { file -> (file: FileHistory, allowed: [FileHistory.Change])? in
             let allowed = file.changes.filter { permits($0.sessionKey) }
             return allowed.isEmpty ? nil : (file, allowed)
+        }.sorted { a, b in
+            let (x, y) = (a.allowed[0].timestamp, b.allowed[0].timestamp)
+            return x != y ? x > y : a.file.path < b.file.path
         }
         for (file, allowed) in visible.prefix(Self.fileLimit) {
             let id = "file/" + file.path, shown = FileHistory.display(file.path, root: root)
