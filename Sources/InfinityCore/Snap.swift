@@ -238,10 +238,11 @@ public final class SnapCoordinator {
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"; df.timeZone = TimeZone(identifier: "UTC")
         let genName = "\(df.string(from: createdAt))-\(snapId.dropFirst(2).prefix(8))"
         let hasMock = decisionEvents.contains { $0.event.origin == .devMock } || items.values.contains { $0.isMock }
-        let view = ProjectSnapshotView(slug: slug, root: proj.root, projectId: projectId, snapId: snapId, genDirName: genName,
+        var view = ProjectSnapshotView(slug: slug, root: proj.root, projectId: projectId, snapId: snapId, genDirName: genName,
                                        createdAt: createdAt, items: Array(items.values), decisions: decisions,
                                        ranges: rangeInfo, hasMock: hasMock,
                                        redactions: rangeEvents.reduce(0) { $0 + $1.event.redactionCount })
+        view.fileAgents = try fileAgents(items.values.filter { $0.kind == .fileChanged }, project: projectId)
         var files: [(gen: String, target: String?, data: Data)] = []
         let projectRel = "wiki/projects/\(slug).md", handoffRel = "handoffs/\(slug)/latest.md"
         files.append(("project.md", projectRel, Data(Renderer.projectPage(view, path: projectRel).utf8)))
@@ -442,6 +443,27 @@ public final class SnapCoordinator {
     }
 
     // MARK: helpers
+
+    /// Who changed each file, read from the events the file items cite (the new range is already in the ledger).
+    func fileAgents(_ files: [KnowledgeItem], project: String) throws -> [String: String] {
+        guard !files.isEmpty else { return [:] }
+        var owner: [String: (agent: AgentType, session: String)] = [:]
+        for row in try store.db.query("""
+            SELECT e.delivery_id, e.session_key, s.agent_type FROM events e JOIN sessions s ON s.session_key=e.session_key
+            WHERE e.project_id=? AND e.event_type='tool.completed'
+            """, [.text(project)]) {
+            guard let id = row.str("delivery_id"), let key = row.str("session_key"),
+                  let agent = row.str("agent_type").flatMap(AgentType.init(rawValue:)) else { continue }
+            owner[id] = (agent, key)
+        }
+        var out: [String: String] = [:]
+        for file in files {
+            let seen = file.sources.compactMap { owner[$0] }
+            out[file.content] = Dictionary(grouping: seen, by: \.agent).map { ($0.key.title, Set($0.value.map(\.session)).count) }
+                .sorted { ($1.1, $0.0) < ($0.1, $1.0) }.map { "\($0.0) \($0.1)세션" }.joined(separator: " · ")
+        }
+        return out
+    }
 
     func loadItems(projectId: String) throws -> [String: KnowledgeItem] {
         var out: [String: KnowledgeItem] = [:]

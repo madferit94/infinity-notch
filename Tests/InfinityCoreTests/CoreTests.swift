@@ -2308,8 +2308,61 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
     let page = try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
     #expect(page.contains("- Read 실패 `\(outside)`") && page.contains("- Read 실패 `\(other)`"))   // two files, two lines
-    #expect(page.contains("- `\(outside)` · 프로젝트 밖"))
-    #expect(page.contains("- `\(inside)` · `observed`"))
+    #expect(page.contains("- `\(outside)` · 프로젝트 밖 · Codex 1세션 · `observed`"))
+    #expect(page.contains("- `\(inside)` · Codex 1세션 · `observed`"))
+}
+
+@Test func fileHistoryLinksTheSessionsOfDifferentAgentsThroughAFile() throws {
+    let f = try Fixture()
+    func change(_ agent: AgentType, _ session: String, _ file: String, _ time: Double, tool: String = "Edit") -> CommonEvent {
+        var e = f.event(at: time)
+        e.agentType = agent; e.sessionId = session
+        e.eventType = .toolCompleted; e.verification = .observed
+        e.providerKeys = ["tool_use_id": "MOCK-\(session)-\(time)"]
+        e.payload = ["tool_name": tool, "files": file]
+        return e
+    }
+    let shared = "/MOCK_Project/todo.py", own = "/MOCK_Project/docs/note.md", far = "/MOCK_Elsewhere/memo.md"
+    try f.store.insert(change(.claude, "MOCK_a", shared, 10))
+    try f.store.insert(change(.claude, "MOCK_a", shared, 20))
+    try f.store.insert(change(.claude, "MOCK_b", far, 25, tool: "Write"))
+    #expect(try f.store.fileHistory(project: "p_mock").isEmpty)                    // nothing verified yet
+    #expect(try f.store.fileHistory(project: "p_mock", verifiedOnly: false).isEmpty)   // and no file items before a snap
+    #expect(try f.save().status == .verified)
+    try f.store.insert(change(.codex, "MOCK_c", shared, 30, tool: "apply_patch"))
+    try f.store.insert(change(.codex, "MOCK_c", own, 40, tool: "apply_patch"))
+    #expect(try f.store.fileHistory(project: "p_mock").map(\.path) == [far, shared])   // the Codex changes are not saved yet
+    #expect(try f.save().status == .verified)
+
+    let history = try f.store.fileHistory(project: "p_mock")
+    #expect(history.map(\.path) == [own, shared, far])                                 // newest change first
+    let todo = try #require(history.first { $0.path == shared })
+    #expect(todo.changes.map(\.agent) == [.codex, .claude, .claude] && todo.sessions.count == 2)
+    #expect(todo.agentSummary == "Claude Code 1세션 · Codex 1세션")
+    #expect(FileHistory.display(shared, root: "/MOCK_Project") == "todo.py" && FileHistory.display(far, root: "/MOCK_Project/") == far)
+
+    let empty = BrainGraph(nodes: [], links: [], awaitingVerification: false)
+    let graph = empty.addingFiles(history, root: "/MOCK_Project") { _ in true }
+    #expect(graph.nodes.filter { $0.kind == "file" }.map(\.label) == ["docs/note.md", "todo.py", far])
+    #expect(graph.nodes.filter { $0.kind == "session" }.count == 3)
+    #expect(graph.nodes.first { $0.label == far }?.detail.contains("프로젝트 밖") == true)
+    let links = graph.links.filter { $0.record == "file/" + shared }
+    #expect(links.count == 2 && Set(links.map(\.session)) == ["session/claude:MOCK_a", "session/codex:MOCK_c"])
+    #expect(links.first { $0.session == "session/claude:MOCK_a" }?.evidence.count == 2)
+    #expect(links.flatMap(\.evidence).allSatisfy { $0.mock && $0.excerpt.hasSuffix(" · todo.py") })
+    // Every link endpoint exists as a node, and every link has evidence.
+    let ids = Set(graph.nodes.map(\.id))
+    #expect(graph.links.allSatisfy { ids.contains($0.record) && ids.contains($0.session) && !$0.evidence.isEmpty })
+
+    // A session the policy does not permit contributes neither a link nor, alone, a file.
+    let filtered = empty.addingFiles(history, root: "/MOCK_Project") { $0 != "codex:MOCK_c" }
+    #expect(filtered.nodes.filter { $0.kind == "file" }.map(\.label) == ["todo.py", far])
+    #expect(!filtered.nodes.contains { $0.id == "session/codex:MOCK_c" })
+
+    let pages = f.brain.appendingPathComponent("wiki/projects")
+    let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
+    let page = try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
+    #expect(page.contains("- `\(shared)` · Claude Code 1세션 · Codex 1세션 · `observed`"))
 }
 
 @Test func lifecycleRecordsAloneAreNotCountedAsContentToSnap() throws {

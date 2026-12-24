@@ -32,6 +32,8 @@ context to the next agent.
   decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry
   source ids and are labelled as reference material, not instructions.
 - **Second brain window** to browse a project's gems, decisions, sources and a relation graph (⌘W closes, ⌘M minimizes).
+  The graph links decisions and tasks to the sessions they came from, and changed files to the sessions that changed
+  them. A file that several agents edited shows up as the link between their sessions.
 
 The six gems are status indicators for the kind of knowledge collected — connection, knowledge, verification,
 history, intent and execution. They are not separate models.

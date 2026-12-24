@@ -71,7 +71,7 @@ extension Delegate {
         print("systemReducedMotion=\(systemReduced)")
         try await check("Array.from(buttons.values()).every(b => { const r=b.querySelector('.dot').getBoundingClientRect(); return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===b; })")
         _ = try await run("await Promise.all(Array.from(document.images, image => image.decode()))")
-        try await check("Array.from(buttons.values()).every(b=>(b.matches('.project,.session') ? !!b.querySelector('.entity') && !b.querySelector('img') : b.querySelector('.gem.loaded img')?.naturalWidth>0))")
+        try await check("Array.from(buttons.values()).every(b=>(b.matches('.project,.session,.file') ? !!b.querySelector('.entity') && !b.querySelector('img') : b.querySelector('.gem.loaded img')?.naturalWidth>0))")
         try await check("!!el('inspector').querySelector('.entity.folder') && el('inspector').querySelector('h2').textContent==='Notch' && !!document.querySelector('.legend.session .terminal')")
         _ = try await run("const plate=new Image();plate.src='graphite.webp';await plate.decode();return plate.width")
         try await capture("overview")

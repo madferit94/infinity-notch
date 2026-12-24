@@ -25,6 +25,8 @@ public struct ProjectSnapshotView {
     public var ranges: [(session: String, from: Int64, to: Int64, count: Int)]
     public var hasMock: Bool
     public var redactions: Int
+    /// Changed file path → "Claude Code 2세션 · Codex 1세션" (who changed it, from the events the item cites).
+    public var fileAgents: [String: String] = [:]
 }
 
 /// Deterministic Markdown rendering. Output depends only on inputs (no wall-clock reads).
@@ -107,6 +109,7 @@ public enum Renderer {
             if i.kind == .error, let file = i.attrs["file"] { line += " `\(home(file))`" }
             // An agent may write outside the folder it was started in (its own memory, a sibling checkout).
             if i.kind == .fileChanged, i.content.hasPrefix("/"), !isInside(i.content, root: v.root) { line += " · 프로젝트 밖" }
+            if i.kind == .fileChanged, let who = v.fileAgents[i.content], !who.isEmpty { line += " · " + who }
             if let x = i.attrs["exit_code"] { line += " → exit \(x)" } else if i.kind == .command { line += " → 결과 미확인" }
             line += " · `\(i.verification.rawValue)` · \(src(i.sources, v))\(mockTag(i.isMock))"
             s += line + "\n"

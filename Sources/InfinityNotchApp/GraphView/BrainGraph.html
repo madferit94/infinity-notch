@@ -23,14 +23,17 @@ canvas,#nodes{position:absolute;inset:0;width:100%;height:100%;pointer-events:no
 .decision{--tint:#f6d475;--shade:#976225;--cut:polygon(3% 37%,25% 8%,73% 4%,97% 28%,94% 66%,60% 97%,31% 89%,3% 64%)}
 .todo{--tint:#c09bff;--shade:#653692;--cut:polygon(3% 69%,13% 38%,91% 0,69% 32%,96% 37%,27% 100%,31% 64%)}
 .session{--tint:#b9c5cf}
+.file{--tint:#8fd6c8}
 .point{--size:44px;position:absolute;left:0;top:0;width:146px;height:46px;margin:-23px 0 0 -73px;appearance:none;padding:0;overflow:visible;pointer-events:auto;outline:0}
-.point.session{--size:32px}.point[aria-current=true]{--size:78px;z-index:1}
+.point.session{--size:32px}.point.file{--size:36px}.point[aria-current=true]{--size:78px;z-index:1}
 .dot{display:grid;place-items:center;position:relative;width:var(--size);height:var(--size);isolation:isolate;flex:none;pointer-events:none}
 .point .dot{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
 .dot::before{content:"";position:absolute;inset:-24%;z-index:-1;background:radial-gradient(ellipse,color-mix(in srgb,var(--tint) 20%,transparent),transparent 67%)}
 .entity{position:relative;display:inline-grid;place-items:center;width:1em;height:.73em;flex:none;color:var(--tint);background:#222730;border:1.5px solid currentColor;border-radius:.12em;font-size:calc(var(--size,20px) * .72)}
 .entity.folder::before{content:"";position:absolute;left:-1.5px;bottom:100%;width:44%;height:.12em;border:1.5px solid currentColor;border-bottom:0;border-radius:.09em .12em 0 0;background:#222730}
 .entity.terminal::after{content:"›_";font:600 .65em/.8 ui-monospace,monospace;letter-spacing:-.08em}
+.entity.doc{width:.74em;height:.94em;border-radius:.08em .26em .08em .08em}
+.entity.doc::after{content:"";width:52%;height:.3em;border-top:1.5px solid currentColor;border-bottom:1.5px solid currentColor;opacity:.85}
 .legend .entity,.rel .entity{font-size:14px}
 .rel .entity{position:absolute;left:0;top:1.05em}
 .gem{display:block;position:relative;width:88%;height:88%;filter:drop-shadow(0 2px 2px #030606b3);transform:rotate(-5deg)}
@@ -64,20 +67,21 @@ blockquote{margin:9px 0 5px;color:#e2ddd5;border-left:2px solid #99726c;padding-
 </style>
 <header><span class="mark" aria-hidden="true">∞</span><span class="brand">세컨드 브레인</span><span class="slash">/</span><span id="projectName" class="project-name"></span><span id="mock"></span></header>
 <main><section aria-label="그래프 탐색"><div class="heading"><div class="title-row"><h1>관계 그래프</h1><div id="pagebar" hidden><button class="tool" id="prev" aria-label="이전 묶음">‹</button><span class="pages" id="pages"></span><button class="tool" id="next" aria-label="다음 묶음">›</button></div></div><p id="summary"></p><p class="notice" id="notice" hidden>저장 검증이 끝나면 새 관계를 볼 수 있습니다.</p></div>
-<div id="stage"><canvas aria-hidden="true"></canvas><div id="nodes" role="group" aria-label="프로젝트와 연결된 항목"></div><div id="empty" hidden>이 프로젝트에 저장 검증을 마친 결정이나 할 일이 아직 없습니다.</div></div>
-<footer><span class="legend project">프로젝트</span><span class="legend decision">결정</span><span class="legend todo">할 일</span><span class="legend session">출처 세션</span><div class="controls"><button class="tool" id="smaller" aria-label="축소">−</button><button class="tool" id="fit" title="기본 배율과 위치로">100%</button><button class="tool" id="larger" aria-label="확대">+</button></div></footer>
+<div id="stage"><canvas aria-hidden="true"></canvas><div id="nodes" role="group" aria-label="프로젝트와 연결된 항목"></div><div id="empty" hidden>이 프로젝트에 저장 검증을 마친 결정, 할 일, 바뀐 파일이 아직 없습니다.</div></div>
+<footer><span class="legend project">프로젝트</span><span class="legend decision">결정</span><span class="legend todo">할 일</span><span class="legend file">바뀐 파일</span><span class="legend session">출처 세션</span><div class="controls"><button class="tool" id="smaller" aria-label="축소">−</button><button class="tool" id="fit" title="기본 배율과 위치로">100%</button><button class="tool" id="larger" aria-label="확대">+</button></div></footer>
 </section><aside><div id="inspector" aria-live="polite"></div><div class="nav"><button class="tool" id="back">‹ 이전</button><button class="tool" id="home">프로젝트 전체</button></div></aside></main>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
 const stage = el('stage'), canvas = stage.querySelector('canvas'), ctx = canvas.getContext('2d');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
-const kinds = {project:'프로젝트',decision:'결정',todo:'할 일',session:'출처 세션'};
+const kinds = {project:'프로젝트',decision:'결정',todo:'할 일',file:'바뀐 파일',session:'출처 세션'};
 const statuses = {current:'현재 결정',pending:'검토 대기',superseded:'이전 결정',open:'열림',done:'완료',done_claimed:'완료 보고'};
 const symbols = {
     project: { icon: 'folder', color: '#dac398' },
     decision: { name: 'Mind', color: '#e8c777' },
     todo: { name: 'Power', color: '#b898ed' },
+    file: { icon: 'doc', color: '#8fd6c8' },
     session: { icon: 'terminal', color: '#b9c5cf' }
 };
 function symbol(kind) {
@@ -121,7 +125,7 @@ function renderGraph(value, project) {
     for (const l of value.links) { adjacent.get(l.record).push(l.session); adjacent.get(l.session).push(l.record); }
     el('projectName').textContent = project;
     el('mock').textContent = value.links.some(l => l.evidence.some(e => e.mock)) ? '개발용 예시(MOCK) 포함' : '';
-    el('summary').textContent = ['decision','todo','session'].map(k => kinds[k]+' '+value.nodes.filter(n=>n.kind===k).length+'개').join('   ·   ');
+    el('summary').textContent = ['decision','todo','file','session'].map(k => kinds[k]+' '+value.nodes.filter(n=>n.kind===k).length+'개').join('   ·   ');
     el('notice').hidden = !value.awaitingVerification;
     el('empty').hidden = !!records.length || value.awaitingVerification;
     if(!nodes.has(focus)){focus=root;page=0;}
@@ -155,7 +159,7 @@ function inspect() {
     if(n.detail) add(box,'p',n.detail,'detail');
     if(n.kind==='project') {
         related(box,records.map(v=>v.id),'저장된 기록');
-        if(!records.length) add(box,'p','검증된 스냅에서 결정과 할 일을 읽습니다.','detail');
+        if(!records.length) add(box,'p','검증된 스냅에서 결정, 할 일, 바뀐 파일을 읽습니다.','detail');
     } else if(n.kind==='session') {
         related(box,adjacent.get(focus),'이 세션을 인용한 기록');
         add(box,'h3','저장된 원문 발췌');
@@ -167,7 +171,7 @@ function inspect() {
             const meta=add(box,'p',new Date(ev.timestamp).toLocaleString('ko-KR')+(ev.mock?' · 개발용 예시(MOCK)':''),'meta');
             meta.title=ev.id;
         }
-    } else { related(box,adjacent.get(focus).filter(id=>id!==root),'근거가 된 세션'); }
+    } else { related(box,adjacent.get(focus).filter(id=>id!==root),n.kind==='file'?'이 파일을 바꾼 세션':'근거가 된 세션'); }
     el('back').disabled = !history.length; el('home').disabled = focus===root && page===0;
 }
 function select(id,p=0,remember=true,returnTo=null) {

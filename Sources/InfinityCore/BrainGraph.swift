@@ -70,7 +70,14 @@ public extension Store {
 }
 
 public extension SnapCoordinator {
+    /// Decisions and todos with their source sessions, plus recently changed files with the sessions that changed them.
     func verifiedGraph(project: Policy.Project, policy: Policy) throws -> BrainGraph {
+        let graph = try decisionGraph(project: project, policy: policy)
+        let history = try store.fileHistory(project: ProjectIdentity.projectId(root: project.root))
+        return graph.addingFiles(history, root: project.root) { policy.permits(session: $0, in: project) }
+    }
+
+    private func decisionGraph(project: Policy.Project, policy: Policy) throws -> BrainGraph {
         let result = try context(project: project, policy: policy)
         let latest = try store.db.query("SELECT status FROM snapshots WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
                                         [.text(result.project)]).first
