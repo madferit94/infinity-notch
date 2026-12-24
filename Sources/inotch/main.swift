@@ -37,7 +37,38 @@ func describe(_ p: Policy.Project) -> String {
     p.root + " · " + (p.excluded == true ? "수집 제외" : "수집 허용") + " · "
         + (p.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") + " · "
         + (p.wikiEnabled ? "위키 저장" : "상태 보기만")
+        + (p.autoSnapEnabled ? " · 자동 스냅" : "")
+        + (p.terminalReadAllowed == true ? " · 브레인 읽기 허용" : "")
 }
+
+let usage = """
+    inotch — Infinity Notch의 터미널 도구 (앱이 켜져 있어야 스냅·수신이 반영됩니다)
+
+    살펴보기
+      inotch doctor                         허용한 프로젝트, 마지막 수신, 거절된 입력을 보여 줍니다
+      inotch project list                   허용한 프로젝트와 설정을 보여 줍니다
+
+    프로젝트 연결
+      inotch project add <폴더> [--metadata-only] [--wiki-off]
+                                            프로젝트를 허용합니다 (--metadata-only: 요청·응답 문장을 저장하지 않음)
+      inotch project remove <폴더>          허용을 거둡니다 (저장된 기록은 지우지 않음)
+      inotch project auto-snap on|off <폴더>
+                                            에이전트가 답을 마치면 스스로 스냅할지 정합니다 (기본 꺼짐)
+      inotch hooks plan|install|remove|status --agent codex|claude --project <폴더>
+                                            그 프로젝트에만 훅을 설치합니다 (plan은 미리보기)
+      inotch pause | resume                 모든 수집을 잠시 멈추거나 다시 시작합니다
+
+    저장하고 이어받기
+      inotch snap [--project <폴더>] [--wait 초]
+                                            새 기록을 위키에 저장합니다 (앱의 Quick Snap과 같음)
+      inotch mcp setup                      에이전트가 위키를 직접 조회하게 하는 등록 명령을 보여 줍니다
+      inotch context status|search|source|handoff|questions --expect-project <id> …
+                                            이전 결정·원문·인계 문서를 읽습니다 (프로젝트 폴더 안에서, 읽기 허용 필요)
+
+    에이전트가 부르는 명령 (직접 쓸 일은 없습니다)
+      inotch ingest --agent <이름>          훅이 보낸 입력을 받습니다
+      inotch mcp [--expect-project <id>]    읽기 전용 MCP 서버로 동작합니다
+    """
 
 switch args.first {
 case "ingest", "ingest-mock": ingest()
@@ -63,8 +94,21 @@ case "project":
             try Policy.update(at: paths.policy) { removed = $0.revoke(path: args[2]) }
             guard removed else { fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1) }
             print("허용 목록에서 제거 · " + args[2])
+        case ("auto-snap", 4) where ["on", "off"].contains(args[2]):
+            // Only for a project that is already allowed: this never widens what is collected.
+            let on = args[2] == "on"
+            var found: Policy.Project?
+            try Policy.update(at: paths.policy) { policy in
+                let real = URL(fileURLWithPath: args[3]).standardizedFileURL.resolvingSymlinksInPath().path
+                guard let i = policy.projects.firstIndex(where: { $0.root == real || $0.root == args[3] }) else { return }
+                policy.projects[i].autoSnap = on ? true : nil
+                found = policy.projects[i]
+            }
+            guard let project = found else { fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1) }
+            print(describe(project))
+            if on, !project.autoSnapEnabled { print("주의: 이 프로젝트는 수집 제외이거나 위키 저장이 꺼져 있어 자동 스냅이 동작하지 않습니다.") }
         default:
-            fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path\n", stderr); exit(64)
+            fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path | auto-snap on|off /absolute/path\n", stderr); exit(64)
         }
     } catch Policy.ProjectError.notADirectory {
         fputs("폴더가 없거나 절대 경로가 아닙니다. /로 시작하는 기존 폴더 경로를 지정하세요.\n", stderr); exit(1)
@@ -240,6 +284,7 @@ case "doctor":
     print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
-default: fputs("inotch ingest --agent codex|claude|antigravity|hermes|paseo / pause / resume / doctor / snap / project list|add|remove / hooks status|plan|install|remove / context status|questions|search|source|handoff / mcp [--expect-project <id>] | mcp setup\n", stderr); exit(64)
+case "help", "--help", "-h", nil: print(usage)
+default: fputs(usage + "\n", stderr); exit(64)
 }
 

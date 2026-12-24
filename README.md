@@ -31,7 +31,8 @@ context to the next agent.
   from a terminal with `inotch snap` while the app is running.
 - **Auto snap** (optional, off by default): turned on for a project, a session is snapped by itself once its agent has
   finished a turn or ended and nothing new has arrived for 20 seconds. While the screen is locked or asleep the save
-  happens without the animation or sound.
+  happens without the animation or sound. Turn it on in the project's row in settings or with
+  `inotch project auto-snap on <folder>`; `inotch help` lists every command.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
   decisions, their reasons, open tasks and the handoff document through read-only tools (`inotch mcp`). Results carry
