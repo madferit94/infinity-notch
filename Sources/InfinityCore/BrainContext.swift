@@ -45,6 +45,9 @@ public struct BrainEntry: Codable, Identifiable {
     public var supersededBy: String?
     public var linkedRuns: [DecisionRunEvidence]?
     public var pendingReason: String?
+    /// The key the decision or task was stated under (`[결정 storage]` → "storage"). Absent for a candidate found
+    /// automatically, whose key is only an internal hash.
+    public var topic: String?
     public var isInferredCandidate: Bool { state == "pending" && pendingReason == "semantic_inference" }
 }
 public struct ContextResult: Codable {
@@ -168,7 +171,8 @@ public extension SnapCoordinator {
                     citations: Set(record.sources).sorted().compactMap { citations[$0] },
                     supersededBy: record.status == .superseded ? successor : nil,
                     linkedRuns: index.evidence(for: record.versionId, citations: citations),
-                    pendingReason: record.status == .pending ? record.pendingReason : nil)
+                    pendingReason: record.status == .pending ? record.pendingReason : nil,
+                    topic: record.topicKey.hasPrefix("candidate.") ? nil : record.topicKey)
             }
         }
         if citation != nil && entries.isEmpty { throw ContextError.sourceMissing }

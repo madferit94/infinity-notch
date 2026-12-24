@@ -2938,3 +2938,156 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(status.summary == "결정 1 · 검토할 후보 1 · 남은 작업 1 (완료 1, 완료 주장 1) · 세션 2 · 저장 안 한 기록 1건")
     #expect(all[1].sessions == 0 && all[1].slug == nil)
 }
+
+@Test func ontologySchemaListsOnlyWhatIsRecorded() throws {
+    // Every relation type connects object types that exist, and no pair is listed twice.
+    for type in Ontology.RelationType.allCases {
+        let pairs = Ontology.info(type).allowed
+        #expect(!pairs.isEmpty && Set(pairs.map { $0.from.rawValue + ">" + $0.to.rawValue }).count == pairs.count)
+    }
+    for type in Ontology.ObjectType.allCases {
+        let info = Ontology.info(type)
+        #expect(!info.meaning.isEmpty && !info.properties.isEmpty && !info.actions.isEmpty)
+    }
+    #expect(Set(Ontology.rules.map(\.id)).count == Ontology.rules.count && Ontology.rules.count == 6)
+    // Relation types the brief names but nothing produces are named as not recorded, not as relations.
+    #expect(Ontology.notRecordedYet.allSatisfy { Ontology.RelationType(rawValue: $0) == nil })
+
+    let schema = Ontology.schemaYAML, rules = Ontology.rulesYAML
+    #expect(schema.contains("version: 1\nobjects:\n  project:\n") && schema.contains("\nrelations:\n  belongs_to:\n"))
+    #expect(schema.contains("      - [session, project]\n") && schema.contains("\nnot_recorded_yet: [uses, depends_on, contradicts, related_to]\n"))
+    #expect(rules.contains("  - id: endpoints_exist\n") && rules.contains("  - id: unconfirmed_to_review\n"))
+    #expect(!schema.contains("\t") && !rules.contains("\t"))             // YAML indents with spaces only
+
+    let f = try Fixture()
+    try Ontology.publishFiles(brain: f.brain)
+    let dir = f.brain.appendingPathComponent("ontology")
+    #expect(try String(contentsOf: dir.appendingPathComponent("schema.yaml"), encoding: .utf8) == schema)
+    #expect(try String(contentsOf: dir.appendingPathComponent("rules.yaml"), encoding: .utf8) == rules)
+    let stamp = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("schema.yaml").path)[.modificationDate] as? Date
+    try Ontology.publishFiles(brain: f.brain)                             // unchanged content is not rewritten
+    #expect(try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("schema.yaml").path)[.modificationDate] as? Date == stamp)
+    try Data("고친 내용".utf8).write(to: dir.appendingPathComponent("rules.yaml"))
+    try Ontology.publishFiles(brain: f.brain)                             // an edited file is put back
+    #expect(try String(contentsOf: dir.appendingPathComponent("rules.yaml"), encoding: .utf8) == rules)
+}
+
+@Test func ontologyGraphOfARealisticProjectObeysItsRules() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("Support"), root = f.dir.appendingPathComponent("MOCK project")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    let real = root.resolvingSymlinksInPath().path, project = ProjectIdentity.projectId(root: real)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: real)
+    scope.terminalReadAllowed = true
+    try Policy(projects: [scope]).save(to: paths.policy)
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let snap = SnapCoordinator(store: store, brain: f.brain)
+    var n = 0.0
+    @discardableResult
+    func record(_ agent: AgentType, _ session: String, _ type: EventType, _ payload: [String: String], keys: [String: String] = [:]) throws -> CommonEvent {
+        n += 1
+        var e = f.event(at: 100 + n)
+        e.agentType = agent; e.sessionId = session; e.projectRoot = real; e.projectId = project
+        e.eventType = type; e.payload = payload; e.providerKeys = keys.merging(["n": String(n)]) { a, _ in a }
+        e.verification = type == .promptSubmitted ? .userStated : (type == .turnStopped ? .agentClaim : .observed)
+        try store.insert(e)
+        return e
+    }
+    // Claude, started by an orchestrator: a decision, a task, two edits of one file.
+    try record(.claude, "MOCK_one", .promptSubmitted, ["text": "[결정 store] 개발용 예시(MOCK) JSON 파일에 저장 이유: 의존성 없음\n[할일 sort] 정렬 옵션 추가\n[할일 doc] 문서 보강"],
+               keys: ["paseo_id": "MOCK-orchestrator"])
+    try record(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Write", "files": real + "/todo.py"])
+    try record(.claude, "MOCK_one", .toolCompleted, ["tool_name": "Edit", "files": real + "/todo.py"])
+    try record(.claude, "MOCK_one", .turnStopped, ["last_assistant_message": "개발용 예시(MOCK)\n[완료 doc]"])
+    // Codex: changes the same file, replaces the decision, closes a task, states a plain candidate.
+    try record(.codex, "MOCK_two", .promptSubmitted, ["text": "[결정 store] SQLite로 옮긴다 이유: 동시 쓰기\n[완료 sort]"])
+    try record(.codex, "MOCK_two", .toolCompleted, ["tool_name": "apply_patch", "files": real + "/todo.py"])
+    try record(.codex, "MOCK_two", .promptSubmitted, ["text": "배포는 금요일에 하기로 했어요. 이유는 주말 전에 확인하기 위해서입니다."])
+    #expect(try snap.snap(projectId: project).status == .verified)
+
+    let graph = try snap.ontology(project: scope, policy: Policy(projects: [scope]))
+    #expect(graph.validate().isEmpty)
+    let counts = graph.counts
+    #expect(counts.objects["project"] == 1 && counts.objects["session"] == 2 && counts.objects["artifact"] == 1)
+    #expect(counts.objects["agent"] == 3)                                   // Claude Code, Codex and the orchestrator
+    #expect(counts.objects["decision"] == 3 && counts.objects["task"] == 2)
+    #expect(counts.relations["produces"] == 2 && counts.relations["performs"] == 2 && counts.relations["delegated_to"] == 1)
+    #expect(counts.relations["supersedes"] == 1)
+    #expect(counts.review == 2)                                             // the candidate and the task an agent claims done
+
+    func object(_ type: String, _ matching: (OntologyGraph.Object) -> Bool) throws -> OntologyGraph.Object {
+        try #require(graph.objects.first { $0.type == type && matching($0) })
+    }
+    let file = try object("artifact") { $0.label == "todo.py" }
+    #expect(file.properties["changes"] == "3")
+    let makers = graph.relations(of: file.id).filter { $0.type == "produces" }
+    #expect(Set(makers.map(\.from)) == ["session/claude:MOCK_one", "session/codex:MOCK_two"])      // one file links two agents' sessions
+    #expect(makers.allSatisfy { $0.status == "recorded" && !$0.evidence.isEmpty })
+    let current = try object("decision") { $0.properties["status"] == "current" }
+    let old = try object("decision") { $0.properties["status"] == "superseded" }
+    #expect(current.properties["key"] == "store" && old.properties["superseded_by"] == current.id)
+    #expect(graph.relations.contains { $0.type == "supersedes" && $0.from == current.id && $0.to == old.id && $0.status == "recorded" })
+    let candidate = try object("decision") { $0.review }
+    #expect(candidate.properties["pending_reason"] == "semantic_inference" && candidate.properties["key"] == nil)
+    #expect(graph.relations(of: candidate.id).filter { $0.from == candidate.id }.allSatisfy { $0.status == "review" })
+    let claimed = try object("task") { $0.review }
+    #expect(claimed.properties["key"] == "doc" && claimed.properties["status"] == "done_claimed")
+    #expect(try object("task") { !$0.review }.properties["status"] == "done")
+    #expect(graph.relations.contains { $0.type == "delegated_to" && $0.from == "agent/paseo:MOCK-orchestrator" && $0.to == "session/claude:MOCK_one" })
+    // Every relation that is recorded points at evidence that exists and belongs to a session.
+    let evidence = Set(graph.objects.filter { $0.type == "evidence" }.map(\.id))
+    #expect(graph.relations.filter { $0.status == "recorded" }.allSatisfy { !$0.evidence.isEmpty && evidence.isSuperset(of: $0.evidence) })
+    #expect(evidence.allSatisfy { id in graph.relations.contains { $0.type == "belongs_to" && $0.from == id } })
+
+    // Reading: by file name, by key, by a word of a statement; evidence is not a search result.
+    #expect(graph.find("todo").map(\.id) == [file.id])
+    #expect(Set(graph.find("store").map(\.type)) == ["decision"] && graph.find("금요일").map(\.id) == [candidate.id])
+    #expect(graph.find("   ").isEmpty && graph.find("session_record").isEmpty)
+    // Same input, same graph.
+    #expect(try snap.ontology(project: scope, policy: Policy(projects: [scope])) == graph)
+
+    // A session the reader may not see contributes nothing: no session, no agent of its own, no link to the file.
+    let narrowed = try snap.ontology(project: scope, policy: Policy(projects: [scope], sessionsDeny: ["codex:MOCK_two"]))
+    #expect(narrowed.validate().isEmpty)
+    #expect(!narrowed.objects.contains { $0.id == "session/codex:MOCK_two" || $0.id == "agent/codex" })
+    #expect(narrowed.relations(of: file.id).filter { $0.type == "produces" }.map(\.from) == ["session/claude:MOCK_one"])
+    #expect(narrowed.objects.first { $0.id == file.id }?.properties["changes"] == "2")
+    // A project that stores no text shows no statements: decisions and tasks are left out, files and sessions stay.
+    var metadata = scope
+    metadata.textMode = .metadataOnly
+    let counted = try snap.ontology(project: metadata, policy: Policy(projects: [metadata]))
+    #expect(counted.validate().isEmpty && !counted.objects.contains { $0.type == "decision" || $0.type == "task" })
+    #expect(counted.objects.contains { $0.id == file.id } && counted.counts.objects["session"] == 2)
+}
+
+@Test func ontologyValidationCatchesEachBrokenRule() {
+    typealias O = OntologyGraph.Object
+    typealias R = OntologyGraph.Relation
+    func object(_ id: String, _ type: String, _ properties: [String: String] = [:], review: Bool = false) -> O {
+        O(id: id, type: type, label: id, properties: properties, review: review)
+    }
+    let base = [object("project/p", "project"), object("session/claude:a", "session"), object("agent/claude", "agent"),
+                object("evidence/e1", "evidence", ["kind": "run", "exit_code": "0"]), object("evidence/e2", "evidence", ["kind": "run", "exit_code": "2"]),
+                object("decision/new", "decision", ["status": "current"]),
+                object("decision/old", "decision", ["status": "superseded", "superseded_by": "decision/new"]),
+                object("decision/maybe", "decision", ["status": "pending"], review: true)]
+    let sound = [R(type: "belongs_to", from: "session/claude:a", to: "project/p", evidence: ["evidence/e1"], status: "recorded"),
+                 R(type: "performs", from: "agent/claude", to: "session/claude:a", evidence: ["evidence/e1"], status: "recorded"),
+                 R(type: "validates", from: "evidence/e1", to: "decision/new", evidence: ["evidence/e1"], status: "recorded"),
+                 R(type: "supersedes", from: "decision/new", to: "decision/old", evidence: ["evidence/e1"], status: "recorded"),
+                 R(type: "references", from: "decision/maybe", to: "evidence/e1", evidence: ["evidence/e1"], status: "review")]
+    #expect(OntologyGraph(objects: base, relations: sound).validate().isEmpty)
+
+    func broken(_ relations: [R], objects: [O] = base) -> [String] { OntologyGraph(objects: objects, relations: relations).validate().map(\.rule) }
+    #expect(broken(sound + [R(type: "produces", from: "session/claude:a", to: "artifact/none", evidence: ["evidence/e1"], status: "recorded")]) == ["endpoints_exist"])
+    #expect(broken(sound + [R(type: "performs", from: "project/p", to: "session/claude:a", evidence: ["evidence/e1"], status: "recorded")]) == ["allowed_types"])
+    #expect(broken(sound + [R(type: "uses", from: "project/p", to: "session/claude:a", evidence: ["evidence/e1"], status: "recorded")]) == ["allowed_types"])
+    #expect(broken(sound + [R(type: "belongs_to", from: "decision/new", to: "project/p", evidence: [], status: "recorded")]) == ["evidence_required"])
+    #expect(broken(sound + [R(type: "belongs_to", from: "decision/new", to: "project/p", evidence: ["decision/old"], status: "recorded")]) == ["evidence_required"])
+    #expect(broken(sound + [R(type: "validates", from: "evidence/e2", to: "decision/new", evidence: ["evidence/e2"], status: "recorded")]) == ["success_needs_record"])
+    #expect(broken(sound.filter { $0.type != "supersedes" }) == ["supersession_kept"])
+    #expect(broken(sound + [R(type: "belongs_to", from: "decision/maybe", to: "project/p", evidence: ["evidence/e1"], status: "recorded")]) == ["unconfirmed_to_review"])
+    #expect(broken(sound + [R(type: "belongs_to", from: "decision/new", to: "project/p", evidence: [], status: "review")]).isEmpty)   // unsourced, and says so
+}

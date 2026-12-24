@@ -47,6 +47,10 @@ public struct SessionDigest: Equatable, Sendable, Encodable {
     /// The start of the first request, on one line, markers left out.
     public let topic: String?
     public let viaPaseo, mock: Bool
+    /// The session's first record, which shows that it ran in this project.
+    public let firstEvent: String
+    /// The orchestrator agent that started the session, and a record that carries its id.
+    public let paseoId, paseoEvent: String?
 
     /// One digest per session, most recently active first. `events` may be in any order.
     public static func digests(_ events: [StoredEvent]) -> [SessionDigest] {
@@ -83,7 +87,10 @@ public struct SessionDigest: Equatable, Sendable, Encodable {
                                  first: times.min() ?? first.timestamp, last: times.max() ?? first.timestamp,
                                  requests: requests, tools: tools, failures: failures, filesChanged: files, topic: topic,
                                  viaPaseo: group.contains { $0.event.providerKeys["paseo_id"] != nil },
-                                 mock: group.contains { $0.event.origin == .devMock })
+                                 mock: group.contains { $0.event.origin == .devMock },
+                                 firstEvent: first.deliveryId,
+                                 paseoId: group.lazy.compactMap { $0.event.providerKeys["paseo_id"] }.first,
+                                 paseoEvent: group.first { $0.event.providerKeys["paseo_id"] != nil }?.event.deliveryId)
         }.sorted { ($0.last, $0.sessionKey) > ($1.last, $1.sessionKey) }
     }
 
