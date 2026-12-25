@@ -1,12 +1,14 @@
 """The terminal journey end to end, against the bundled app running in an isolated folder under build/.
 
 Development examples (MOCK) only: records go in through the bundled receiver exactly as a hook would send them, then
-`inotch snap`, `status`, `ontology` and the MCP server are used the way a person or an agent would use them.
-No real agent, settings file or session is touched.
+`inotch snap`, `status`, `ontology`, the MCP server and `inotch erase` are used the way a person or an agent would
+use them. No real agent, settings file or session is touched, and erased files go to a folder under build/, not to
+the Trash.
 """
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -17,7 +19,8 @@ def main():
     build = Path(__file__).resolve().parents[1] / "build"
     root = Path(tempfile.mkdtemp(prefix="terminal-", dir=build))
     support, brain, project, other = root / "Support", root / "Brain", root / "MOCK-terminal", root / "MOCK-not-allowed"
-    for folder in (support, project, other):
+    keep, trash = root / "MOCK-keep", root / "Trash"
+    for folder in (support, project, other, keep):
         folder.mkdir()
     support.chmod(0o700)
     app = Path(os.environ.get("INOTCH_APP", build / "InfinityNotch.app"))
@@ -34,8 +37,8 @@ def main():
     def tool(*args, cwd=project, stdin=None):
         return subprocess.run([inotch, *args], env=env, cwd=cwd, text=True, capture_output=True, input=stdin, timeout=60)
 
-    def hook(name, **fields):
-        payload = {"session_id": "MOCK-terminal", "cwd": real, "hook_event_name": name, **fields}
+    def hook(name, cwd=real, session="MOCK-terminal", **fields):
+        payload = {"session_id": session, "cwd": cwd, "hook_event_name": name, **fields}
         sent = tool("ingest-mock", "--agent", "claude", stdin=json.dumps(payload, ensure_ascii=False))
         assert sent.returncode == 0 and sent.stdout == "", sent
 
@@ -45,7 +48,7 @@ def main():
 
     running = subprocess.Popen(["/usr/bin/open", "-n", "-g", "-W", "--stdout", root / "app.log", "--stderr", root / "errors.log",
                                 "--env", "INOTCH_SUPPORT=" + str(support), "--env", "INOTCH_BRAIN=" + str(brain),
-                                app, "--args", "--check-serve"])
+                                "--env", "INOTCH_TRASH=" + str(trash), app, "--args", "--check-serve"])
     try:
         for _ in range(200):
             if (brain / "memory.db").exists():
@@ -106,6 +109,60 @@ def main():
         activity = body(replies[3])
         assert activity["sessions"][0]["requests"] == 1 and activity["sessions"][0]["failures"] == 1, activity
         assert activity["sessions"][0]["first_request"] == "할 일 관리 도구를 만들어 줘" and activity["files"][0]["path"] == "todo.py"
+
+        # --- Erasing one project's records (USER_BRIEF §18). A second project must come through untouched.
+        real_keep = os.path.realpath(keep)
+        assert tool("project", "add", str(keep)).returncode == 0
+        hook("UserPromptSubmit", cwd=real_keep, session="MOCK-keep", prompt="[결정 lang] 개발용 예시(MOCK) 파이썬으로 쓴다 이유: 익숙함")
+        kept = tool("snap", "--project", str(keep), "--wait", "30")
+        assert kept.returncode == 0 and kept.stdout.startswith("위키 저장 완료 · 기록 1건"), kept
+        keep_page = (brain / "wiki/projects/mock-keep.md").read_bytes()
+
+        def count(sql):
+            with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+                return db.execute(sql).fetchone()[0]
+
+        preview = tool("erase", str(project))
+        assert preview.returncode == 0 and "기록을 지울 프로젝트" in preview.stdout and "미리보기" in preview.stdout, preview
+        assert "스냅 1개 · 기록 6건 · 세션 1개 · 결정 1개 · 남은 작업 1개" in preview.stdout, preview
+        assert "휴지통으로 옮깁니다" in preview.stdout and "연결(허용·훅)은 그대로" in preview.stdout
+        # The other project was saved while this one existed, so its generation's copy of the index names it.
+        assert "다른 프로젝트의 지난 스냅 1개" in preview.stdout, preview
+        assert (brain / "wiki/projects/mock-terminal.md").exists() and count("SELECT count(*) FROM events") == 7
+
+        erased = tool("erase", str(project), "--yes")
+        assert erased.returncode == 0 and "기록을 지웠습니다 · 스냅 1개 · 기록 6건" in erased.stdout, erased
+        # The folder is named "InfinityNotch-지운기록-<이름>-<시각>"; the file system reports Hangul decomposed, so
+        # match around it rather than compare spellings.
+        gathered = list(trash.glob("InfinityNotch-*-mock-terminal-*"))
+        assert len(gathered) == 1 and (gathered[0] / "wiki/projects/mock-terminal.md").read_text() == page
+        assert (gathered[0] / "wiki/projects/mock-terminal.notes.md").exists() and list((gathered[0] / "snapshots").iterdir())
+        assert not (brain / "wiki/projects/mock-terminal.md").exists() and not (brain / "handoffs/mock-terminal").exists()
+        assert not (brain / "raw/claude/MOCK-terminal").exists() and not (brain / ".inotch/erased").exists()
+        assert len(list((brain / "snapshots").iterdir())) == 1                    # only the other project's generation
+        index, log = (brain / "wiki/index.md").read_text(), (brain / "wiki/log.md").read_text()
+        assert "mock-terminal" not in index and "mock-keep" in index, index
+        assert "mock-terminal" not in log and "erase | 프로젝트 1개의 기록을 지움 | 스냅 1개 · 기록 6건" in log, log
+        assert count("SELECT count(*) FROM events") == 1 and count("SELECT count(*) FROM sessions") == 1
+        assert count("SELECT count(*) FROM snapshots") == 1 and count("SELECT count(*) FROM projects") == 1
+        assert count("SELECT count(*) FROM erasures WHERE state='done' AND staging IS NULL AND paths_json IS NULL") == 1
+        assert (brain / "wiki/projects/mock-keep.md").read_bytes() == keep_page
+
+        after = tool("status")
+        assert after.returncode == 0 and "아직 스냅한 적이 없습니다 · 수신한 세션도 없습니다" in after.stdout, after
+        assert "결정 1 · 남은 작업 0 · 세션 1" in after.stdout and "검증된 스냅 1개" in after.stdout, after   # the other project
+        nothing = tool("erase", str(project))
+        assert nothing.returncode == 1 and "저장된 기록이 없습니다" in nothing.stdout, nothing
+        assert tool("erase", str(other), "--yes").returncode == 1                 # never registered, nothing held
+
+        # Still connected: the next record starts the project again, clean.
+        hook("UserPromptSubmit", prompt="[결정 store] 개발용 예시(MOCK) SQLite에 저장 이유: 조회")
+        fresh = tool("snap", "--wait", "30")
+        assert fresh.returncode == 0 and fresh.stdout.startswith("위키 저장 완료 · 기록 1건"), fresh
+        again_page = (brain / "wiki/projects/mock-terminal.md").read_text()
+        assert "SQLite에 저장" in again_page and "JSON 파일에 저장" not in again_page and "todo.py" not in again_page, again_page
+        assert "mock-terminal" in (brain / "wiki/index.md").read_text()
+        assert "erase | 프로젝트 1개의 기록을 지움" in (brain / "wiki/log.md").read_text()
     finally:
         (root / "stop").write_text("")
         try:
@@ -114,7 +171,9 @@ def main():
             running.kill()
     print("개발용 예시(MOCK) · 앱 없이 스냅 요청(종료 코드 2) → 수신기로 기록 6건 → inotch snap(마지막 기록까지 한 번에) → "
           "위키(결정·완료 주장·종료 코드·바꾼 파일·세션별 작업)와 온톨로지 파일 → 다시 스냅(새 내용 없음) → 허용 안 된 폴더 거절 → "
-          "status · ontology check(위반 0) · MCP brain_related/brain_activity")
+          "status · ontology check(위반 0) · MCP brain_related/brain_activity → "
+          "기록 지우기: 미리보기(아무것도 안 바뀜) → --yes(원장·파일·색인·로그, 다른 프로젝트는 그대로, 파일은 격리 폴더로) → "
+          "지운 뒤 status · 다시 지우기는 거절 · 새 기록으로 깨끗이 다시 시작")
 
 
 if __name__ == "__main__":

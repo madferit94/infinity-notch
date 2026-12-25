@@ -21,6 +21,7 @@ final class Engine {
         }
         let store = try Store(path: paths.brain.appendingPathComponent("memory.db").path)
         let snap = SnapCoordinator(store: store, brain: paths.brain)
+        if let trash = paths.trash { snap.disposeErased = ErasedFiles.move(into: trash) }
         try snap.recover()
         writer = fd
         acquired = true
@@ -488,6 +489,12 @@ final class PanelModel: ObservableObject {
             withStorage { _ in try? request.reply(.init(status: status, message: message, snapshot: snapshot), support: support) }
         }
         let root = URL(fileURLWithPath: request.projectRoot).standardizedFileURL.resolvingSymlinksInPath().path
+        if request.kind == .erase {
+            // `inotch erase <폴더> --yes`: the person saw the preview in the terminal and confirmed there. No policy
+            // is needed: a project that was disconnected can still have its records erased.
+            performErase(roots: [request.projectRoot, root]) { status, text in answer(status, text) }
+            return
+        }
         guard let disk, !disk.paused, let project = disk.project(containing: root), project.excluded != true else {
             answer("denied", "수집을 허용한 프로젝트가 아니거나 수집이 일시정지되어 있습니다."); return
         }
@@ -565,6 +572,81 @@ final class PanelModel: ObservableObject {
             try store.hideSession(card.id)
             return "목록에서 삭제 · 위키와 원장은 그대로입니다" + (pending > 0 ? " · 저장하지 않은 기록 \(pending)건은 원장에만 남습니다" : "")
                 + " · 새 기록이 오면 다시 나타납니다."
+        }
+    }
+
+    // MARK: erasing a project's records (USER_BRIEF §18)
+
+    /// Settings › "기록 지우기…". Shows exactly what would go and erases only after the person confirms.
+    /// `confirm` replaces the dialog in checks.
+    func eraseProject(projectRoot root: String, confirm: ((ErasePlan) -> Bool)? = nil) {
+        guard ready, !busy, !processing, sequence == nil else { message = Self.busyNote; return }
+        withStorage { [weak self] engine in
+            let plan = Result { () throws -> ErasePlan in
+                guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
+                guard let id = try ledger.store.projectId(root: root) else { throw EraseError.unknownProject }
+                return try ledger.erasePlan(projectId: id)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch plan {
+                case .failure(EraseError.unknownProject): self.message = Self.nothingToErase
+                case .failure(let error): self.message = "저장된 기록을 확인할 수 없습니다 · \(error.localizedDescription)"
+                case .success(let plan):
+                    guard (confirm ?? Self.confirmErase)(plan) else { return }
+                    self.performErase(roots: [root])
+                }
+            }
+        }
+    }
+
+    static let busyNote = "다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도하세요."
+    static let nothingToErase = "이 프로젝트에 대해 저장된 기록이 없습니다."
+
+    static func confirmErase(_ plan: ErasePlan) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "이 프로젝트의 기록을 지울까요?"
+        alert.informativeText = ([plan.root.precomposedStringWithCanonicalMapping] + plan.lines).joined(separator: "\n\n")
+        // The first button answers Return: a stray key press must not erase anything.
+        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: "기록 지우기").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// `roots`: the project's folder, in the spellings it may be recorded under. The ledger decides which project
+    /// that is. `completion` gets (status, message) once the outcome is known: erased | noop | waiting | failed.
+    private func performErase(roots: [String], completion: ((String, String) -> Void)? = nil) {
+        guard ready, !busy, !processing, sequence == nil else { message = Self.busyNote; completion?("failed", Self.busyNote); return }
+        run(refreshReception: true) { engine in
+            var status = "failed", text: String
+            do {
+                guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
+                // Records still waiting in the spool belong to the project too, and would bring it back a moment later.
+                _ = engine.paths.spool.drain(into: ledger.store) { _ in }
+                guard let id = try roots.lazy.compactMap({ try ledger.store.projectId(root: $0) }).first else { throw EraseError.unknownProject }
+                let result = try ledger.erase(projectId: id)
+                (status, text) = (SnapRequest.Reply.erased, result.summary)
+                // Nothing of the project stays on screen. Its sessions leave with the refresh that follows.
+                DispatchQueue.main.async {
+                    if self.current?.session.projectId == id { self.selection = nil; self.detail = nil }
+                    if self.waitingNotice?.project == id { self.waitingNotice = nil }
+                    if self.graphWindow?.projectID == id { self.graphWindow?.window.close(); self.graphWindow = nil }
+                }
+            } catch EraseError.unknownProject {
+                (status, text) = (SnapStatus.noop.rawValue, Self.nothingToErase)
+            } catch EraseError.waiting(let other) {
+                (status, text) = (SnapStatus.waiting.rawValue,
+                                  "지우지 않았습니다 · \(URL(fileURLWithPath: other).lastPathComponent) 프로젝트의 공개 보류를 먼저 해결한 뒤 다시 시도하세요.")
+            } catch {
+                text = "지우지 못했습니다 · \(error.localizedDescription)"
+            }
+            let outcome = status, summary = text
+            DispatchQueue.main.async {
+                completion?(outcome, summary)
+                if outcome == SnapRequest.Reply.erased { self.failedSession = nil; self.refreshGraph() }
+            }
+            return summary
         }
     }
 

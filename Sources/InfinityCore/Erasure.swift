@@ -36,6 +36,39 @@ public struct EraseResult: Equatable, Sendable {
     public var pagesLeftToUser: [String] = []
 }
 
+public extension ErasePlan {
+    /// What will go, in the words shown before anything is erased (the app's confirmation, `inotch erase`).
+    var lines: [String] {
+        var out = ["스냅 \(snapshots)개 · 기록 \(events)건" + (unsnapped > 0 ? "(스냅하지 않은 \(unsnapped)건 포함)" : "")
+                   + " · 세션 \(sessions)개 · 결정 \(decisions)개 · 남은 작업 \(todos)개"]
+        if files > 0 {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            out.append("파일 \(files)개(\(size))를 휴지통으로 옮깁니다: 위키 문서, 인계 문서, 스냅 세대, 원본 기록"
+                       + (notesWritten ? ", 직접 쓴 메모" : ""))
+        } else {
+            out.append("옮길 파일은 없습니다(스냅한 적이 없습니다). 받아 둔 기록만 지웁니다.")
+        }
+        out.append("되돌릴 수 없습니다. 파일은 휴지통을 비우기 전까지 남지만, 앱으로 다시 불러올 수는 없습니다.")
+        out.append("연결(허용·훅)은 그대로입니다. 에이전트를 쓰면 새 기록이 다시 쌓입니다.")
+        if mentionedIn > 0 {
+            out.append("다른 프로젝트의 지난 스냅 \(mentionedIn)개에 들어 있는 색인 사본에는 이 프로젝트의 이름과 경로가 남습니다(내용은 남지 않습니다).")
+        }
+        return out
+    }
+}
+
+public extension EraseResult {
+    /// One line for the panel and the terminal after the erase.
+    var summary: String {
+        var s = "기록을 지웠습니다 · 스냅 \(plan.snapshots)개 · 기록 \(plan.events)건"
+        if let movedTo { s += " · 파일 \(plan.files)개는 휴지통에 있습니다(\(movedTo.lastPathComponent))" }
+        if let keptAt { s += " · 파일을 휴지통으로 옮기지 못해 \(keptAt.path) 에 두었습니다. 직접 지우세요" }
+        if !leftovers.isEmpty { s += " · 옮기거나 고치지 못한 항목 \(leftovers.count)개: " + leftovers.joined(separator: ", ") }
+        if !pagesLeftToUser.isEmpty { s += " · 직접 관리하는 \(pagesLeftToUser.joined(separator: ", "))는 고치지 않았습니다" }
+        return s
+    }
+}
+
 public enum EraseError: Error, Equatable {
     case unknownProject
     /// Another project's snapshot is still being published (its root path). Resolve that first, as for a snap.
@@ -284,11 +317,31 @@ extension SnapCoordinator {
     }
 }
 
+public extension Store {
+    /// The ledger's project for a folder, or nil. Compared as text, never by hashing a spelling: a Hangul path
+    /// typed in composed form and the same path as the file system reports it (decomposed) are one folder.
+    func projectId(root: String) throws -> String? {
+        try locked {
+            try db.query("SELECT project_id, root_path FROM projects").first { $0.str("root_path") == root }?.str("project_id")
+        }
+    }
+}
+
 public enum ErasedFiles {
     /// Default for `SnapCoordinator.disposeErased`: the folder goes to the Trash of its volume.
     public static func trash(_ folder: URL) throws -> URL? {
         var resulting: NSURL?
         try FileManager.default.trashItem(at: folder, resultingItemURL: &resulting)
         return resulting as URL?
+    }
+
+    /// For isolated runs (`INOTCH_TRASH`): the folder goes into `directory` instead of the person's Trash.
+    public static func move(into directory: URL) -> (URL) throws -> URL? {
+        { folder in
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let to = directory.appendingPathComponent(folder.lastPathComponent)
+            try FileManager.default.moveItem(at: folder, to: to)
+            return to
+        }
     }
 }

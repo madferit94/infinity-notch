@@ -3488,3 +3488,34 @@ private struct TwoProjects {
     #expect(empty.plan.paths.isEmpty && empty.plan.events == 1 && empty.movedTo == nil && empty.keptAt == nil)
     #expect(try t.rows("events", project: t.b) == 0)
 }
+
+@Test func eraseRequestsTravelBesideSnapRequestsAndTheLedgerNamesTheProject() throws {
+    let f = try Fixture(), support = f.dir.appendingPathComponent("Support")
+    let snap = try SnapRequest.submit(projectRoot: "/MOCK_Project", support: support)
+    let erase = try SnapRequest.submit(projectRoot: "/MOCK_Project", support: support, kind: .erase)
+    let folder = SnapRequest.directory(support: support)
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == ["snap-\(snap.id).json", "erase-\(erase.id).json"])
+    // A file of a kind this version does not know is neither served nor removed.
+    try Data("{}".utf8).write(to: folder.appendingPathComponent("future-1.json"))
+    let pending = SnapRequest.pending(support: support)
+    #expect(pending.count == 2 && pending.first { $0.id == erase.id }?.kind == .erase && pending.first { $0.id == snap.id }?.kind == .snap)
+    #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("future-1.json").path))
+    let waiting = try #require(pending.first { $0.kind == .erase })
+    try waiting.reply(.init(status: SnapRequest.Reply.erased, message: "지웠습니다"), support: support)
+    let reply = try #require(erase.awaitReply(support: support, timeout: 1))
+    #expect(reply.succeeded && reply.message == "지웠습니다")
+    #expect(SnapRequest.pending(support: support).map(\.id) == [snap.id])
+    #expect(!SnapRequest.Reply(status: "waiting", message: "").succeeded)
+
+    // Which project a folder is: the ledger's answer, compared as text. A Hangul path spelled composed and the
+    // same path as the file system reports it are one folder, although their bytes (and any hash of them) differ.
+    let composed = "/MOCK/한글폴더", decomposed = composed.decomposedStringWithCanonicalMapping
+    #expect(Array(composed.utf8) != Array(decomposed.utf8))
+    var event = f.event()
+    event.projectRoot = decomposed
+    event.projectId = ProjectIdentity.projectId(root: decomposed)
+    try f.store.insert(event)
+    #expect(try f.store.projectId(root: composed) == event.projectId)
+    #expect(ProjectIdentity.projectId(root: composed) != event.projectId)
+    #expect(try f.store.projectId(root: "/MOCK/다른폴더") == nil)
+}

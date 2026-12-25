@@ -202,6 +202,7 @@ struct CollectionNotice: View {
 }
 
 /// One registered project in the settings list. Two rows of buttons: six in one row did not fit the 420 pt panel.
+/// Erasing sits on a line of its own, away from the everyday switches.
 struct ProjectSettingsRow: View {
     @ObservedObject var model: PanelModel
     let project: Policy.Project
@@ -239,6 +240,9 @@ struct ProjectSettingsRow: View {
                     .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
                 Button(excluded ? "허용" : "제외") { update { $0.excluded = !excluded } }
             }
+            Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: project.root) }
+                .help("이 프로젝트에 대해 저장한 위키·메모·인계 문서·스냅·원본 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다. 연결(허용·훅)은 그대로입니다.")
+                .accessibilityIdentifier("erase-project")
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

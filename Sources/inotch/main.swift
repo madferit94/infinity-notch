@@ -55,6 +55,7 @@ let usage = """
       inotch connect <폴더> --text|--metadata-only [--agents claude,codex] [--auto-snap] [--yes]
                                             허용 + 훅 설치를 한 번에 합니다. --yes 가 없으면 미리보기만 합니다
       inotch disconnect <폴더> [--yes]      훅과 허용을 거둡니다 (저장된 기록은 지우지 않음)
+      inotch erase <폴더> [--yes]           그 프로젝트에 대해 저장한 기록을 지웁니다 (연결은 그대로, 파일은 휴지통으로)
       inotch project add <폴더> [--metadata-only] [--wiki-off]
                                             프로젝트를 허용합니다 (--metadata-only: 요청·응답 문장을 저장하지 않음)
       inotch project remove <폴더>          허용을 거둡니다 (저장된 기록은 지우지 않음)
@@ -238,7 +239,7 @@ case "disconnect":
         for agent in HookInstaller.Agent.allCases where installer.unreadable(agent, project: url.path) {
             print("  주의: \(agent.title) 설정 파일(\(agent.relativePath))을 읽을 수 없어 훅이 있는지 확인하지 못했습니다. 직접 열어 보세요.")
         }
-        print("  이미 저장된 위키·인계 문서·원장은 지우지 않습니다.")
+        print("  이미 저장된 위키·인계 문서·원장은 지우지 않습니다(지우려면 inotch erase <폴더>).")
         guard listed || !hooked.isEmpty else { exit(1) }
         guard args.count == 3 else {
             print("\n여기까지는 미리보기입니다. 아무것도 바꾸지 않았습니다. 그대로 적용하려면 같은 명령 끝에 --yes 를 붙이세요.")
@@ -269,6 +270,42 @@ case "disconnect":
         fputs("inotch disconnect <폴더> [--yes]\n", stderr); exit(64)
     } catch {
         fputs("연결 해제 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr); exit(1)
+    }
+case "erase":
+    // inotch erase <folder> [--yes]   Removes what the brain holds for this project. The connection stays.
+    // Without --yes it only shows what would go. The running app does the erase (it is the ledger's only writer).
+    do {
+        guard (2...3).contains(args.count), !args[1].hasPrefix("--"), args.count == 2 || args[2] == "--yes" else { throw CLIError.usage }
+        let url = URL(fileURLWithPath: args[1]).standardizedFileURL.resolvingSymlinksInPath()
+        // The folder as it is registered (a folder inside a registered project means that project), else as given:
+        // a project that was disconnected is no longer in the policy but its records are still there.
+        let root = (try? Policy.current(at: paths.policy))?.project(containing: url.path)?.root ?? url.path
+        let ledger = paths.brain.appendingPathComponent("memory.db").path
+        guard FileManager.default.fileExists(atPath: ledger) else { throw EraseError.unknownProject }
+        let store = try Store(path: ledger, readOnly: true)
+        // The ledger says which project a folder is (it compares the path as text, whatever its spelling).
+        guard let id = try store.projectId(root: root) else { throw EraseError.unknownProject }
+        let plan = try SnapCoordinator(store: store, brain: paths.brain).erasePlan(projectId: id)
+        print("기록을 지울 프로젝트 · " + root.precomposedStringWithCanonicalMapping)
+        for line in plan.lines { print("  " + line) }
+        guard args.count == 3 else {
+            print("\n여기까지는 미리보기입니다. 아무것도 지우지 않았습니다. 지우려면 같은 명령 끝에 --yes 를 붙이세요(앱이 켜져 있어야 합니다).")
+            exit(0)
+        }
+        let request = try SnapRequest.submit(projectRoot: root, support: paths.support, kind: .erase)
+        guard let reply = request.awaitReply(support: paths.support, timeout: 60) else {
+            request.cancel(support: paths.support)
+            fputs("\n60초 안에 응답을 받지 못했습니다. Infinity Notch 앱이 켜져 있는지 확인하세요. "
+                  + "지워졌는지는 같은 명령을 --yes 없이 다시 실행하면 알 수 있습니다.\n", stderr); exit(2)
+        }
+        print("\n" + reply.message)
+        exit(reply.status == SnapRequest.Reply.erased ? 0 : 1)
+    } catch CLIError.usage {
+        fputs("inotch erase <폴더> [--yes]\n", stderr); exit(64)
+    } catch EraseError.unknownProject {
+        print("이 폴더에 대해 저장된 기록이 없습니다."); exit(1)
+    } catch {
+        fputs("기록을 확인할 수 없습니다 · \(error.localizedDescription)\n", stderr); exit(1)
     }
 case "snap":
     // inotch snap [--project /absolute/path] [--wait seconds]   (default: current folder, 30 s)
