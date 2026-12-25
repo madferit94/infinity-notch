@@ -2966,6 +2966,17 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(status.sessions == 2 && status.snapshots == 1 && status.lastSnap != nil && status.slug != nil)
     #expect(status.unsavedContent == 1)                              // the session end is not content
     #expect(status.summary == "결정 1 · 검토할 후보 1 · 남은 작업 1 (완료 1, 완료 주장 1) · 세션 2 · 저장 안 한 기록 1건")
+    // The page says how a claim becomes done, and the user's own line does it.
+    let pages = f.brain.appendingPathComponent("wiki/projects")
+    func page() throws -> String {
+        let name = try #require(try FileManager.default.contentsOfDirectory(atPath: pages.path).first { $0.hasSuffix(".md") && !$0.hasSuffix(".notes.md") })
+        return try String(contentsOf: pages.appendingPathComponent(name), encoding: .utf8)
+    }
+    #expect(try page().contains("- [~] (완료 주장·미검증) `b` 둘째 작업") && page().contains("\n완료 주장은 에이전트의 말입니다."))
+    try say("[완료 b]")
+    #expect(try snap.snap(projectId: project).status == .verified)
+    #expect(try page().contains("- [x] `b` 둘째 작업") && !page().contains("완료 주장은 에이전트의 말입니다."))
+    #expect(try ProjectStatus.load(paths: paths)[0].claimedTodos == 0)
     #expect(all[1].sessions == 0 && all[1].slug == nil && status.unverifiedSnapshots == 0)
 
     // A row that only carries a status (an orchestrator's view of an agent, never in the ledger) is not a session.
@@ -2976,7 +2987,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
                      [.text("s_MOCK_held"), .text(project), .text("quick"), .text("needs_attention"), .text("MOCK-held"), .text("-"),
                       .text(ISOTime.string(Date()))])
     let again = try ProjectStatus.load(paths: paths)[0]
-    #expect(again.sessions == 2 && again.snapshots == 1 && again.unverifiedSnapshots == 1)
+    #expect(again.sessions == 2 && again.snapshots == 2 && again.unverifiedSnapshots == 1)
 }
 
 @Test func ontologySchemaListsOnlyWhatIsRecorded() throws {

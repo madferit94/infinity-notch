@@ -103,6 +103,9 @@ public enum Renderer {
             let mark = t.status == .done ? "[x]" : (t.status == .doneClaimed ? "[~] (완료 주장·미검증)" : "[ ]")
             s += "- \(mark) `\(t.topicKey)` \(quote(t.statement)) · \(src(t.sources, v))\(mockTag(t.isMock))\n"
         }
+        if ts.contains(where: { $0.status == .doneClaimed }) {
+            s += "\n완료 주장은 에이전트의 말입니다. 직접 확인했다면 에이전트 대화에 `[완료 키]` 한 줄을 보내세요. 다음 스냅에서 완료로 바뀝니다.\n"
+        }
         return s
     }
 
