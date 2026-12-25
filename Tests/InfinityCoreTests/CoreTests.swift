@@ -3489,6 +3489,8 @@ private struct TwoProjects {
     #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent("wiki/projects/mock-project.md").path))
     #expect(!t.exists("wiki/projects/mock-project.md"))
     #expect(result.summary.contains("휴지통으로 옮기지 못해") && ErasedFiles.kept(brain: f.brain).map(\.lastPathComponent) == [kept.lastPathComponent])
+    // The only saved project is gone: the index says so instead of ending in an empty heading.
+    #expect(try t.text("wiki/index.md").hasSuffix("## 프로젝트\n저장한 프로젝트가 없습니다.\n"))
     // Every later start offers the folder again and says so while it is still there.
     try f.snap.recover()
     #expect(f.snap.recoveryNotes.count == 1 && f.snap.recoveryNotes[0].hasPrefix("지운 기록 1개를 휴지통으로 옮기지 못해 Brain 안에 남아 있습니다 · "))

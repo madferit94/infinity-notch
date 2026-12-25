@@ -60,7 +60,10 @@ def main():
     assert sorted(nfc(folder.name).split("-")[2] for folder in gathered) == ["gone", "kept"]
     for folder in gathered:
         slug = nfc(folder.name).split("-")[2]
-        assert slug in (folder / "wiki/projects" / (slug + ".md")).read_text() or True
+        # The gathered page is the one that was in the brain: it holds that project's decision and not the other's.
+        page = (folder / "wiki/projects" / (slug + ".md")).read_text()
+        mine, other = ("연결은 그대로 둔다", "기록을 지운다") if slug == "kept" else ("기록을 지운다", "연결은 그대로 둔다")
+        assert mine in page and other not in page, page
         assert (folder / "wiki/projects" / (slug + ".notes.md")).exists()
         assert (folder / "handoffs" / slug / "latest.md").exists()
         assert len(list((folder / "snapshots").iterdir())) == 1
@@ -73,6 +76,7 @@ def main():
     for name in ["kept", "gone", "Kept", "Gone"]:
         assert name not in index and name not in journal, name
     assert journal.count("erase | 프로젝트 1개의 기록을 지움 | 스냅 1개 · 기록 1건") == 2, journal
+    assert index.endswith("## 프로젝트\n저장한 프로젝트가 없습니다.\n"), index
     policy = json.loads((support / "policy.json").read_text())
     assert [nfc(project["root"]) for project in policy["projects"]] == [nfc(support / "Kept")], policy
     assert (root / "erase-settings.png").stat().st_size > 1000

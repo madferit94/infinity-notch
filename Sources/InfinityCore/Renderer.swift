@@ -217,6 +217,8 @@ public enum Renderer {
     public static func index(projects: [(slug: String, root: String)], snapId: String) -> String {
         var s = "---\ninotch_owned: true\ninotch_path: wiki/index.md\ninotch_generation: \(snapId)\n---\n\n# Infinity Brain — 색인\n\n\(warning)\n\n## 프로젝트\n"
         for p in projects.sorted(by: { $0.slug < $1.slug }) { s += "- [\(p.slug)](projects/\(p.slug).md) — `\(home(p.root))`\n" }
+        // Only after the last project's records were erased: a snap always lists its own project.
+        if projects.isEmpty { s += "저장한 프로젝트가 없습니다.\n" }
         return s
     }
 
