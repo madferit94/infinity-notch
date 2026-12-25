@@ -42,8 +42,8 @@ extension Delegate {
                     try await press("compact-support-toggle")
                     try await Task.sleep(for: .milliseconds(140))
                     guard panel.diagnosticControl("compact-unsupported") == nil,
-                          !panel.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront
-                    else { throw NSError(domain: "CompactSupportDismiss", code: 1) }
+                          !panel.isKeyWindow, focusLeftAlone
+                    else { throw NSError(domain: "CompactSupportDismiss/noticeGone=\(panel.diagnosticControl("compact-unsupported") == nil)/key=\(panel.isKeyWindow)/focusLeftAlone=\(focusLeftAlone)", code: 1) }
                     print("compactUnsupported=true · 개발용 예시(MOCK)")
                     exit(0)
                 } catch {

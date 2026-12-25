@@ -38,9 +38,10 @@ def main():
     with sqlite3.connect((brain/"memory.db").as_uri()+"?mode=ro", uri=True) as db:
         pid, initial_snap = db.execute("SELECT project_id, snap_id FROM snapshots WHERE status='verified'").fetchone()
 
+    # The time limits on terminal queries catch a hang; they are not a speed test (a busy Mac took over 5 s once).
     def query(action, *args, folder="Notch", project=pid, error=None):
         proc = subprocess.run([app/"Contents/MacOS/inotch", "context", action, "--expect-project", project, *args],
-                              cwd=support/folder, env=env, text=True, capture_output=True, timeout=5)
+                              cwd=support/folder, env=env, text=True, capture_output=True, timeout=30)
         data = json.loads(proc.stdout)
         if error is None:
             assert proc.returncode == 0, data
@@ -108,7 +109,7 @@ def main():
 
     def copied(folder="Notch", error=None):
         result = subprocess.run(["/bin/sh", "-c", command], cwd=support/folder, env=env,
-                                capture_output=True, text=True, timeout=8)
+                                capture_output=True, text=True, timeout=30)
         if error is None:
             assert result.returncode == 0 and json.loads(result.stdout) == pinned
         else:

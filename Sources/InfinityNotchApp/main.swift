@@ -19,6 +19,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var host: HoverHost { surfaces[0].host }
     var timer: Timer?
     let initialFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    /// What the checks test about focus: this app is not the one in front. Which other app is in front may change
+    /// while a check runs (the person at the Mac switches apps), and that is not this app taking focus.
+    var focusLeftAlone: Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() }
     var preview: String? {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--render-preview"), i + 1 < args.count else { return nil }
@@ -123,7 +126,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             let listed = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]])?
                 .contains { ($0[kCGWindowNumber as String] as? Int) == panel.windowNumber } == true
             host.hover?(false)
-            let focus = initialFront != nil && front == initialFront && front != getpid() && !panel.isKeyWindow
+            let focus = front != getpid() && !panel.isKeyWindow
             let layoutOK = expandedHeight > collapsed.height && panel.frame == collapsed
             print("visible=\(panel.isVisible) windowListed=\(listed) key=\(panel.isKeyWindow) appPID=\(getpid()) frontBefore=\(initialFront ?? -1) frontAfter=\(front ?? -1) frame=\(collapsed) restoredFrame=\(panel.frame) sessionRail=\(model.showsSessionRail) expandedHeight=\(expandedHeight) storageReady=\(model.ready)")
             let ok = listed && panel.isVisible && layoutOK && focus && model.ready
@@ -159,8 +162,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         model.previewAction?()
         DispatchQueue.main.asyncAfter(deadline: .now()+1.05) { [self] in
             guard let rehearsal = actionWindow, rehearsal.isRehearsal, rehearsal.panel.frame.width == 160,
-                  rehearsal.panel.ignoresMouseEvents, !rehearsal.panel.isKeyWindow,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront else { exit(1) }
+                  rehearsal.panel.ignoresMouseEvents, !rehearsal.panel.isKeyWindow, focusLeftAlone else {
+                print("rehearsalCheckFailed window=\(actionWindow != nil) rehearsal=\(actionWindow?.isRehearsal ?? false) width=\(actionWindow?.panel.frame.width ?? 0) key=\(actionWindow?.panel.isKeyWindow ?? false) focusLeftAlone=\(focusLeftAlone)")
+                exit(1)
+            }
             do { try captureAppWindow(rehearsal.panel,name:"size-160-window.png") } catch { exit(1) }
             model.setSnapSize(SnapActionSize(800))
             let screen = surfaces[0].screen.frame
@@ -221,8 +226,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     }
                     guard let action = actionWindow, !action.isRehearsal, action.panel.ignoresMouseEvents,
                           !action.panel.isKeyWindow, !host.rootView.expanded, action.panel.frame.width == CGFloat(model.snapSize.points),
-                          NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront else {
-                        print("actionWindowCheckFailed width=\(actionWindow?.panel.frame.width ?? 0) expected=\(model.snapSize.points) expanded=\(host.rootView.expanded) frontPreserved=\(NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront)")
+                          focusLeftAlone else {
+                        print("actionWindowCheckFailed width=\(actionWindow?.panel.frame.width ?? 0) expected=\(model.snapSize.points) expanded=\(host.rootView.expanded) focusLeftAlone=\(focusLeftAlone)")
                         exit(1)
                     }
                     do { try captureAppWindow(action.panel, name: "snap-action-window.png") }

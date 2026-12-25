@@ -75,9 +75,9 @@ def main():
             elif case == "readOff":
                 policy["projects"][0]["terminalReadAllowed"] = False
             policy_file.write_text(json.dumps(policy))
-            read = subprocess.run(args, cwd=project, env=env, capture_output=True, text=True, timeout=5)
+            read = subprocess.run(args, cwd=project, env=env, capture_output=True, text=True, timeout=30)
             received = subprocess.run(["/bin/zsh", "-fc", stand_in + copied], cwd=project,
-                                      env=env | {"PATH": str(root/"no-programs")}, capture_output=True, text=True, timeout=5)
+                                      env=env | {"PATH": str(root/"no-programs")}, capture_output=True, text=True, timeout=30)
             if case == "allowed":
                 assert read.returncode == 0 and read.stdout == handoff
                 assert received.returncode == 0 and received.stdout.rstrip("\n") == "MOCK receiver\n" + handoff.rstrip("\n")
