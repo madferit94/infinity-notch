@@ -3239,3 +3239,252 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(broken(sound + [R(type: "belongs_to", from: "decision/maybe", to: "project/p", evidence: ["evidence/e1"], status: "recorded")]) == ["unconfirmed_to_review"])
     #expect(broken(sound + [R(type: "belongs_to", from: "decision/new", to: "project/p", evidence: [], status: "review")]).isEmpty)   // unsourced, and says so
 }
+
+
+// MARK: erasing a project (USER_BRIEF §18)
+
+/// Two projects in one brain, each snapped, with the gathered files going to a folder the test can look at.
+private struct TwoProjects {
+    let f: Fixture
+    let trash: URL
+    // Real identities (derived from the folder), so that the brain's readers find the projects.
+    let a = ProjectIdentity.projectId(root: "/MOCK_Project"), b = ProjectIdentity.projectId(root: "/MOCK_Second")
+    init() throws {
+        f = try Fixture()
+        trash = f.dir.appendingPathComponent("trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        collect(f.snap)
+    }
+    /// What the app does with the Trash, pointed at a folder inside the test's own directory.
+    func collect(_ snap: SnapCoordinator) {
+        let trash = self.trash
+        snap.disposeErased = { folder in
+            let to = trash.appendingPathComponent(folder.lastPathComponent)
+            try FileManager.default.moveItem(at: folder, to: to)
+            return to
+        }
+    }
+    func first(_ text: String, at time: Double) -> CommonEvent {
+        var e = f.event(text, at: time)
+        e.projectId = a
+        return e
+    }
+    func second(_ text: String, at time: Double, session: String = "MOCK_other") -> CommonEvent {
+        var e = f.event(text, at: time)
+        e.projectId = b; e.projectRoot = "/MOCK_Second"; e.sessionId = session
+        return e
+    }
+    func saveA() throws -> SnapResult { try f.snap.snap(projectId: a) }
+    func rows(_ table: String, project: String) throws -> Int {
+        Int(try f.store.db.query("SELECT count(*) AS n FROM \(table) WHERE project_id=?", [.text(project)]).first?.int("n") ?? -1)
+    }
+    func text(_ rel: String) throws -> String { try String(contentsOf: f.brain.appendingPathComponent(rel), encoding: .utf8) }
+    func exists(_ rel: String) -> Bool { FileManager.default.fileExists(atPath: f.brain.appendingPathComponent(rel).path) }
+}
+
+@Test func erasingAProjectRemovesItsRecordsAndLeavesTheOtherIntact() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("[결정 db] SQLite 이유: 로컬", at: 10))
+    let firstA = try f.snap.snap(projectId: t.a)
+    try f.store.insert(t.second("[결정 api] REST 이유: 단순", at: 20))
+    let firstB = try f.snap.snap(projectId: t.b)
+    try f.store.insert(t.first("[할일 docs] 문서 쓰기", at: 30))
+    let secondA = try f.snap.snap(projectId: t.a)
+    #expect([firstA.status, firstB.status, secondA.status] == [.verified, .verified, .verified])
+    try f.store.insert(t.first("아직 스냅하지 않은 요청", at: 40))
+    let notes = f.brain.appendingPathComponent("wiki/projects/mock-project.notes.md")
+    try Data("# 내가 쓴 메모\n".utf8).write(to: notes)
+    let pageB = try Data(contentsOf: f.brain.appendingPathComponent("wiki/projects/mock-second.md"))
+    #expect(try t.text("wiki/index.md").contains("mock-project") && t.text("wiki/log.md").contains("| mock-project |"))
+
+    let plan = try f.snap.erasePlan(projectId: t.a)
+    #expect(plan.slug == "mock-project" && plan.sessions == 1 && plan.events == 3 && plan.unsnapped == 1 && plan.snapshots == 2)
+    #expect(plan.decisions == 1 && plan.todos == 1 && plan.notesWritten)
+    // B was snapped after A existed, so the index copy in B's generation names A. That copy is not rewritten.
+    #expect(plan.mentionedIn == 1)
+    for expected in ["wiki/projects/mock-project.md", "wiki/projects/mock-project.notes.md", "handoffs/mock-project",
+                     "snapshots/" + (firstA.genDir?.lastPathComponent ?? "?"), "snapshots/" + (secondA.genDir?.lastPathComponent ?? "?"),
+                     "raw/codex/MOCK_local/\(firstA.snapId ?? "?").jsonl", "raw/codex/MOCK_local/\(secondA.snapId ?? "?").jsonl"] {
+        #expect(plan.paths.contains(expected), "\(expected) not in \(plan.paths)")
+    }
+    #expect(plan.files > 10 && plan.bytes > 1000)
+    // Planning changed nothing.
+    #expect(try t.rows("events", project: t.a) == 3 && t.exists("wiki/projects/mock-project.md"))
+
+    let result = try f.snap.erase(projectId: t.a)
+    #expect(result.plan == plan && result.leftovers.isEmpty && result.keptAt == nil && result.pagesLeftToUser.isEmpty)
+    let moved = try #require(result.movedTo)
+    #expect(moved.lastPathComponent.hasPrefix("InfinityNotch-지운기록-mock-project-"))
+    // The gathered folder holds what was there, including the user's own notes.
+    #expect(try String(contentsOf: moved.appendingPathComponent("wiki/projects/mock-project.notes.md"), encoding: .utf8) == "# 내가 쓴 메모\n")
+    #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("snapshots/" + firstA.genDir!.lastPathComponent + "/manifest.json").path))
+    #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("raw/codex/MOCK_local/\(secondA.snapId!).jsonl").path))
+
+    // The ledger holds nothing of A.
+    for table in ["events", "sessions", "snapshots", "decision_versions", "knowledge_items", "semantic_batches"] {
+        #expect(try t.rows(table, project: t.a) == 0, "\(table)")
+    }
+    #expect(try f.store.project(t.a) == nil)
+    let leftSnaps = Set(try f.store.db.query("SELECT snap_id FROM snapshots").compactMap { $0.str("snap_id") })
+    #expect(leftSnaps == [firstB.snapId!])
+    #expect(try f.store.db.query("SELECT 1 FROM snapshot_ranges WHERE snap_id NOT IN (SELECT snap_id FROM snapshots)").isEmpty)
+    #expect(try f.store.db.query("SELECT 1 FROM event_stones WHERE seq NOT IN (SELECT seq FROM events)").isEmpty)
+    #expect(try f.store.db.query("SELECT 1 FROM item_sources WHERE item_id NOT IN (SELECT item_id FROM knowledge_items)").isEmpty)
+    let published = try f.store.db.query("SELECT path, state, published_snap FROM publications ORDER BY path")
+    #expect(published.allSatisfy { !($0.str("path") ?? "").contains("mock-project") && !($0.str("path") ?? "").contains("MOCK_local") })
+    #expect(published.allSatisfy { $0.str("state") == "done" })
+
+    // The brain: A's files are gone, B's are untouched, and the shared pages no longer name A.
+    for gone in plan.paths { #expect(!t.exists(gone), "\(gone)") }
+    #expect(!t.exists("raw/codex/MOCK_local") && !t.exists(".inotch/erased"))
+    #expect(try Data(contentsOf: f.brain.appendingPathComponent("wiki/projects/mock-second.md")) == pageB)
+    let index = try t.text("wiki/index.md"), log = try t.text("wiki/log.md")
+    #expect(!index.contains("mock-project") && index.contains("mock-second"))
+    #expect(!log.contains("mock-project") && log.contains("| mock-second |"))
+    #expect(log.contains("erase | 프로젝트 1개의 기록을 지움 | 스냅 2개 · 기록 3건"))
+    // No copy of the old pages is left behind in the hidden folder (they named A).
+    #expect(!t.exists(".inotch/displaced/" + (try #require(published.first { $0.str("path") == "wiki/index.md" }?.str("published_snap")))))
+
+    // B still reads and verifies, and snaps on as before.
+    let scope = Policy.Project(root: "/MOCK_Second"), policy = Policy(projects: [scope])
+    let read = try f.snap.context(project: scope, policy: policy)
+    #expect(read.state == "verified" && read.entries.count == 1 && read.entries.first?.citations.count == 1)
+    try f.store.insert(t.second("[결정 api] gRPC 이유: 스트림", at: 50))
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    #expect(try !t.text("wiki/index.md").contains("mock-project"))
+    #expect(try t.text("wiki/log.md").contains("erase | 프로젝트 1개의 기록을 지움"))
+
+    // A reads like a project that was never saved, and starts clean when its hooks deliver again.
+    #expect(throws: EraseError.unknownProject) { try f.snap.erase(projectId: t.a) }
+    #expect(throws: EraseError.unknownProject) { try f.snap.erasePlan(projectId: t.a) }
+    let scopeA = Policy.Project(root: "/MOCK_Project")
+    #expect(try f.snap.context(project: scopeA, policy: Policy(projects: [scopeA])).state == "no_snapshot")
+    try f.store.insert(t.first("[결정 db] DuckDB 이유: 집계", at: 60))
+    let again = try f.snap.snap(projectId: t.a)
+    #expect(again.status == .verified && again.eventCount == 1)
+    let page = try t.text("wiki/projects/mock-project.md")
+    #expect(page.contains("DuckDB") && !page.contains("SQLite") && !page.contains("문서 쓰기"))
+    #expect(try t.text("wiki/projects/mock-project.notes.md") == SnapCoordinator.notesTemplate)
+    #expect(try f.snap.recover() == ())
+}
+
+@Test func anInterruptedEraseFinishesAtTheNextStart() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("[결정 db] SQLite 이유: 로컬", at: 10))
+    let saved = try t.saveA()
+    try f.store.insert(t.second("[결정 api] REST 이유: 단순", at: 20))
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    f.snap.hooks.fault = { if $0 == .afterEraseCommit { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.snap.erase(projectId: t.a) }
+    // The ledger part is done and nobody finds the project; the files have not moved yet.
+    #expect(try t.rows("events", project: t.a) == 0 && f.store.project(t.a) == nil)
+    #expect(t.exists("wiki/projects/mock-project.md") && t.exists("snapshots/" + saved.genDir!.lastPathComponent))
+    #expect(try f.store.db.query("SELECT state FROM erasures").map { $0.str("state") } == ["pending"])
+
+    let restart = SnapCoordinator(store: try Store(path: f.store.db.path), brain: f.brain)
+    t.collect(restart)
+    try restart.recover()
+    #expect(!t.exists("wiki/projects/mock-project.md") && !t.exists("snapshots/" + saved.genDir!.lastPathComponent))
+    let gathered = try FileManager.default.contentsOfDirectory(atPath: t.trash.path)
+    #expect(gathered.count == 1)
+    #expect(FileManager.default.fileExists(atPath: t.trash.appendingPathComponent(gathered[0] + "/wiki/projects/mock-project.md").path))
+    #expect(try !t.text("wiki/index.md").contains("mock-project"))
+    // Nothing that names the project is kept on the record of the erase.
+    let record = try #require(try restart.store.db.query("SELECT * FROM erasures").first)
+    #expect(record.str("state") == "done" && record.str("staging") == nil && record.str("paths_json") == nil)
+    try restart.recover()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: t.trash.path).count == 1)
+    try restart.store.insert(t.second("다음 요청", at: 30))
+    #expect(try restart.snap(projectId: t.b).status == .verified)
+}
+
+@Test func eraseWaitsForAnotherProjectsUnfinishedPublication() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("[결정 db] SQLite 이유: 로컬", at: 10))
+    #expect(try t.saveA().status == .verified)
+    try f.store.insert(t.second("첫 요청", at: 20))
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    // Somebody edits B's page; B's next snapshot cannot publish over it and waits for a decision.
+    try Data("손으로 고침".utf8).write(to: f.brain.appendingPathComponent("wiki/projects/mock-second.md"))
+    try f.store.insert(t.second("둘째 요청", at: 30))
+    #expect(try f.snap.snap(projectId: t.b).status == .needsAttention)
+    #expect(throws: EraseError.waiting("/MOCK_Second")) { try f.snap.erase(projectId: t.a) }
+    #expect(try t.rows("events", project: t.a) == 1 && t.exists("wiki/projects/mock-project.md"))
+    #expect(try f.store.db.query("SELECT 1 FROM erasures").isEmpty)
+    // B's own unfinished snapshot does not stop B from being erased; the edited page goes with the rest.
+    let result = try f.snap.erase(projectId: t.b)
+    #expect(result.leftovers.isEmpty)
+    #expect(try String(contentsOf: #require(result.movedTo).appendingPathComponent("wiki/projects/mock-second.md"), encoding: .utf8) == "손으로 고침")
+    #expect(try f.snap.publicationConflicts().isEmpty)
+    #expect(try f.store.db.query("SELECT 1 FROM snapshots WHERE status!='verified'").isEmpty)
+    try f.store.insert(t.first("다음", at: 40))
+    #expect(try t.saveA().status == .verified)
+    #expect(try !t.text("wiki/index.md").contains("mock-second"))
+}
+
+@Test func aSessionSeenInTwoProjectsKeepsItsRowAfterTheFirstIsErased() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("A에서", at: 10))
+    try f.store.insert(t.second("B에서", at: 20, session: "MOCK_local"))
+    #expect(try t.saveA().status == .verified)
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    #expect(try f.store.sessionKeys(project: t.b) == ["codex:MOCK_local#" + t.b])
+    _ = try f.snap.erase(projectId: t.a)
+    // The other project's file under the same session folder stays.
+    #expect(t.exists("raw/codex/MOCK_local"))
+    try f.store.insert(t.second("B에서 다시", at: 30, session: "MOCK_local"))
+    #expect(try f.store.sessionKeys(project: t.b) == ["codex:MOCK_local#" + t.b])
+    #expect(try f.store.events(session: "codex:MOCK_local#" + t.b, after: 0).count == 2)
+    let next = try f.snap.snap(projectId: t.b)
+    #expect(next.status == .verified && next.eventCount == 1)
+    // And A, coming back, takes the plain key again without disturbing B.
+    try f.store.insert(t.first("A 다시", at: 40))
+    #expect(try f.store.sessionKeys(project: t.a) == ["codex:MOCK_local"])
+    #expect(try t.saveA().status == .verified)
+}
+
+@Test func eraseLeavesAUserManagedIndexAloneAndKeepsAnEditAside() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("첫 요청", at: 10))
+    #expect(try t.saveA().status == .verified)
+    let index = f.brain.appendingPathComponent("wiki/index.md")
+    // (1) An index the user edited after the last publish: the erase replaces it and keeps the edit aside.
+    try Data("내가 고친 색인 mock-project".utf8).write(to: index)
+    let first = try f.snap.erase(projectId: t.a)
+    #expect(first.leftovers.isEmpty && first.pagesLeftToUser.isEmpty)
+    #expect(try !t.text("wiki/index.md").contains("mock-project"))
+    let asideDirs = try FileManager.default.contentsOfDirectory(atPath: f.brain.appendingPathComponent(".inotch/displaced").path)
+    let aside = try #require(asideDirs.first { $0.hasPrefix("e_") })
+    #expect(try t.text(".inotch/displaced/\(aside)/wiki/index.md") == "내가 고친 색인 mock-project")
+
+    // (2) An index the user took over for good ("keep my file"): never rewritten, and said so.
+    try f.store.insert(t.first("다시 첫 요청", at: 20))
+    #expect(try t.saveA().status == .verified)
+    try Data("내 색인".utf8).write(to: index)
+    try f.store.insert(t.first("다음", at: 30))
+    #expect(try t.saveA().status == .needsAttention)
+    let conflict = try #require(try f.snap.publicationConflicts().first)
+    #expect(try f.snap.keepUserFile(conflict).status == .verified)
+    let second = try f.snap.erase(projectId: t.a)
+    #expect(second.pagesLeftToUser == ["wiki/index.md"] && second.leftovers.isEmpty)
+    #expect(try t.text("wiki/index.md") == "내 색인")
+    #expect(try t.text("wiki/log.md").contains("erase |") && !t.text("wiki/log.md").contains("| mock-project |"))
+}
+
+@Test func eraseKeepsTheFilesInTheBrainWhenTheyCannotBeHandedOver() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("첫 요청", at: 10))
+    #expect(try t.saveA().status == .verified)
+    f.snap.disposeErased = { _ in throw CocoaError(.fileWriteVolumeReadOnly) }
+    let result = try f.snap.erase(projectId: t.a)
+    let kept = try #require(result.keptAt)
+    #expect(result.movedTo == nil && kept.path.contains("/.inotch/erased/InfinityNotch-지운기록-mock-project-"))
+    #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent("wiki/projects/mock-project.md").path))
+    #expect(!t.exists("wiki/projects/mock-project.md"))
+    // A project that never had anything saved has nothing to gather.
+    try f.store.insert(t.second("스냅 전", at: 20))
+    f.snap.disposeErased = { _ in Issue.record("nothing to hand over"); return nil }
+    let empty = try f.snap.erase(projectId: t.b)
+    #expect(empty.plan.paths.isEmpty && empty.plan.events == 1 && empty.movedTo == nil && empty.keptAt == nil)
+    #expect(try t.rows("events", project: t.b) == 0)
+}

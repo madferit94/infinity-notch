@@ -220,11 +220,17 @@ public enum Renderer {
         return s
     }
 
-    public static func log(entries: [(ts: Date, slug: String, snapId: String, hasMock: Bool)], snapId: String) -> String {
+    /// `erasures`: a project's records were removed at that time. The line says how much, never which project.
+    public static func log(entries: [(ts: Date, slug: String, snapId: String, hasMock: Bool)],
+                           erasures: [(ts: Date, snapshots: Int, events: Int)] = [], snapId: String) -> String {
         var s = "---\ninotch_owned: true\ninotch_path: wiki/log.md\ninotch_generation: \(snapId)\n---\n\n# 로그\n\n"
-        for e in entries.sorted(by: { ($0.ts, $0.snapId) < ($1.ts, $1.snapId) }) {
-            s += "## [\(day(e.ts))] snap | \(e.slug) | \(e.snapId)\(e.hasMock ? " | MOCK" : "")\n"
+        var lines = entries.map { e in
+            (ts: e.ts, order: e.snapId, text: "## [\(day(e.ts))] snap | \(e.slug) | \(e.snapId)\(e.hasMock ? " | MOCK" : "")\n")
         }
+        lines += erasures.map { e in
+            (ts: e.ts, order: "", text: "## [\(day(e.ts))] erase | 프로젝트 1개의 기록을 지움 | 스냅 \(e.snapshots)개 · 기록 \(e.events)건\n")
+        }
+        for line in lines.sorted(by: { ($0.ts, $0.order) < ($1.ts, $1.order) }) { s += line.text }
         return s
     }
 }

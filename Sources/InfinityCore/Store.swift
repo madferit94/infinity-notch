@@ -86,6 +86,9 @@ public final class Store {
         CREATE TABLE IF NOT EXISTS publications (
           path TEXT PRIMARY KEY, published_sha TEXT, published_snap TEXT, pending_snap TEXT, pending_sha TEXT,
           state TEXT NOT NULL, detail TEXT);
+        CREATE TABLE IF NOT EXISTS erasures (
+          erase_id TEXT PRIMARY KEY, erased_at TEXT NOT NULL, snapshots INTEGER NOT NULL, events INTEGER NOT NULL,
+          state TEXT NOT NULL, staging TEXT, paths_json TEXT);
         INSERT OR IGNORE INTO meta(k, v) VALUES ('schema_version', '1');
         """)
         if try !db.query("PRAGMA table_info(paseo_links)").contains(where: { $0.str("name") == "last_received" }) {
@@ -157,9 +160,13 @@ public final class Store {
                     try linkPaseo(sessionKey: native, paseoId: id, event: e)
                     return try applyStatus(e, to: native)
                 }
+                // One provider session id seen in two projects: the first keeps the plain key, the other gets a
+                // suffixed row. If the first project was erased since, the other keeps the row it already has.
                 let owner = try db.query("SELECT project_id FROM sessions WHERE session_key=?", [.text(e.sessionKey)]).first
-                let sessionKey = owner == nil || owner?.str("project_id") == e.projectId
-                    ? e.sessionKey : e.sessionKey + "#" + e.projectId
+                let suffixed = e.sessionKey + "#" + e.projectId
+                let sessionKey: String
+                if let owner { sessionKey = owner.str("project_id") == e.projectId ? e.sessionKey : suffixed }
+                else { sessionKey = try db.query("SELECT 1 FROM sessions WHERE session_key=?", [.text(suffixed)]).isEmpty ? e.sessionKey : suffixed }
                 if let existing = try project(e.projectId), existing.root != e.projectRoot {
                     throw CocoaError(.coderInvalidValue)
                 }

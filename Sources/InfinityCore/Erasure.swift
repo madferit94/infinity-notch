@@ -1,0 +1,294 @@
+import Foundation
+
+/// What erasing one project would remove. Read-only: computing it changes nothing.
+public struct ErasePlan: Equatable, Sendable {
+    public var projectId: String
+    public var root: String
+    public var slug: String?
+    public var sessions = 0
+    public var events = 0
+    /// Records received but not in any snapshot yet. They are erased as well.
+    public var unsnapped = 0
+    public var snapshots = 0
+    public var decisions = 0
+    public var todos = 0
+    /// Brain-relative paths that exist now and will be moved out (single files and whole folders).
+    public var paths: [String] = []
+    public var files = 0
+    public var bytes = 0
+    /// The user's own notes page holds more than the line the app wrote when it created the file.
+    public var notesWritten = false
+    /// Past snapshot generations of other projects whose copy of the index names this project. Not rewritten.
+    public var mentionedIn = 0
+
+    public var isEmpty: Bool { sessions == 0 && events == 0 && snapshots == 0 && paths.isEmpty }
+}
+
+public struct EraseResult: Equatable, Sendable {
+    public var plan: ErasePlan
+    /// Where the gathered files ended up (the Trash). Nil when there were none, or when `keptAt` is set.
+    public var movedTo: URL?
+    /// The files were gathered but could not be handed over; they wait in this folder inside the Brain.
+    public var keptAt: URL?
+    /// Paths that could not be moved out or rewritten.
+    public var leftovers: [String] = []
+    /// index.md / log.md that the user took over earlier ("keep my file"). Left exactly as they are.
+    public var pagesLeftToUser: [String] = []
+}
+
+public enum EraseError: Error, Equatable {
+    case unknownProject
+    /// Another project's snapshot is still being published (its root path). Resolve that first, as for a snap.
+    case waiting(String)
+}
+
+/// Removing one project's knowledge from the Brain (USER_BRIEF §18 "삭제 기능").
+///
+/// Order: the ledger first, in one transaction, and only then the files. From that commit on no reader finds the
+/// project, and nothing in the ledger points at a file that is about to move. What is left to do — move the files
+/// out, rewrite the index and the log — is written down in the same transaction and finished at the next start if
+/// the process dies in between (`finishErasures`, called by `recover`).
+///
+/// Files are not unlinked here. They are gathered in one folder and handed to `disposeErased`; the app moves that
+/// folder to the Trash, so a mistake can still be looked at until the Trash is emptied.
+///
+/// What stays, on purpose: the project's permission and hooks (it is still connected, so new records arrive
+/// again), and the past snapshot generations of *other* projects, whose copies of the index and the log name this
+/// project (its folder name and path, nothing else). `ErasePlan.mentionedIn` counts them.
+public extension SnapCoordinator {
+    func erasePlan(projectId: String) throws -> ErasePlan {
+        try store.locked { try plan(projectId) }
+    }
+
+    func erase(projectId: String) throws -> EraseResult {
+        lock.lock(); defer { lock.unlock() }
+        return try store.locked {
+            // The index and the log have one pending publication each. A generation of another project that is
+            // still waiting was rendered before this erase and would publish the old list afterwards.
+            for row in try store.db.query("""
+                SELECT n.snap_id, p.root_path FROM snapshots n JOIN projects p ON p.project_id=n.project_id
+                WHERE n.status IN ('committed','needs_attention') AND n.project_id != ? ORDER BY n.rowid
+                """, [.text(projectId)]) {
+                guard let pending = row.str("snap_id"), let root = row.str("root_path") else { throw CocoaError(.fileReadCorruptFile) }
+                if (try? publishAndVerify(snapId: pending).status) != .verified { throw EraseError.waiting(root) }
+            }
+            let plan = try self.plan(projectId)
+            let at = now()
+            let eraseId = "e_" + String(Hashing.sha256Hex(projectId + "|" + ISOTime.string(at)).prefix(16))
+            let stamp = DateFormatter()
+            stamp.dateFormat = "yyyyMMdd-HHmmss"; stamp.locale = Locale(identifier: "en_US_POSIX")
+            let staging = "InfinityNotch-지운기록-\(plan.slug ?? projectId)-\(stamp.string(from: at))"
+            let project: [SQLValue] = [.text(projectId)]
+            let snaps = "(SELECT snap_id FROM snapshots WHERE project_id=?)"
+            let shared = "('wiki/index.md','wiki/log.md')"
+            try store.db.transaction {
+                try store.db.run("DELETE FROM event_stones WHERE seq IN (SELECT seq FROM events WHERE project_id=?)", project)
+                try store.db.run("DELETE FROM item_sources WHERE item_id IN (SELECT item_id FROM knowledge_items WHERE project_id=?)", project)
+                try store.db.run("DELETE FROM knowledge_items WHERE project_id=?", project)
+                try store.db.run("DELETE FROM semantic_batches WHERE project_id=?", project)
+                try store.db.run("DELETE FROM decision_versions WHERE project_id=?", project)
+                try store.db.run("DELETE FROM edit_repairs WHERE snap_id IN \(snaps)", project)
+                // The project's own fixed paths, also when the user took one over (no snapshot named on the row).
+                var owned: [SQLValue] = []
+                if let slug = plan.slug { owned = [.text("wiki/projects/\(slug).md"), .text("handoffs/\(slug)/latest.md")] }
+                try store.db.run("""
+                    DELETE FROM publications WHERE path NOT IN \(shared)
+                      AND (pending_snap IN \(snaps) OR published_snap IN \(snaps)\(owned.isEmpty ? "" : " OR path IN (?,?)"))
+                    """, project + project + owned)
+                // Brain-wide pages: drop this project's claim on them. They are rewritten right after the commit.
+                try store.db.run("""
+                    UPDATE publications SET pending_snap=NULL, pending_sha=NULL, detail=NULL, state='done'
+                    WHERE path IN \(shared) AND state!='local_only'
+                      AND (pending_snap IN \(snaps) OR (state='conflict' AND published_snap IN \(snaps)))
+                    """, project + project)
+                try store.db.run("DELETE FROM publications WHERE path IN \(shared) AND state='done' AND published_sha IS NULL")
+                try store.db.run("DELETE FROM snapshot_ranges WHERE snap_id IN \(snaps)", project)
+                try store.db.run("DELETE FROM snapshots WHERE project_id=?", project)
+                try store.db.run("DELETE FROM events WHERE project_id=?", project)
+                try store.db.run("DELETE FROM paseo_links WHERE session_key IN (SELECT session_key FROM sessions WHERE project_id=?)", project)
+                try store.db.run("DELETE FROM sessions WHERE project_id=?", project)
+                try store.db.run("DELETE FROM projects WHERE project_id=?", project)
+                try store.db.run("""
+                    INSERT INTO erasures(erase_id, erased_at, snapshots, events, state, staging, paths_json) VALUES (?,?,?,?,'pending',?,?)
+                    """, [.text(eraseId), .text(ISOTime.string(at)), .int(Int64(plan.snapshots)), .int(Int64(plan.events)),
+                          .text(staging), .text(String(decoding: try JSONEncoder().encode(plan.paths), as: UTF8.self))])
+            }
+            try hooks.fault?(.afterEraseCommit)
+            var result = EraseResult(plan: plan)
+            try finish(eraseId, into: &result)
+            return result
+        }
+    }
+
+    /// Finishes erasures whose ledger part was committed but whose files or pages were not done (a crash, a disk
+    /// error). Called at startup before anything else looks at the generations.
+    func finishErasures() throws {
+        try store.locked {
+            for row in try store.db.query("SELECT erase_id FROM erasures WHERE state='pending' ORDER BY erased_at") {
+                var ignored = EraseResult(plan: ErasePlan(projectId: "", root: ""))
+                try finish(row.str("erase_id")!, into: &ignored)
+            }
+        }
+    }
+}
+
+extension SnapCoordinator {
+    static let notesTemplate = "# 메모 (사용자 소유 — Infinity Notch는 이 파일을 수정하지 않습니다)\n"
+
+    /// One path component taken from the ledger and used to build a path: never empty, hidden, or a way out.
+    static func safeComponent(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\0")
+    }
+
+    /// A Brain-relative path recorded for an erasure. Only `.inotch` may be hidden, and nothing climbs out.
+    static func safeRelative(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let first = parts.first, ["wiki", "handoffs", "snapshots", "raw", ".inotch"].contains(first), parts.count >= 2 else { return false }
+        return parts.dropFirst().allSatisfy(safeComponent)
+    }
+
+    func plan(_ id: String) throws -> ErasePlan {
+        guard let project = try store.project(id) else { throw EraseError.unknownProject }
+        var plan = ErasePlan(projectId: id, root: project.root, slug: project.slug)
+        func count(_ sql: String) throws -> Int { Int(try store.db.query(sql, [.text(id)]).first?.int("n") ?? 0) }
+        plan.sessions = try count("SELECT count(*) AS n FROM sessions WHERE project_id=?")
+        plan.events = try count("SELECT count(*) AS n FROM events WHERE project_id=?")
+        plan.unsnapped = try count("""
+            SELECT count(*) AS n FROM events e JOIN sessions s ON s.session_key=e.session_key
+            WHERE e.project_id=? AND e.seq>s.last_snapped_seq
+            """)
+        plan.snapshots = try count("SELECT count(*) AS n FROM snapshots WHERE project_id=?")
+        plan.decisions = try count("SELECT count(*) AS n FROM decision_versions WHERE project_id=? AND kind='decision' AND status='current'")
+        plan.todos = try count("SELECT count(*) AS n FROM decision_versions WHERE project_id=? AND kind='todo' AND status!='done'")
+
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let slug = project.slug, Self.safeComponent(slug) {
+            candidates += ["wiki/projects/\(slug).md", "wiki/projects/\(slug).notes.md", "handoffs/\(slug)"]
+            // Earlier versions of the page that the user asked to keep ("편집본 보존").
+            for name in (try? fm.contentsOfDirectory(atPath: brain.appendingPathComponent("wiki/projects").path)) ?? []
+            where name.hasPrefix(slug + ".edited-") { candidates.append("wiki/projects/" + name) }
+            let notes = brain.appendingPathComponent("wiki/projects/\(slug).notes.md")
+            if let text = try? String(contentsOf: notes, encoding: .utf8) { plan.notesWritten = text != Self.notesTemplate }
+            else { plan.notesWritten = fm.fileExists(atPath: notes.path) }
+        }
+        for row in try store.db.query("SELECT snap_id, gen_dir FROM snapshots WHERE project_id=?", [.text(id)]) {
+            guard let snap = row.str("snap_id"), let gen = row.str("gen_dir"),
+                  CommonEvent.safeIdentifier(snap), CommonEvent.safeIdentifier(gen) else { continue }
+            candidates += ["snapshots/" + gen, ".inotch/displaced/" + snap, ".inotch/kept-edits/" + snap]
+        }
+        for row in try store.db.query("""
+            SELECT r.snap_id, s.agent_type, s.session_id FROM snapshot_ranges r JOIN snapshots n ON n.snap_id=r.snap_id
+            JOIN sessions s ON s.session_key=r.session_key WHERE n.project_id=?
+            """, [.text(id)]) {
+            guard let snap = row.str("snap_id"), let agent = row.str("agent_type"), let session = row.str("session_id") else { continue }
+            candidates.append("raw/\(agent)/\(session)/\(snap).jsonl")
+        }
+        var info = stat()
+        plan.paths = Array(Set(candidates)).sorted().filter { Self.safeRelative($0) && lstat(brain.appendingPathComponent($0).path, &info) == 0 }
+        for rel in plan.paths {
+            let url = brain.appendingPathComponent(rel)
+            guard lstat(url.path, &info) == 0 else { continue }
+            if info.st_mode & S_IFMT == S_IFDIR, let walker = fm.enumerator(atPath: url.path) {
+                for case let item as String in walker {
+                    var entry = stat()
+                    if lstat(url.appendingPathComponent(item).path, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG {
+                        plan.files += 1; plan.bytes += Int(entry.st_size)
+                    }
+                }
+            } else if info.st_mode & S_IFMT != S_IFDIR { plan.files += 1; plan.bytes += Int(info.st_size) }
+        }
+        if let slug = project.slug {
+            let link = "](projects/\(slug).md)"
+            for row in try store.db.query("SELECT gen_dir FROM snapshots WHERE project_id!=?", [.text(id)]) {
+                guard let gen = row.str("gen_dir"), CommonEvent.safeIdentifier(gen),
+                      let text = try? String(contentsOf: snapshotsDir.appendingPathComponent(gen).appendingPathComponent("index.md"), encoding: .utf8)
+                else { continue }
+                if text.contains(link) { plan.mentionedIn += 1 }
+            }
+        }
+        return plan
+    }
+
+    /// Moves the recorded paths out and rewrites the brain-wide pages. Safe to repeat: each step skips what is done.
+    func finish(_ eraseId: String, into result: inout EraseResult) throws {
+        guard let row = try store.db.query("SELECT staging, paths_json FROM erasures WHERE erase_id=? AND state='pending'", [.text(eraseId)]).first
+        else { return }
+        let fm = FileManager.default
+        let paths = (row.str("paths_json").flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []).filter(Self.safeRelative)
+        if let staging = row.str("staging"), Self.safeComponent(staging) {
+            let folder = brain.appendingPathComponent(".inotch/erased").appendingPathComponent(staging)
+            var info = stat()
+            for rel in paths {
+                let from = brain.appendingPathComponent(rel)
+                guard lstat(from.path, &info) == 0 else { continue }       // moved already, or never there
+                let to = folder.appendingPathComponent(rel)
+                do {
+                    try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                           attributes: [.posixPermissions: 0o700])
+                    guard rename(from.path, to.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                } catch { result.leftovers.append(rel) }
+            }
+            // A session folder under raw/ that held only this project's files is empty now (rmdir refuses otherwise).
+            for rel in paths where rel.hasPrefix("raw/") { rmdir(brain.appendingPathComponent(rel).deletingLastPathComponent().path) }
+            if fm.fileExists(atPath: folder.path) {
+                do { result.movedTo = try disposeErased(folder) ?? result.movedTo }
+                catch { result.keptAt = folder }
+            }
+            rmdir(brain.appendingPathComponent(".inotch/erased").path)
+        }
+
+        let pages = try sharedPages(generation: eraseId)
+        for (rel, data) in [("wiki/index.md", pages.index), ("wiki/log.md", pages.log)] {
+            // A brain that never published these pages gets none now.
+            guard let pub = try store.db.query("SELECT state, published_sha FROM publications WHERE path=?", [.text(rel)]).first else { continue }
+            if pub.str("state") == "local_only" { result.pagesLeftToUser.append(rel); continue }
+            let target = brain.appendingPathComponent(rel), sha = Hashing.sha256Hex(data)
+            // The erase was asked for by the user, and the old page names the project: replace whatever is there.
+            // The swap leaves the previous bytes under .inotch/displaced/<erase id>/.
+            if Publisher.sha(target) != sha {
+                _ = try Publisher(brain: brain).publish(rel: rel, data: data, expected: Publisher.sha(target), snapId: eraseId)
+            }
+            guard Publisher.sha(target) == sha else { result.leftovers.append(rel); continue }
+            try store.db.run("""
+                UPDATE publications SET published_sha=?, published_snap=?, pending_snap=NULL, pending_sha=NULL, state='done', detail=NULL
+                WHERE path=?
+                """, [.text(sha), .text(eraseId), .text(rel)])
+            // Keep the displaced copy only if it is not a page this app wrote (then it is somebody's edit).
+            let displaced = brain.appendingPathComponent(".inotch/displaced/\(eraseId)/\(rel)")
+            if let old = Publisher.sha(displaced), old == pub.str("published_sha") || old == sha { try? fm.removeItem(at: displaced) }
+        }
+        rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)/wiki").path)
+        rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)").path)
+        // Done even with leftovers: repeating would not move what could not be moved, and they were reported.
+        // The folder name and the paths (which contain the project's name) are not kept.
+        try store.db.run("UPDATE erasures SET state='done', staging=NULL, paths_json=NULL WHERE erase_id=?", [.text(eraseId)])
+    }
+
+    /// The brain-wide pages (index, log) as the ledger describes them, plus a snapshot that is being prepared.
+    func sharedPages(generation: String,
+                     adding new: (slug: String, root: String, createdAt: Date, snapId: String, hasMock: Bool)? = nil) throws -> (index: Data, log: Data) {
+        var projects = try store.projectSlugs().map { (slug: $0.slug, root: $0.root) }
+        if let new, !projects.contains(where: { $0.slug == new.slug }) { projects.append((new.slug, new.root)) }
+        var entries = try store.db.query("""
+            SELECT s.created_at, s.snap_id, p.slug, s.counts_json FROM snapshots s JOIN projects p ON p.project_id = s.project_id
+            WHERE p.slug IS NOT NULL
+            """).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
+                        hasMock: $0.str("counts_json")?.contains("\"mock\":true") ?? false) }
+        if let new { entries.append((new.createdAt, new.slug, new.snapId, new.hasMock)) }
+        let erasures = try store.db.query("SELECT erased_at, snapshots, events FROM erasures").map {
+            (ts: ISOTime.date($0.str("erased_at")!) ?? .distantPast, snapshots: Int($0.int("snapshots") ?? 0), events: Int($0.int("events") ?? 0))
+        }
+        return (Data(Renderer.index(projects: projects, snapId: generation).utf8),
+                Data(Renderer.log(entries: entries, erasures: erasures, snapId: generation).utf8))
+    }
+}
+
+public enum ErasedFiles {
+    /// Default for `SnapCoordinator.disposeErased`: the folder goes to the Trash of its volume.
+    public static func trash(_ folder: URL) throws -> URL? {
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: folder, resultingItemURL: &resulting)
+        return resulting as URL?
+    }
+}

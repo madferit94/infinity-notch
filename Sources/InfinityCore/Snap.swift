@@ -5,7 +5,8 @@ public struct SimulatedCrash: Error {}
 
 public enum FaultPoint: String, Sendable {
     case prepareMidWrite, afterPrepareBeforeCommit, afterCommitBeforePublish,
-         betweenPublishFiles, afterPublishRenameBeforeRecord, beforeVerified, afterEditArchive
+         betweenPublishFiles, afterPublishRenameBeforeRecord, beforeVerified, afterEditArchive,
+         afterEraseCommit
 }
 
 public struct SnapHooks {
@@ -114,7 +115,10 @@ public final class SnapCoordinator {
     public var semanticProvider: SemanticDecisionProvider? = LocalDecisionProvider()
     public var extractors: [KnowledgeExtractor]
     public var now: () -> Date
-    private let lock = NSLock()
+    /// What happens to the folder of files gathered by an erase. The app's default moves it to the Trash and
+    /// returns where it went.
+    public var disposeErased: (URL) throws -> URL? = ErasedFiles.trash
+    let lock = NSLock()
 
     public init(store: Store, brain: URL, hooks: SnapHooks = SnapHooks(),
                 extractors: [KnowledgeExtractor] = [RuleFactsExtractor(), ExplicitMarkerExtractor()],
@@ -129,6 +133,8 @@ public final class SnapCoordinator {
     /// Call on startup: drops uncommitted generations, resumes publishing of committed ones.
     public func recover() throws {
         lock.lock(); defer { lock.unlock() }
+        // An erase that committed but did not finish moves its files out first; the sweep below would delete them.
+        try finishErasures()
         let fm = FileManager.default
         let known = Set(try store.db.query("SELECT gen_dir FROM snapshots").compactMap { $0.str("gen_dir") })
         for d in (try? fm.contentsOfDirectory(atPath: snapshotsDir.path)) ?? [] {
@@ -248,16 +254,9 @@ public final class SnapCoordinator {
         let projectRel = "wiki/projects/\(slug).md", handoffRel = "handoffs/\(slug)/latest.md"
         files.append(("project.md", projectRel, Data(Renderer.projectPage(view, path: projectRel).utf8)))
         files.append(("handoff.md", handoffRel, Data(Renderer.handoff(view, path: handoffRel, events: decisionEvents).utf8)))
-        var projects = try store.projectSlugs().map { (slug: $0.slug, root: $0.root) }
-        if !projects.contains(where: { $0.slug == slug }) { projects.append((slug, proj.root)) }
-        files.append(("index.md", "wiki/index.md", Data(Renderer.index(projects: projects, snapId: snapId).utf8)))
-        var logEntries = try store.db.query("""
-            SELECT s.created_at, s.snap_id, p.slug, s.counts_json FROM snapshots s JOIN projects p ON p.project_id = s.project_id
-            WHERE p.slug IS NOT NULL
-            """).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
-                        hasMock: $0.str("counts_json")?.contains("\"mock\":true") ?? false) }
-        logEntries.append((createdAt, slug, snapId, hasMock))
-        files.append(("log.md", "wiki/log.md", Data(Renderer.log(entries: logEntries, snapId: snapId).utf8)))
+        let pages = try sharedPages(generation: snapId, adding: (slug, proj.root, createdAt, snapId, hasMock))
+        files.append(("index.md", "wiki/index.md", pages.index))
+        files.append(("log.md", "wiki/log.md", pages.log))
         for r in ranges {
             let evs = rangeEvents.filter { $0.sessionKey == r.session }
             guard let first = evs.first else { continue }
