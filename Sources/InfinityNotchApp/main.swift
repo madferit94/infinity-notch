@@ -64,6 +64,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--check-graph") { checkGraph() }
         if CommandLine.arguments.contains("--check-graph-files") { checkGraphFiles() }
         if CommandLine.arguments.contains("--check-auto-snap") { checkAutoSnap() }
+        // Runs like the real app in an isolated folder so that a script can drive it from the terminal
+        // (scripts/check-terminal.py). Ends when the script leaves a "stop" file, or after two minutes.
+        if CommandLine.arguments.contains("--check-serve") {
+            let stop = RuntimePaths().support.deletingLastPathComponent().appendingPathComponent("stop")
+            let started = Date()
+            Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+                if FileManager.default.fileExists(atPath: stop.path) { exit(0) }
+                if Date().timeIntervalSince(started) > 120 { exit(1) }
+            }
+        }
         if CommandLine.arguments.contains("--check-sessions") { checkSessionDashboard() }
         if CommandLine.arguments.contains("--check-paseo-status") { checkPaseoStatus() }
         if CommandLine.arguments.contains("--check-paseo-link") { checkPaseoLink() }
@@ -323,7 +333,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 }
 umask(0o077)
-let diagnosticFlags: Set<String> = ["--measure-mock", "--audition-sounds", "--check-brain-home", "--check-compact-support", "--check-graph", "--check-graph-files", "--check-auto-snap", "--check-sessions", "--check-paseo-status", "--check-paseo-link", "--check-freshness", "--check-workflow", "--check-preview", "--check-panel", "--check-window-keys", "--check-reopen", "--check-launch", "--render-preview", "--render-visuals"]
+let diagnosticFlags: Set<String> = ["--measure-mock", "--audition-sounds", "--check-brain-home", "--check-compact-support", "--check-graph", "--check-graph-files", "--check-auto-snap", "--check-serve", "--check-sessions", "--check-paseo-status", "--check-paseo-link", "--check-freshness", "--check-workflow", "--check-preview", "--check-panel", "--check-window-keys", "--check-reopen", "--check-launch", "--render-preview", "--render-visuals"]
 if !diagnosticFlags.isDisjoint(with: CommandLine.arguments),
    ["INOTCH_BRAIN", "INOTCH_SUPPORT"].contains(where: { ProcessInfo.processInfo.environment[$0]?.hasPrefix("/") != true }) {
     fputs("개발 검사에는 독립된 Brain 및 Support 절대경로가 필요합니다.\n", stderr)
