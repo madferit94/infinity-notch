@@ -14,7 +14,9 @@ public struct ReceptionReport {
         /// Codex trusts each hook separately; with only SessionStart trusted nothing else is delivered.
         public var silentHint: String? {
             guard !activity, origin == .hook, provider != .paseo else { return nil }
-            let advice = provider == .codex ? "Codex에서 /hooks를 열어 이 프로젝트의 훅을 모두 신뢰하세요"
+            // Codex asks at start-up ("Hooks need review") when hooks are new or changed; the same list is under /hooks.
+            let advice = provider == .codex
+                ? "이 폴더에서 Codex를 열면 나오는 \"Hooks need review\"에서 \"Trust all and continue\"를 고르세요(또는 /hooks에서 이 프로젝트의 훅을 모두 신뢰)"
                 : "훅 설치 상태를 확인하세요"
             return "\(provider.title) · 세션 시작만 들어옴 · 요청을 보낸 뒤에도 그대로면 \(advice)"
         }

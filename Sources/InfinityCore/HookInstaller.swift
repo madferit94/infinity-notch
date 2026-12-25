@@ -17,7 +17,7 @@ public struct HookInstaller {
         /// What the user still has to do in the agent itself (official trust steps).
         public var trustStep: String {
             self == .codex
-                ? "Codex에서 이 프로젝트를 신뢰한 뒤 /hooks 에서 이 프로젝트의 훅을 모두 신뢰해야 실행됩니다. 일부만 신뢰하면 세션 시작만 들어옵니다."
+                ? "Codex: 이 폴더에서 Codex를 열면 \"Hooks need review\"를 묻습니다. \"Trust all and continue\"를 고르세요(나중에는 /hooks). 일부만 신뢰하면 세션 시작만 들어옵니다."
                 : "Claude Code에서 이 폴더의 작업공간 신뢰를 수락해야 실행됩니다."
         }
     }
