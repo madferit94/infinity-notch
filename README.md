@@ -60,6 +60,7 @@ scripts/build.sh          # SwiftPM build
 scripts/test.sh           # Swift Testing unit tests
 scripts/bundle-app.sh     # build/InfinityNotch.app (development bundle, ad-hoc signed)
 open -g build/InfinityNotch.app
+scripts/check-all.sh      # unit tests and the 16 screen and terminal checks in turn (isolated folders, synthetic data)
 ```
 
 The development bundle keeps its data next to itself in `build/dev-runtime/`. For a bundle that uses the normal

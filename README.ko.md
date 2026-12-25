@@ -50,6 +50,7 @@ scripts/build.sh          # SwiftPM 빌드
 scripts/test.sh           # Swift Testing 단위 테스트
 scripts/bundle-app.sh     # build/InfinityNotch.app (개발용 번들, ad-hoc 서명)
 open -g build/InfinityNotch.app
+scripts/check-all.sh      # 단위 테스트와 화면·터미널 검사 16종을 차례로 (격리 폴더, 개발용 예시만 사용)
 ```
 
 개발용 번들은 데이터를 번들 옆 `build/dev-runtime/`에 둡니다. 기본 위치(`~/Library/Application Support/InfinityNotch`,
