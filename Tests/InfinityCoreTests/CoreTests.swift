@@ -3535,6 +3535,36 @@ private struct TwoProjects {
     #expect(try !t.text("wiki/log.md").contains("| mock-project |") && t.text("wiki/log.md").contains("erase | 프로젝트 1개의 기록을 지움"))
 }
 
+@Test func aCompletionThePersonStatedIsNotUnsettledByALaterAgentClaim() throws {
+    let f = try Fixture()
+    func said(_ text: String, at time: Double, by verification: VerificationStatus) -> CommonEvent {
+        var e = f.event(text, at: time)
+        e.providerKeys = ["prompt_id": "p\(Int(time))"]
+        if verification == .agentClaim { e.eventType = .turnStopped; e.payload = ["last_assistant_message": text] }
+        e.verification = verification
+        return e
+    }
+    func status() throws -> String? {
+        try f.store.db.query("SELECT status FROM decision_versions WHERE kind='todo' AND topic_key='docs'").first?.str("status")
+    }
+    try f.store.insert(said("[할일 docs] 문서 쓰기", at: 10, by: .userStated))
+    try f.store.insert(said("[완료 docs] 문서 작성 완료", at: 20, by: .agentClaim))
+    #expect(try f.save().status == .verified)
+    #expect(try status() == "done_claimed")
+    // The person confirms it, and an agent's summary repeats the claim later: it stays confirmed.
+    try f.store.insert(said("[완료 docs] 확인했다", at: 30, by: .userStated))
+    try f.store.insert(said("[완료 docs] 요약: 문서 작성 완료", at: 40, by: .agentClaim))
+    #expect(try f.save().status == .verified)
+    #expect(try status() == "done")
+    // Writing the task again reopens it, and a claim after that is a claim again.
+    try f.store.insert(said("[할일 docs] 문서 다시 쓰기", at: 50, by: .userStated))
+    #expect(try f.save().status == .verified)
+    #expect(try status() == "open")
+    try f.store.insert(said("[완료 docs] 다시 씀", at: 60, by: .agentClaim))
+    #expect(try f.save().status == .verified)
+    #expect(try status() == "done_claimed")
+}
+
 @Test func recordedProjectsWithoutASettingsLineAreListed() throws {
     let t = try TwoProjects(), f = t.f
     #expect(try f.store.recordedProjects().isEmpty)

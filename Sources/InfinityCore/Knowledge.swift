@@ -261,8 +261,11 @@ public enum DecisionResolver {
             let sorted = group.sorted { $0.timestamp < $1.timestamp }
             guard let def = sorted.last(where: { $0.kind == .todo }) ?? sorted.first else { continue }
             var status: DecisionVersion.Status = .open
-            if let done = sorted.last(where: { $0.kind == .todoDone }), done.timestamp >= def.timestamp {
-                status = done.verification == .userStated ? .done : .doneClaimed
+            // What was said about it after the task was last written down. The person's own word settles it, and
+            // an agent repeating the claim afterwards does not unsettle it; only writing the task again reopens it.
+            let closing = sorted.filter { $0.kind == .todoDone && $0.timestamp >= def.timestamp }
+            if !closing.isEmpty {
+                status = closing.contains { $0.verification == .userStated } ? .done : .doneClaimed
             }
             let vid = "t_" + String(Hashing.sha256Hex("\(projectId)|todo|\(key)").prefix(20))
             result.append(DecisionVersion(versionId: vid, kind: "todo", topicKey: key, statement: def.kind == .todo ? def.content : key,
