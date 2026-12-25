@@ -109,6 +109,30 @@ extension Delegate {
                     fputs("autoSnap: selection moved to \(self.model.selection ?? "nil") other=\(unsnapped("MOCK_other"))\n", stderr); exit(1)
                 }
                 print("leavesTheSelectionAlone=true")
+
+                // 7. Nobody is watching (played here without locking the Mac): the session is saved, no snap window
+                //    opens, and when the screen comes back the panel says what happened meanwhile.
+                ScreenVisibility.simulated = true
+                self.refreshScreenVisibility()
+                guard self.screenHidden, self.model.screenHidden, self.actionWindow == nil else { fputs("autoSnap: not hidden\n", stderr); exit(1) }
+                self.model.message = ""
+                turn("개발용 예시(MOCK) 자리를 비운 사이의 요청")
+                await wait("receive while away") { unsnapped() == 3 }
+                var opened = false
+                await wait("auto snap while away") {
+                    if self.actionWindow != nil { opened = true }
+                    return !self.model.busy && unsnapped() == 0 && self.model.sequence == nil
+                }
+                guard !opened, self.actionWindow == nil else { fputs("autoSnap: a snap window opened on a hidden screen\n", stderr); exit(1) }
+                ScreenVisibility.simulated = false
+                self.refreshScreenVisibility()
+                guard !self.screenHidden, self.model.message == "자리를 비운 사이 자동 스냅 1건 · 위키에 저장했습니다." else {
+                    fputs("autoSnap: after return message=\(self.model.message)\n", stderr); exit(1)
+                }
+                self.model.message = ""
+                self.refreshScreenVisibility(); self.model.reportSnapsWhileAway()
+                guard self.model.message.isEmpty else { fputs("autoSnap: reported twice\n", stderr); exit(1) }
+                print("savesQuietlyWhileAwayAndSaysSo=true")
                 print("autoSnap=true")
                 exit(0)
             }

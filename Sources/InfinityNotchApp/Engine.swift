@@ -407,6 +407,15 @@ final class PanelModel: ObservableObject {
 
     // MARK: auto snap (per project, off by default)
     private var autoSnap = AutoSnapSchedule()
+    /// The screen is locked or asleep (set by the app delegate). Auto snaps then save without any animation.
+    var screenHidden = false
+    private var snapsWhileAway = 0
+    /// Called when the screen comes back.
+    func reportSnapsWhileAway() {
+        guard snapsWhileAway > 0 else { return }
+        message = "자리를 비운 사이 자동 스냅 \(snapsWhileAway)건 · 위키에 저장했습니다."
+        snapsWhileAway = 0
+    }
     private var checkingAutoSnap = false
     private func serveAutoSnap() {
         guard ready, !busy, !processing, sequence == nil, !autoSnap.isEmpty, !checkingAutoSnap else { return }
@@ -621,6 +630,7 @@ final class PanelModel: ObservableObject {
                 if final.outcome == .verified || final.outcome == .needsAttention {
                     self.refreshGraph(for: card.session.projectId)
                 }
+                if auto, final.outcome == .verified, self.screenHidden { self.snapsWhileAway += 1 }
                 if final.outcome == .failed || final.outcome == .needsAttention { self.failedSession = card.id }
                 if final.outcome == .failed || final.outcome == .needsAttention { self.message = summary }
                 let now = ProcessInfo.processInfo.systemUptime

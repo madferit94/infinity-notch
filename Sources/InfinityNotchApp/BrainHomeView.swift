@@ -153,6 +153,7 @@ struct BrainHomeView: View {
                 Text("이 스냅은 조회 색인이 생기기 전에 저장했습니다. 위키 폴더에서 기존 문서를 볼 수 있습니다. 다음 새 이벤트를 스냅하면 여기에 표시됩니다.")
             } else if home.scope?.textMode == .metadataOnly {
                 Text("메타데이터만 허용한 프로젝트입니다. 결정과 원문은 숨겨집니다.")
+                sessionRows(showsRequests: false)
             } else if !query.isEmpty {
                 let found = page.entries.filter { $0.title.localizedCaseInsensitiveContains(query) ||
                                                   $0.reason.localizedCaseInsensitiveContains(query) }
@@ -170,6 +171,7 @@ struct BrainHomeView: View {
                 }
                 let other = page.entries.filter { !["current","open"].contains($0.state) }
                 if !other.isEmpty { rows("이전 기록과 검토 대기", icon: "clock", entries: other) }
+                sessionRows(showsRequests: true)
             }
         } else if home.note.isEmpty { ProgressView().controlSize(.small) }
     }
@@ -229,6 +231,39 @@ struct BrainHomeView: View {
                     if records.count == 30 { Text("최근 30건 표시").font(.caption).foregroundStyle(secondaryInk) }
                 } else { ProgressView().controlSize(.small) }
             }
+        }
+    }
+
+    /// Who did what: the most recent sessions with what was counted from their records.
+    /// `showsRequests` is false for a project that stores no text, even if older records still hold some.
+    @ViewBuilder private func sessionRows(showsRequests: Bool, limit: Int = 6) -> some View {
+        if !home.sessions.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                Label("최근 세션", systemImage: "terminal").font(.headline).padding(.bottom, 2)
+                ForEach(home.sessions.prefix(limit), id: \.sessionKey) { session in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(session.agent).font(.body.weight(.semibold))
+                            Text(String(session.sessionId.prefix(8))).font(.caption.monospaced()).foregroundStyle(secondaryInk)
+                            if session.viaPaseo { Text("Paseo").font(.caption).foregroundStyle(cyan) }
+                            Spacer(minLength: 8)
+                            Text(session.last.formatted(date: .numeric, time: .shortened)).font(.caption).foregroundStyle(secondaryInk)
+                        }
+                        Text(session.summary + (session.filesChanged.isEmpty ? "" : " · " + session.filesChanged.prefix(3)
+                            .map { FileHistory.display($0, root: home.scope?.root ?? "") }.joined(separator: ", ")
+                            + (session.filesChanged.count > 3 ? " 외 \(session.filesChanged.count - 3)개" : "")))
+                            .font(.callout).foregroundStyle(secondaryInk).lineLimit(1).truncationMode(.middle)
+                        if showsRequests, let topic = session.topic {
+                            Text(topic).font(.callout).lineLimit(1).truncationMode(.tail)
+                        }
+                    }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .bottom) { Rectangle().fill(edge).frame(height: 1) }
+                        .accessibilityElement(children: .combine).accessibilityIdentifier("home-session-" + session.sessionId)
+                }
+                if home.sessions.count > limit {
+                    Text("외 \(home.sessions.count - limit)개 세션은 위키의 \"세션별 작업\"에서 볼 수 있습니다.").font(.caption).foregroundStyle(secondaryInk)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6).accessibilityIdentifier("home-sessions")
         }
     }
 

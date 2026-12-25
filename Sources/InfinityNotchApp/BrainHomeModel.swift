@@ -7,6 +7,8 @@ final class BrainHomeModel: ObservableObject {
     @Published private(set) var root: String?
     @Published private(set) var page: ContextResult?
     @Published private(set) var questions: [BrainReviewQuestion] = []
+    /// What each session did, from verified records of sessions the policy permits. Most recently active first.
+    @Published private(set) var sessions: [SessionDigest] = []
     @Published private(set) var reviewing = false
     @Published private(set) var source: BrainCitation?
     @Published private(set) var stone: Stone?
@@ -33,7 +35,7 @@ final class BrainHomeModel: ObservableObject {
         lastRequestedRoot = desired
         if preferred != nil && preferred != root { selected = nil; stone = nil; terminal = false; reviewing = false; searchText = "" }
         records = nil
-        page = nil; questions = []; source = nil; receipts = []; note = ""
+        page = nil; questions = []; sessions = []; source = nil; receipts = []; note = ""
         panel.withStorage { [weak self] engine in
             let disk = Result { try Policy.current(at: engine.paths.policy) }
             do {
@@ -44,6 +46,11 @@ final class BrainHomeModel: ObservableObject {
                 let result = try scope.flatMap { try engine.coordinator?.context(project: $0, policy: policy) }
                 let questions = result?.review.questions ?? []
                 let receipts = scope.map { ReceptionReport.load(paths: engine.paths).lines(for: $0.root) } ?? []
+                var sessions: [SessionDigest] = []
+                if let scope, let store = engine.coordinator?.store {
+                    let recorded = try store.verifiedEvents(project: ProjectIdentity.projectId(root: scope.root))
+                    sessions = SessionDigest.digests(recorded.filter { policy.permits(session: $0.event.sessionKey, in: scope) })
+                }
                 DispatchQueue.main.async {
                     guard let self, self.pageRevision == ticket else { return }
                     self.displayedDiskPolicy = diskPolicy
@@ -51,6 +58,7 @@ final class BrainHomeModel: ObservableObject {
                     self.localExample = example; self.receipts = receipts
                     if self.root != scope?.root || scope?.textMode != .scanned { self.searchText = ""; self.reviewing = false }
                     self.policy = policy; self.root = scope?.root; self.page = result; self.questions = questions
+                    self.sessions = sessions
                     if self.entry == nil { self.selected = nil }
                     if let stone = self.stone, self.selected == nil, scope?.root == desired { self.showStone(stone) }
                     else if scope?.root != desired { self.stone = nil }
