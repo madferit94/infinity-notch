@@ -126,12 +126,24 @@ extension Delegate {
                 guard !opened, self.actionWindow == nil else { fputs("autoSnap: a snap window opened on a hidden screen\n", stderr); exit(1) }
                 ScreenVisibility.simulated = false
                 self.refreshScreenVisibility()
-                guard !self.screenHidden, self.model.message == "자리를 비운 사이 자동 스냅 1건 · 위키에 저장했습니다." else {
-                    fputs("autoSnap: after return message=\(self.model.message)\n", stderr); exit(1)
+                let note = "자리를 비운 사이 자동 스냅 1건 · 위키에 저장했습니다."
+                guard !self.screenHidden, self.model.awayNotice == note else {
+                    fputs("autoSnap: after return notice=\(self.model.awayNotice ?? "nil")\n", stderr); exit(1)
                 }
-                self.model.message = ""
+                // A snap right after the return (it clears the status line) does not take the notice away …
+                turn("개발용 예시(MOCK) 돌아온 뒤의 요청")
+                await wait("receive after return") { unsnapped() == 3 }
+                await wait("auto snap after return") { !self.model.busy && unsnapped() == 0 && self.model.sequence == nil }
+                guard self.model.awayNotice == note else { fputs("autoSnap: notice lost to a later snap\n", stderr); exit(1) }
+                // … it goes once the panel has been opened with it and closed again.
+                self.layout(true)
+                guard self.model.awayNotice == note else { fputs("autoSnap: notice gone on open\n", stderr); exit(1) }
+                try? await Task.sleep(for: .milliseconds(400))
+                self.captureVisiblePanel(as: "away-notice.png")
+                self.layout(false)
+                guard self.model.awayNotice == nil else { fputs("autoSnap: notice kept after it was read\n", stderr); exit(1) }
                 self.refreshScreenVisibility(); self.model.reportSnapsWhileAway()
-                guard self.model.message.isEmpty else { fputs("autoSnap: reported twice\n", stderr); exit(1) }
+                guard self.model.awayNotice == nil else { fputs("autoSnap: reported twice\n", stderr); exit(1) }
                 print("savesQuietlyWhileAwayAndSaysSo=true")
                 print("autoSnap=true")
                 exit(0)

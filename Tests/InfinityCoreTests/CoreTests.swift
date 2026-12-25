@@ -2921,6 +2921,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let slug = try f.snap.allocateSlug(root: "/MOCK/other/프로젝트")
     #expect(slug == "프로젝트-2" && Array(slug.unicodeScalars) == Array("프로젝트-2".precomposedStringWithCanonicalMapping.unicodeScalars))
     #expect(try f.snap.allocateSlug(root: "/MOCK/other/새 폴더") == "새-폴더")
+    // The same when only the ledger knows the older name (no file to give it away): names are compared as text.
+    try f.store.db.run("INSERT INTO projects(project_id, slug, root_path, created_at) VALUES (?,?,?,?)",
+                       [.text("p_MOCK_old"), .text("기록".decomposedStringWithCanonicalMapping), .text("/MOCK/old/기록"), .text(ISOTime.string(Date()))])
+    #expect(try f.store.slugTaken("기록") && f.store.slugTaken("기록".decomposedStringWithCanonicalMapping) && !f.store.slugTaken("기록2"))
+    #expect(try f.snap.allocateSlug(root: "/MOCK/new/기록") == "기록-2")
 }
 
 @Test func projectStatusCountsWhatTheBrainHolds() throws {
@@ -2987,7 +2992,33 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
                      [.text("s_MOCK_held"), .text(project), .text("quick"), .text("needs_attention"), .text("MOCK-held"), .text("-"),
                       .text(ISOTime.string(Date()))])
     let again = try ProjectStatus.load(paths: paths)[0]
-    #expect(again.sessions == 2 && again.snapshots == 2 && again.unverifiedSnapshots == 1)
+    #expect(again.sessions == 3 && again.snapshots == 2 && again.unverifiedSnapshots == 1)   // the status-only row is a session the notch lists
+
+    // A project whose only snapshot never verified: no "last snap", and the unverified one is counted.
+    let lonely = "/MOCK/never-seen", lonelyId = ProjectIdentity.projectId(root: lonely)
+    try store.db.run("INSERT INTO projects(project_id, root_path, created_at) VALUES (?,?,?)", [.text(lonelyId), .text(lonely), .text(ISOTime.string(Date()))])
+    try store.db.run("INSERT INTO snapshots(snap_id,project_id,kind,status,gen_dir,manifest_sha,created_at) VALUES (?,?,?,?,?,?,?)",
+                     [.text("s_MOCK_only"), .text(lonelyId), .text("quick"), .text("failed"), .text("MOCK-only"), .text("-"), .text(ISOTime.string(Date()))])
+    // An orchestrator's placeholder row for an agent whose own session is known is that session, not another one.
+    for (key, id) in [("claude:MOCK_native", "MOCK_native"), ("claude:paseo-MOCK", "paseo-MOCK")] {
+        try store.db.run("INSERT INTO sessions(session_key, agent_type, session_id, project_id, status) VALUES (?,?,?,?,?)",
+                         [.text(key), .text("claude"), .text(id), .text(lonelyId), .text("running")])
+        try store.db.run("INSERT INTO paseo_links(session_key, paseo_id, origin) VALUES (?,?,?)", [.text(key), .text("MOCK-agent"), .text("dev_mock")])
+    }
+    let other = try ProjectStatus.load(paths: paths)[1]
+    #expect(other.lastSnap == nil && other.snapshots == 0 && other.unverifiedSnapshots == 1 && other.sessions == 1)
+    // Wiki storage off is carried along, so the terminal can say "status only" instead of "never snapped".
+    var quiet = Policy.Project(root: "/MOCK/status-only")
+    quiet.wiki = false
+    try Policy(projects: [quiet]).save(to: paths.policy)
+    #expect(try ProjectStatus.load(paths: paths)[0].wikiEnabled == false)
+    // A ledger that cannot be looked at is an error, not an empty brain.
+    let blocked = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.dir.appendingPathComponent("no-entry/brain").path])
+    try FileManager.default.createDirectory(at: blocked.brain, withIntermediateDirectories: true)
+    try Data().write(to: blocked.brain.appendingPathComponent("memory.db"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: blocked.brain.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.brain.path) }
+    #expect(throws: (any Error).self) { try ProjectStatus.load(paths: blocked) }
 }
 
 @Test func ontologySchemaListsOnlyWhatIsRecorded() throws {
@@ -3159,6 +3190,16 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let evidence = try #require(graph.objects.first { $0.id == "evidence/d_run" })
     #expect(evidence.properties["exit_code"] == "0" && evidence.properties["kind"] == "run" && evidence.label == "run")
     #expect(graph.objects.filter { $0.id == "evidence/d_run" }.count == 1)
+    // A later, less specific mention does not take knowledge away: the record a decision cites as its statement is
+    // also a file change met earlier, and stays a file change.
+    let cited = BrainEntry(id: "v_MOCK2", kind: "decision", title: "개발용 예시(MOCK) 둘째", reason: "", state: "current",
+                           citations: [citation("d_run", "MOCK_runner", "2026-01-01T00:00:01.000Z")], supersededBy: nil, linkedRuns: nil,
+                           pendingReason: nil, topic: "second")
+    let downgrade = OntologyGraph.build(projectId: "p_mock", root: "/MOCK_Project", entries: [cited], files: files, digests: [digest])
+    #expect(downgrade.objects.first { $0.id == "evidence/d_run" }?.properties["kind"] == "file_change" && downgrade.validate().isEmpty)
+    // Merging never moves an object: the evidence keeps the place of its first mention (right after its session).
+    let ids = graph.objects.map(\.id)
+    #expect(Array(ids.prefix(4)) == ["project/p_mock", "session/claude:MOCK_runner", "agent/claude", "evidence/d_run"])
     #expect(graph.relations.contains { $0.type == "validates" && $0.from == "evidence/d_run" && $0.to == "decision/v_MOCK" && $0.status == "recorded" })
     #expect(!graph.relations.contains { $0.type == "validates" && $0.from == "evidence/d_failed" })      // a failed run validates nothing
     // A path relative to the project is inside it.

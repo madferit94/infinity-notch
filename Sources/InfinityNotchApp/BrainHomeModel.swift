@@ -46,9 +46,10 @@ final class BrainHomeModel: ObservableObject {
                 let result = try scope.flatMap { try engine.coordinator?.context(project: $0, policy: policy) }
                 let questions = result?.review.questions ?? []
                 let receipts = scope.map { ReceptionReport.load(paths: engine.paths).lines(for: $0.root) } ?? []
+                // An extra on the page: if it cannot be read, the decisions and tasks above are still shown.
                 var sessions: [SessionDigest] = []
-                if let scope, let store = engine.coordinator?.store {
-                    let recorded = try store.verifiedEvents(project: ProjectIdentity.projectId(root: scope.root))
+                if let scope, let store = engine.coordinator?.store,
+                   let recorded = try? store.verifiedEvents(project: ProjectIdentity.projectId(root: scope.root)) {
                     sessions = SessionDigest.digests(recorded.filter { policy.permits(session: $0.event.sessionKey, in: scope) })
                 }
                 DispatchQueue.main.async {

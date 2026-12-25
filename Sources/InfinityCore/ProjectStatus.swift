@@ -12,6 +12,8 @@ public struct ProjectStatus: Equatable, Sendable {
     /// Records that a snap could still turn into wiki lines.
     public let unsavedContent: Int
     public let lastSnap: Date?
+    /// False for a project that only shows session status (wiki storage off): it has sessions but never snaps.
+    public var wikiEnabled = true
 
     /// One per project in the policy, in its order. A project nothing was received for yet has zeros.
     public static func load(paths: RuntimePaths) throws -> [ProjectStatus] {
@@ -26,7 +28,8 @@ public struct ProjectStatus: Equatable, Sendable {
             let id = ProjectIdentity.projectId(root: project.root)
             guard let db else {
                 return ProjectStatus(root: project.root, slug: nil, decisions: 0, candidates: 0, openTodos: 0, doneTodos: 0,
-                                     claimedTodos: 0, sessions: 0, snapshots: 0, unverifiedSnapshots: 0, unsavedContent: 0, lastSnap: nil)
+                                     claimedTodos: 0, sessions: 0, snapshots: 0, unverifiedSnapshots: 0, unsavedContent: 0, lastSnap: nil,
+                                     wikiEnabled: project.wikiEnabled)
             }
             func count(_ sql: String) throws -> Int { Int(try db.query(sql, [.text(id)]).first?.int("n") ?? 0) }
             func versions(_ condition: String) throws -> Int {
@@ -42,9 +45,15 @@ public struct ProjectStatus: Equatable, Sendable {
                 openTodos: try versions("kind='todo' AND status='open'"),
                 doneTodos: try versions("kind='todo' AND status='done'"),
                 claimedTodos: try versions("kind='todo' AND status='done_claimed'"),
-                // Sessions with records. A status-only row (a Paseo agent seen before its own hooks reported) is
-                // not a second session.
-                sessions: try count("SELECT count(DISTINCT session_key) AS n FROM events WHERE project_id=?"),
+                // Sessions as the notch lists them. A project with wiki storage off has sessions and no records, so
+                // rows are counted, not records; an orchestrator's placeholder row for an agent whose own session is
+                // known is that same session, not a second one.
+                sessions: Int(try db.query("""
+                    SELECT count(*) AS n FROM sessions s WHERE s.project_id=? AND NOT (s.session_id LIKE ? AND EXISTS (
+                      SELECT 1 FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key
+                      JOIN sessions n ON n.session_key=b.session_key
+                      WHERE a.session_key=s.session_key AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?))
+                    """, [.text(id), .text(PaseoLink.placeholderPrefix + "%"), .text(PaseoLink.placeholderPrefix + "%")]).first?.int("n") ?? 0),
                 snapshots: Int(snaps?.int("n") ?? 0),
                 unverifiedSnapshots: try count("SELECT count(*) AS n FROM snapshots WHERE project_id=? AND status!='verified'"),
                 unsavedContent: try count("""
@@ -52,7 +61,8 @@ public struct ProjectStatus: Equatable, Sendable {
                     WHERE e.project_id=? AND e.seq > s.last_snapped_seq
                       AND e.event_type IN ('prompt.submitted','tool.completed','tool.failed','turn.stopped')
                     """),
-                lastSnap: snaps?.str("last").flatMap(ISOTime.date))
+                lastSnap: snaps?.str("last").flatMap(ISOTime.date),
+                wikiEnabled: project.wikiEnabled)
         }
     }
 

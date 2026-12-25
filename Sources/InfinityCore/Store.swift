@@ -395,7 +395,9 @@ public final class Store {
         }
     }
 
+    /// Compared as text, not as bytes: a page name stored decomposed (older versions, Hangul) and the same name
+    /// composed are one name to the file system and to a reader.
     public func slugTaken(_ slug: String) throws -> Bool {
-        try !db.query("SELECT 1 FROM projects WHERE slug = ?", [.text(slug)]).isEmpty
+        try db.query("SELECT slug FROM projects WHERE slug IS NOT NULL").contains { $0.str("slug") == slug }
     }
 }

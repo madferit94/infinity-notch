@@ -96,6 +96,10 @@ struct PanelView: View {
                                 Text(PanelModel.unsnappedLabel(card.session) + "  ·  컨텍스트 Unknown").font(.caption)
                                 Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
                             }
+                            if let notice = model.awayNotice {
+                                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("away-notice")
+                            }
                             if !model.message.isEmpty { Text(model.message).font(.caption).fixedSize(horizontal: false, vertical: true) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }

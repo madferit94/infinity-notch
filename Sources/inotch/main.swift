@@ -185,7 +185,7 @@ case "connect":
         }
         // Several files are written one after another. If a step fails, say exactly what was applied: running the
         // same command again continues from there, and disconnect takes it all back.
-        var applied: [String] = []
+        var applied: [String] = [], step = "프로젝트 허용"
         let saved: Policy
         do {
             saved = try Policy.update(at: paths.policy) { policy in
@@ -194,15 +194,18 @@ case "connect":
                 if flags.contains("--auto-snap"), let i = policy.projects.firstIndex(where: { $0.root == root }) { policy.projects[i].autoSnap = true }
             }
             applied.append("프로젝트 허용")
+            step = "수신기 연결 파일"
             if !FileManager.default.isExecutableFile(atPath: stable) {
                 try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
             }
             for plan in plans where !plan.alreadyInstalled {
+                step = "\(plan.agent.title) 훅 설치"
                 try installer.apply(plan)
-                applied.append("\(plan.agent.title) 훅 설치")
+                applied.append(step)
             }
         } catch {
             fputs("\n연결 도중 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr)
+            fputs("  실패한 단계: \(step) (이 단계는 일부만 적용됐을 수 있습니다)\n", stderr)
             fputs("  여기까지 적용됨: " + (applied.isEmpty ? "없음" : applied.joined(separator: ", ")) + "\n", stderr)
             fputs("  같은 명령을 다시 실행하면 이어서 적용합니다. 되돌리려면 inotch disconnect <폴더> --yes 를 쓰세요.\n", stderr)
             exit(1)
@@ -243,18 +246,20 @@ case "disconnect":
         }
         // Take the permission away first: from that moment nothing more is collected, even if a hook file cannot
         // be cleaned up afterwards.
-        var applied: [String] = []
+        var applied: [String] = [], step = "허용 제거"
         do {
             if listed {
                 try Policy.update(at: paths.policy) { _ = $0.revoke(path: args[1]) }
                 applied.append("허용 제거(수집 중단)")
             }
             for agent in hooked {
+                step = "\(agent.title) 훅 제거"
                 try installer.remove(agent, project: url.path)
-                applied.append("\(agent.title) 훅 제거")
+                applied.append(step)
             }
         } catch {
             fputs("\n연결 해제 도중 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr)
+            fputs("  실패한 단계: \(step) (이 단계는 일부만 적용됐을 수 있습니다)\n", stderr)
             fputs("  여기까지 적용됨: " + (applied.isEmpty ? "없음" : applied.joined(separator: ", ")) + "\n", stderr)
             fputs("  같은 명령을 다시 실행하면 남은 것을 이어서 정리합니다.\n", stderr)
             exit(1)
@@ -465,6 +470,8 @@ case "status":
             if let last = status.lastSnap {
                 print("  마지막 스냅 \(clock.string(from: last)) · 검증된 스냅 \(status.snapshots)개")
                 if let slug = status.slug { print("  위키 " + paths.brain.appendingPathComponent("wiki/projects/\(slug).md").path) }
+            } else if !status.wikiEnabled {
+                print("  위키 저장이 꺼져 있어 세션 상태만 봅니다(스냅하지 않음)")
             } else {
                 print(status.unverifiedSnapshots > 0 ? "  검증된 스냅이 아직 없습니다"
                       : "  아직 스냅한 적이 없습니다" + (status.sessions == 0 ? " · 수신한 세션도 없습니다(inotch doctor로 확인)" : ""))

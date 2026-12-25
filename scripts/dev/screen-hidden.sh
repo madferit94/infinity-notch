@@ -6,10 +6,20 @@
 # Only the session that owns the console counts: another user's locked background session says nothing about
 # the screen in front of us.
 if /usr/sbin/ioreg -n Root -d1 2>/dev/null | /usr/bin/python3 -c '
-import re, sys
-text = sys.stdin.read()
-users = re.search(r"\"IOConsoleUsers\" = \((.*)\)\s*$", text, re.M)
-sessions = re.findall(r"\{[^{}]*\}", users.group(1)) if users else []
+import sys
+# ioreg does not promise UTF-8 (a user name may hold other bytes): never fail on decoding.
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
+start = text.find("\"IOConsoleUsers\"")
+line = text[start:text.find("\n", start)] if start >= 0 else ""
+# Top-level {...} groups of that line, whatever they nest.
+sessions, depth, begin = [], 0, 0
+for index, char in enumerate(line):
+    if char == "{":
+        if depth == 0: begin = index
+        depth += 1
+    elif char == "}" and depth > 0:
+        depth -= 1
+        if depth == 0: sessions.append(line[begin:index + 1])
 console = [s for s in sessions if "\"kCGSSessionOnConsoleKey\"=Yes" in s]
 sys.exit(0 if any("\"CGSSessionScreenIsLocked\"=Yes" in s for s in console) else 1)
 '; then exit 0; fi

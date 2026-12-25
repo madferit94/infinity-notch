@@ -330,6 +330,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                               menuHeight: NSStatusBar.system.thickness, expanded: expanded, sessionWings: model.showsSessionRail)
         surface.host.rootView = PanelView(model: model, expanded: expanded, gap: g.gap, barHeight: g.bar)
         surface.panel.setFrame(g.frame, display: true)
+        model.panelExpanded(surfaces.contains { $0.host.rootView.expanded })
     }
 }
 umask(0o077)

@@ -25,6 +25,11 @@ final class Engine {
         writer = fd
         acquired = true
         coordinator = snap
+        // A brain that already has the ontology's definitions gets the current ones when the app starts (after an
+        // update). One that has none yet is left alone until its first verified snapshot.
+        if FileManager.default.fileExists(atPath: paths.brain.appendingPathComponent("ontology").path) {
+            try? Ontology.publishFiles(brain: paths.brain)
+        }
         // The app that holds the ledger keeps the hooks' fixed link pointed at its own receiver, so moving or
         // rebuilding the app never changes a hook command.
         if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("inotch").path,
@@ -409,12 +414,22 @@ final class PanelModel: ObservableObject {
     private var autoSnap = AutoSnapSchedule()
     /// The screen is locked or asleep (set by the app delegate). Auto snaps then save without any animation.
     var screenHidden = false
-    private var snapsWhileAway = 0
-    /// Called when the screen comes back.
+    /// Saves made while nobody could see them. A line of its own, not `message`: a later snap clears `message`, and
+    /// a failure written there must not be replaced by good news. It stays until the panel has been opened and closed.
+    @Published private(set) var awayNotice: String?
+    private var snapsWhileAway = 0, snapsReported = 0, awayNoticeShown = false
+    /// Called when the screen comes back, and when a save that started unseen finishes after it came back.
     func reportSnapsWhileAway() {
         guard snapsWhileAway > 0 else { return }
-        message = "자리를 비운 사이 자동 스냅 \(snapsWhileAway)건 · 위키에 저장했습니다."
+        snapsReported += snapsWhileAway
         snapsWhileAway = 0
+        awayNotice = "자리를 비운 사이 자동 스냅 \(snapsReported)건 · 위키에 저장했습니다."
+    }
+    /// The notch panel opened or closed. The notice has been read once the panel was open with it and closes again.
+    func panelExpanded(_ expanded: Bool) {
+        guard awayNotice != nil else { return }
+        if expanded { awayNoticeShown = true }
+        else if awayNoticeShown { awayNotice = nil; snapsReported = 0; awayNoticeShown = false }
     }
     private var checkingAutoSnap = false
     private func serveAutoSnap() {
@@ -568,6 +583,7 @@ final class PanelModel: ObservableObject {
     private func snap(cards: [Engine.Card], anchor card: Engine.Card, projectWide: Bool, auto: Bool = false,
                       completion: ((String, String, String?) -> Void)? = nil) {
         let label = auto ? "자동 스냅 · " : ""
+        let unseen = auto && screenHidden          // decided now: the screen may come back while the save runs
         guard !busy else { completion?(SnapStatus.failed.rawValue, "다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도하세요.", nil); return }
         guard wikiEnabled(card) else { message = Self.wikiOff; completion?("denied", Self.wikiOff, nil); return }
         let sessionKeys = Set(cards.map(\.id))
@@ -630,7 +646,10 @@ final class PanelModel: ObservableObject {
                 if final.outcome == .verified || final.outcome == .needsAttention {
                     self.refreshGraph(for: card.session.projectId)
                 }
-                if auto, final.outcome == .verified, self.screenHidden { self.snapsWhileAway += 1 }
+                if unseen, final.outcome == .verified {
+                    self.snapsWhileAway += 1
+                    if !self.screenHidden { self.reportSnapsWhileAway() }
+                }
                 if final.outcome == .failed || final.outcome == .needsAttention { self.failedSession = card.id }
                 if final.outcome == .failed || final.outcome == .needsAttention { self.message = summary }
                 let now = ProcessInfo.processInfo.systemUptime
