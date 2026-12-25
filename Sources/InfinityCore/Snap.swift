@@ -118,6 +118,9 @@ public final class SnapCoordinator {
     /// What happens to the folder of files gathered by an erase. The app's default moves it to the Trash and
     /// returns where it went.
     public var disposeErased: (URL) throws -> URL? = ErasedFiles.trash
+    /// What the last `recover()` did that the person should hear about (an erase finished after an interruption,
+    /// erased files that still wait inside the Brain). Empty in the normal case.
+    public private(set) var recoveryNotes: [String] = []
     let lock = NSLock()
 
     public init(store: Store, brain: URL, hooks: SnapHooks = SnapHooks(),
@@ -134,7 +137,7 @@ public final class SnapCoordinator {
     public func recover() throws {
         lock.lock(); defer { lock.unlock() }
         // An erase that committed but did not finish moves its files out first; the sweep below would delete them.
-        try finishErasures()
+        recoveryNotes = try finishErasures()
         let fm = FileManager.default
         let known = Set(try store.db.query("SELECT gen_dir FROM snapshots").compactMap { $0.str("gen_dir") })
         for d in (try? fm.contentsOfDirectory(atPath: snapshotsDir.path)) ?? [] {

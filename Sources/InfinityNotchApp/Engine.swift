@@ -7,6 +7,8 @@ final class Engine {
     var coordinator: SnapCoordinator?
     var writer: Int32 = -1
     var spoolFailures = 0
+    /// Shown once after the start: what recovery finished or could not finish.
+    var startNotes: [String] = []
     deinit { if writer >= 0 { close(writer) } }
 
     func start() throws {
@@ -23,6 +25,7 @@ final class Engine {
         let snap = SnapCoordinator(store: store, brain: paths.brain)
         if let trash = paths.trash { snap.disposeErased = ErasedFiles.move(into: trash) }
         try snap.recover()
+        startNotes = snap.recoveryNotes
         writer = fd
         acquired = true
         coordinator = snap
@@ -118,6 +121,8 @@ final class PanelModel: ObservableObject {
     var showsSessionRail: Bool { dashboard.ongoing.count >= 2 }
     @Published var policy = Policy()
     @Published private(set) var reception: ReceptionReport?
+    /// Folders with records but no line in the settings list (disconnected, or the development example).
+    @Published private(set) var unlisted: [RecordedProject] = []
     enum GauntletPage { case session, allStones }
     @Published var gauntletPage: GauntletPage?
     @Published var showReception = false
@@ -263,10 +268,12 @@ final class PanelModel: ObservableObject {
                 }
                 let collected = arrivals
                 let report = refreshReception ? ReceptionReport.load(paths: engine.paths) : nil
+                let unlisted = refreshReception ? try? engine.unlistedProjects() : nil
                 let failures = engine.spoolFailures
                 let conflicts = try engine.coordinator?.publicationConflicts() ?? []
                 DispatchQueue.main.async {
                     if let report { self.reception = report }
+                    if let unlisted { self.unlisted = unlisted }
                     self.spoolFailures = failures
                     self.retrySpoolAfter = failures > 0 ? Date().addingTimeInterval(5) : .distantPast
                     self.conflicts = conflicts
@@ -391,7 +398,9 @@ final class PanelModel: ObservableObject {
             try engine.start()
             let setting = PaseoLink.Setting.load(from: engine.paths.support)
             DispatchQueue.main.async { self.paseoLink.enabled = setting.enabled; self.linkStateChanged() }
-            return nil
+            let notes = engine.startNotes
+            engine.startNotes = []
+            return notes.isEmpty ? nil : notes.joined(separator: "\n")
         }
     }
     func poll() {
@@ -604,6 +613,10 @@ final class PanelModel: ObservableObject {
     static let nothingToErase = "이 프로젝트에 대해 저장된 기록이 없습니다."
 
     static func confirmErase(_ plan: ErasePlan) -> Bool {
+        eraseAlert(plan).runModal() == .alertSecondButtonReturn
+    }
+
+    static func eraseAlert(_ plan: ErasePlan) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "이 프로젝트의 기록을 지울까요?"
@@ -611,7 +624,7 @@ final class PanelModel: ObservableObject {
         // The first button answers Return: a stray key press must not erase anything.
         alert.addButton(withTitle: "취소")
         alert.addButton(withTitle: "기록 지우기").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
+        return alert
     }
 
     /// `roots`: the project's folder, in the spellings it may be recorded under. The ledger decides which project
@@ -751,6 +764,11 @@ final class PanelModel: ObservableObject {
 
 
 extension Engine {
+    func unlistedProjects() throws -> [RecordedProject] {
+        guard let store = coordinator?.store else { return [] }
+        return try Policy.current(at: paths.policy).unlisted(store.recordedProjects())
+    }
+
     /// The example button can create records before the user registers any project.
     /// Make that exact demo visible locally without persisting preferences or enabling CLI access.
     func homePolicy() throws -> (policy: Policy, localExample: String?) {

@@ -20,7 +20,7 @@ run() {
 }
 run unit-tests scripts/test.sh
 for check in app sounds window-keys auto-snap graph-files; do run "check-$check" "scripts/check-$check.sh"; done
-for check in workflow sessions paseo-status paseo-link hook-install freshness terminal visuals graph brain-home snap-visible; do
+for check in workflow sessions erase paseo-status paseo-link hook-install freshness terminal visuals graph brain-home snap-visible; do
     run "check-$check" python3 "scripts/check-$check.py"
 done
 echo "통과 $passed · 실패 $failed · 화면 숨김 $skipped · 기록 $logs"

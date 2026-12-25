@@ -50,7 +50,7 @@ scripts/build.sh          # SwiftPM 빌드
 scripts/test.sh           # Swift Testing 단위 테스트
 scripts/bundle-app.sh     # build/InfinityNotch.app (개발용 번들, ad-hoc 서명)
 open -g build/InfinityNotch.app
-scripts/check-all.sh      # 단위 테스트와 화면·터미널 검사 16종을 차례로 (격리 폴더, 개발용 예시만 사용)
+scripts/check-all.sh      # 단위 테스트와 화면·터미널 검사 17종을 차례로 (격리 폴더, 개발용 예시만 사용)
 ```
 
 개발용 번들은 데이터를 번들 옆 `build/dev-runtime/`에 둡니다. 기본 위치(`~/Library/Application Support/InfinityNotch`,
@@ -70,6 +70,8 @@ INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"
 "$INOTCH" connect /path/to/project --metadata-only          # 미리보기: 무엇을 쓸지 보여 주고 아무것도 쓰지 않음
 "$INOTCH" connect /path/to/project --metadata-only --yes    # 프로젝트 허용 + Codex·Claude Code 훅 설치
 "$INOTCH" disconnect /path/to/project --yes                 # 훅과 허용을 거둠(저장된 기록은 그대로)
+"$INOTCH" erase /path/to/project                            # 미리보기: 지워질 기록을 보여 주고 아무것도 지우지 않음
+"$INOTCH" erase /path/to/project --yes                      # 그 프로젝트의 기록을 지움(파일은 휴지통으로, 앱이 켜져 있어야 함)
 ```
 
 `--metadata-only`는 요청·응답 문장을 저장하지 않고, `--text`는 저장합니다(결정·이유·인계 문서는 `--text`에서만 만들어집니다).
@@ -144,13 +146,18 @@ related_to)은 스키마에 "아직 기록하지 않음"으로 적혀 있습니�
 - 수집하는 것: 세션 상태, (*메타데이터만*이 아니면) 요청·마지막 응답·명령 문장(비밀값 마스킹), 바뀐 파일 경로.
   수집하지 않는 것: 도구 출력 본문, 파일 내용, 환경 변수, 기존 대화 기록, 키 입력, 화면.
 - 데이터는 이 Mac의 Markdown과 SQLite에 남습니다. **내보내기…** 로 한 프로젝트의 지식을 원하는 폴더에 복사할 수 있습니다.
+- **기록 지우기…** (설정의 프로젝트 줄, 또는 `inotch erase <폴더>`)는 한 프로젝트에 대해 저장한 것을 모두 지웁니다. 무엇이
+  지워지는지 먼저 보여 주고, 확인하면 원장에서 지운 뒤 위키 문서·직접 쓴 메모·인계 문서·스냅·원본 기록 파일을 한 폴더로 모아
+  휴지통으로 옮깁니다. 앱에서는 되돌릴 수 없습니다(파일은 휴지통을 비우기 전까지 남습니다). 연결(허용·훅)은 그대로라서 에이전트를
+  쓰면 새 기록이 다시 쌓입니다. 연결을 끊은 폴더와 개발용 예시의 기록도 설정의 "목록에 없지만 기록이 남은 폴더"에서 지울 수
+  있습니다. 다른 프로젝트의 지난 스냅에 들어 있는 색인 사본에는 지운 프로젝트의 이름과 폴더 경로가 남습니다(내용은 남지 않습니다).
 - 이전 세션의 문장은 다음 에이전트에게 지시가 아닌 참고 자료로 전달됩니다.
 
 ## 구성
 
 ```
 Sources/InfinityCore      이벤트 모델, 수집 정책, SQLite 원장, 스냅 트랜잭션, 위키 렌더러, 훅 설치기
-Sources/inotch            훅 수신기와 CLI (connect, status, snap, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
+Sources/inotch            훅 수신기와 CLI (connect, status, snap, erase, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
 Sources/InfinityNotchApp  AppKit/SwiftUI 노치 패널, 세컨드 브레인 창, 스냅 애니메이션
 Tests/InfinityCoreTests   Swift Testing 테스트
 scripts/                  빌드·번들·화면 검사 스크립트 (검사는 build/ 아래 격리 폴더에서 실행)

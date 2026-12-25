@@ -106,11 +106,12 @@ extension PanelModel {
         picker.prompt = "여기에 내보내기"
         picker.message = "선택한 폴더 안에 새 폴더(InfinityNotch-프로젝트-시각)를 만듭니다."
         guard picker.runModal() == .OK, let parent = picker.url else { return }
-        let id = ProjectIdentity.projectId(root: root)
         withStorage { [self] engine in
             let text: String
             do {
                 guard let store = engine.coordinator?.store else { throw CocoaError(.fileReadUnknown) }
+                // The ledger names the project (a folder without a settings line, a path spelled another way).
+                let id = try store.projectId(root: root) ?? ProjectIdentity.projectId(root: root)
                 let result = try ProjectExport.export(store: store, brain: engine.paths.brain, projectId: id, to: parent)
                 text = "내보내기 완료 · 파일 \(result.files)개 · 스냅 \(result.snapshots)건"
                     + (result.skipped.isEmpty ? "" : " · 찾지 못한 항목 \(result.skipped.count)개") + "\n" + result.folder.path

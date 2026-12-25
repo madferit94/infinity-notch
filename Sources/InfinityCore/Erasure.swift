@@ -34,6 +34,22 @@ public struct EraseResult: Equatable, Sendable {
     public var leftovers: [String] = []
     /// index.md / log.md that the user took over earlier ("keep my file"). Left exactly as they are.
     public var pagesLeftToUser: [String] = []
+    /// index.md / log.md had been edited by hand. The page was replaced, and the edited text waits at these
+    /// Brain-relative paths for seven days, like any page a snap replaces.
+    public var editsKept: [String] = []
+    /// Finished at a later start, after an interruption: the counts come from the ledger's note of the erase.
+    public var resumed = false
+}
+
+/// A project the ledger holds records for, and how much.
+public struct RecordedProject: Equatable, Sendable {
+    public var projectId: String
+    public var root: String
+    public var snapshots: Int
+    public var events: Int
+    public init(projectId: String, root: String, snapshots: Int, events: Int) {
+        self.projectId = projectId; self.root = root; self.snapshots = snapshots; self.events = events
+    }
 }
 
 public extension ErasePlan {
@@ -60,11 +76,15 @@ public extension ErasePlan {
 public extension EraseResult {
     /// One line for the panel and the terminal after the erase.
     var summary: String {
-        var s = "기록을 지웠습니다 · 스냅 \(plan.snapshots)개 · 기록 \(plan.events)건"
-        if let movedTo { s += " · 파일 \(plan.files)개는 휴지통에 있습니다(\(movedTo.lastPathComponent))" }
-        if let keptAt { s += " · 파일을 휴지통으로 옮기지 못해 \(keptAt.path) 에 두었습니다. 직접 지우세요" }
+        var s = (resumed ? "중단됐던 기록 지우기를 마쳤습니다" : "기록을 지웠습니다") + " · 스냅 \(plan.snapshots)개 · 기록 \(plan.events)건"
+        if let movedTo {
+            s += " · " + (plan.files > 0 ? "파일 \(plan.files)개는" : "파일은")
+                + " 휴지통에 있습니다(\(movedTo.lastPathComponent.precomposedStringWithCanonicalMapping))"
+        }
+        if let keptAt { s += " · 파일을 휴지통으로 옮기지 못해 \(keptAt.path.precomposedStringWithCanonicalMapping) 에 두었습니다. 직접 지우세요" }
         if !leftovers.isEmpty { s += " · 옮기거나 고치지 못한 항목 \(leftovers.count)개: " + leftovers.joined(separator: ", ") }
         if !pagesLeftToUser.isEmpty { s += " · 직접 관리하는 \(pagesLeftToUser.joined(separator: ", "))는 고치지 않았습니다" }
+        if !editsKept.isEmpty { s += " · 손으로 고친 색인·로그의 이전 내용은 7일 동안 \(editsKept.joined(separator: ", ")) 에 둡니다" }
         return s
     }
 }
@@ -154,13 +174,28 @@ public extension SnapCoordinator {
     }
 
     /// Finishes erasures whose ledger part was committed but whose files or pages were not done (a crash, a disk
-    /// error). Called at startup before anything else looks at the generations.
-    func finishErasures() throws {
+    /// error), then offers the Trash any folder an earlier erase had to keep. Called at startup before anything
+    /// else looks at the generations. Returns what the person should be told; empty in the normal case.
+    @discardableResult
+    func finishErasures() throws -> [String] {
         try store.locked {
-            for row in try store.db.query("SELECT erase_id FROM erasures WHERE state='pending' ORDER BY erased_at") {
-                var ignored = EraseResult(plan: ErasePlan(projectId: "", root: ""))
-                try finish(row.str("erase_id")!, into: &ignored)
+            var notes: [String] = [], told = Set<String>()
+            for row in try store.db.query("SELECT erase_id, snapshots, events FROM erasures WHERE state='pending' ORDER BY erased_at") {
+                var result = EraseResult(plan: ErasePlan(projectId: "", root: ""), resumed: true)
+                result.plan.snapshots = Int(row.int("snapshots") ?? 0)
+                result.plan.events = Int(row.int("events") ?? 0)
+                try finish(row.str("erase_id")!, into: &result)
+                if let kept = result.keptAt { told.insert(kept.lastPathComponent) }
+                notes.append(result.summary)
             }
+            var stuck = 0
+            for folder in ErasedFiles.kept(brain: brain) where !told.contains(folder.lastPathComponent) {
+                do { _ = try disposeErased(folder) } catch { stuck += 1 }
+            }
+            let dir = brain.appendingPathComponent(".inotch/erased")
+            rmdir(dir.path)
+            if stuck > 0 { notes.append(ErasedFiles.keptNote(count: stuck, in: dir)) }
+            return notes
         }
     }
 }
@@ -279,8 +314,11 @@ extension SnapCoordinator {
             let target = brain.appendingPathComponent(rel), sha = Hashing.sha256Hex(data)
             // The erase was asked for by the user, and the old page names the project: replace whatever is there.
             // The swap leaves the previous bytes under .inotch/displaced/<erase id>/.
+            // A page that cannot be replaced (an edit landing this instant, a folder that refuses writes) is reported,
+            // not thrown: startup must not fail over it, and the next snap of any project writes the page again
+            // from the ledger.
             if Publisher.sha(target) != sha {
-                _ = try Publisher(brain: brain).publish(rel: rel, data: data, expected: Publisher.sha(target), snapId: eraseId)
+                _ = try? Publisher(brain: brain).publish(rel: rel, data: data, expected: Publisher.sha(target), snapId: eraseId)
             }
             guard Publisher.sha(target) == sha else { result.leftovers.append(rel); continue }
             try store.db.run("""
@@ -288,8 +326,10 @@ extension SnapCoordinator {
                 WHERE path=?
                 """, [.text(sha), .text(eraseId), .text(rel)])
             // Keep the displaced copy only if it is not a page this app wrote (then it is somebody's edit).
-            let displaced = brain.appendingPathComponent(".inotch/displaced/\(eraseId)/\(rel)")
-            if let old = Publisher.sha(displaced), old == pub.str("published_sha") || old == sha { try? fm.removeItem(at: displaced) }
+            let aside = ".inotch/displaced/\(eraseId)/\(rel)", displaced = brain.appendingPathComponent(aside)
+            if let old = Publisher.sha(displaced) {
+                if old == pub.str("published_sha") || old == sha { try? fm.removeItem(at: displaced) } else { result.editsKept.append(aside) }
+            }
         }
         rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)/wiki").path)
         rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)").path)
@@ -325,6 +365,30 @@ public extension Store {
             try db.query("SELECT project_id, root_path FROM projects").first { $0.str("root_path") == root }?.str("project_id")
         }
     }
+
+    /// Every project with something recorded, by folder.
+    func recordedProjects() throws -> [RecordedProject] {
+        try locked {
+            try db.query("""
+                SELECT p.project_id, p.root_path,
+                       (SELECT count(*) FROM snapshots n WHERE n.project_id=p.project_id) AS snaps,
+                       (SELECT count(*) FROM events e WHERE e.project_id=p.project_id) AS records
+                FROM projects p ORDER BY p.root_path
+                """).compactMap { row in
+                guard let id = row.str("project_id"), let root = row.str("root_path") else { return nil }
+                let item = RecordedProject(projectId: id, root: root, snapshots: Int(row.int("snaps") ?? 0), events: Int(row.int("records") ?? 0))
+                return item.snapshots > 0 || item.events > 0 ? item : nil
+            }
+        }
+    }
+}
+
+public extension Policy {
+    /// Recorded projects that have no line of their own in the settings list: folders that were disconnected, and
+    /// the development example. Their records can still be exported and erased.
+    func unlisted(_ recorded: [RecordedProject]) -> [RecordedProject] {
+        recorded.filter { item in !projects.contains { $0.root == item.root } }
+    }
 }
 
 public enum ErasedFiles {
@@ -333,6 +397,17 @@ public enum ErasedFiles {
         var resulting: NSURL?
         try FileManager.default.trashItem(at: folder, resultingItemURL: &resulting)
         return resulting as URL?
+    }
+
+    /// Folders an erase gathered but could not hand over; they wait inside the Brain. Empty in the normal case.
+    public static func kept(brain: URL) -> [URL] {
+        let dir = brain.appendingPathComponent(".inotch/erased")
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+            .map { dir.appendingPathComponent($0) }
+    }
+
+    public static func keptNote(count: Int, in directory: URL) -> String {
+        "지운 기록 \(count)개를 휴지통으로 옮기지 못해 Brain 안에 남아 있습니다 · \(directory.path.precomposedStringWithCanonicalMapping) · 직접 지우세요."
     }
 
     /// For isolated runs (`INOTCH_TRASH`): the folder goes into `directory` instead of the person's Trash.

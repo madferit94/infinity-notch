@@ -60,7 +60,7 @@ scripts/build.sh          # SwiftPM build
 scripts/test.sh           # Swift Testing unit tests
 scripts/bundle-app.sh     # build/InfinityNotch.app (development bundle, ad-hoc signed)
 open -g build/InfinityNotch.app
-scripts/check-all.sh      # unit tests and the 16 screen and terminal checks in turn (isolated folders, synthetic data)
+scripts/check-all.sh      # unit tests and the 17 screen and terminal checks in turn (isolated folders, synthetic data)
 ```
 
 The development bundle keeps its data next to itself in `build/dev-runtime/`. For a bundle that uses the normal
@@ -80,6 +80,8 @@ INOTCH="$HOME/Library/Application Support/InfinityNotch/bin/inotch"
 "$INOTCH" connect /path/to/project --metadata-only          # preview: shows what would be written, writes nothing
 "$INOTCH" connect /path/to/project --metadata-only --yes    # allow the project + install Codex and Claude Code hooks
 "$INOTCH" disconnect /path/to/project --yes                 # remove the hooks and the permission (saved records stay)
+"$INOTCH" erase /path/to/project                            # preview: shows which records would go, erases nothing
+"$INOTCH" erase /path/to/project --yes                      # erase that project's records (files go to the Trash; the app must be running)
 ```
 
 `--metadata-only` stores no request or response text; `--text` does (decisions, reasons and the handoff document exist
@@ -163,13 +165,21 @@ contradicts, related_to) are listed in the schema as not recorded.
   changed file paths. Never collected: tool output bodies, file contents, environment variables, existing
   conversation history, keystrokes or the screen.
 - Data stays in Markdown and SQLite on your Mac. **내보내기…** (export) copies one project's knowledge to a folder you choose.
+- **기록 지우기…** (erase records; on the project's settings row, or `inotch erase <folder>`) removes everything stored
+  for one project. It first shows what would go. Once confirmed, the records leave the ledger, and the wiki page, your
+  own notes, the handoff, the snapshots and the raw records are gathered in one folder and moved to the Trash. The app
+  cannot undo this (the files remain until you empty the Trash). The connection (permission and hooks) stays, so new
+  records accumulate again when you use an agent. Records of a folder you disconnected, and of the development
+  example, can be erased from the "목록에 없지만 기록이 남은 폴더" (records without a settings row) list. Past
+  snapshots of other projects keep their copy of the index, which still names the erased project and its folder path
+  (none of its content).
 - Text from previous sessions is shown to the next agent as reference material, not as instructions.
 
 ## Layout
 
 ```
 Sources/InfinityCore      event model, policy gate, SQLite ledger, snap transaction, wiki renderer, hook installer
-Sources/inotch            hook receiver and CLI (connect, status, snap, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
+Sources/inotch            hook receiver and CLI (connect, status, snap, erase, ontology, doctor, hooks, project, context, mcp, …; `inotch help`)
 Sources/InfinityNotchApp  AppKit/SwiftUI notch panel, second brain window, snap animation
 Tests/InfinityCoreTests   Swift Testing suite
 scripts/                  build, bundle and GUI check scripts (checks run against isolated folders under build/)

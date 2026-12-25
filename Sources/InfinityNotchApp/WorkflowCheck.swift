@@ -3,6 +3,26 @@ import SwiftUI
 import InfinityCore
 
 extension Delegate {
+    /// A control of the panel by its accessibility identifier, once it is there.
+    @MainActor func control(_ id: String) async throws -> NSObject {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let node = panel.diagnosticControl(id) { return node }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw NSError(domain: "PanelControlMissing/" + id, code: 1)
+    }
+    /// Presses it the way assistive software would.
+    @MainActor func press(_ id: String) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            let node: AnyObject = try await control(id)
+            if node.isAccessibilityEnabled?() == true && node.accessibilityPerformPress?() == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw NSError(domain: "PanelControlNotPressed/" + id, code: 1)
+    }
+
     func checkCompactSupport() {
         afterStorage { [self] in
             guard model.ready, model.cards.count > 1, model.cards.allSatisfy({ $0.session.hasMockEvents }),
@@ -12,23 +32,6 @@ extension Delegate {
             }
             layout(true)
             Task { @MainActor in
-                @MainActor func control(_ id: String) async throws -> NSObject {
-                    let deadline = Date().addingTimeInterval(3)
-                    while Date() < deadline {
-                        if let node = panel.diagnosticControl(id) { return node }
-                        try await Task.sleep(for: .milliseconds(50))
-                    }
-                    throw NSError(domain: "CompactSupportCheck/" + id, code: 1)
-                }
-                @MainActor func press(_ id: String) async throws {
-                    let deadline = Date().addingTimeInterval(3)
-                    while Date() < deadline {
-                        let node: AnyObject = try await control(id)
-                        if node.isAccessibilityEnabled?() == true && node.accessibilityPerformPress?() == true { return }
-                        try await Task.sleep(for: .milliseconds(50))
-                    }
-                    throw NSError(domain: "CompactSupportPress/" + id, code: 1)
-                }
                 do {
                     try await press("panel-settings")
                     try await press("compact-support-toggle")
@@ -38,6 +41,8 @@ extension Delegate {
                           model.sequence == nil, actionWindow == nil, !panel.isKeyWindow else {
                         throw NSError(domain: "CompactSupportNotice/\(text)/key=\(panel.isKeyWindow)", code: 1)
                     }
+                    // The list scrolls the answer into view a moment after it opens.
+                    try await Task.sleep(for: .milliseconds(250))
                     captureVisiblePanel(as: "compact-unsupported.png")
                     try await press("compact-support-toggle")
                     try await Task.sleep(for: .milliseconds(140))

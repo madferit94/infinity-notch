@@ -14,6 +14,13 @@ struct PolicyView: View {
                 Text("수신 진단").tag(true)
             }.pickerStyle(.segmented)
             if model.showReception { diagnostics } else { settings }
+            // Below the list, not inside it: what a button did must be readable wherever the list is scrolled to.
+            if !model.message.isEmpty {
+                Divider()
+                Text(model.message).font(.caption).lineLimit(6).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    .accessibilityIdentifier("settings-message")
+            }
         }
     }
 
@@ -39,12 +46,13 @@ struct PolicyView: View {
                     Text("보관 중인 로그의 집계입니다. 거절된 경로와 세션 ID는 기록하지 않습니다.").font(.caption)
                     ForEach(report.drops, id: \.self) { Text($0).font(.caption) }
                 } else { Text("수신 기록 조회 중") }
-                if !model.message.isEmpty { Text(model.message).font(.caption) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    /// Projects first: they are what this page is opened for. The app-wide switches follow.
     private var settings: some View {
+        ScrollViewReader { list in
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -54,8 +62,24 @@ struct PolicyView: View {
                         model.updatePolicy { $0.paused = paused }
                     }
                 }
+                Text("선택한 폴더와 하위 폴더에 적용됩니다. 겹치는 경로는 가장 안쪽 설정을 따릅니다.").font(.caption)
+                if model.policy.projects.isEmpty { CollectionNotice() }
+                ForEach(model.policy.projects, id: \.root) { project in
+                    Divider()
+                    ProjectSettingsRow(model: model, project: project) { configure(project) }
+                }
+                if !model.unlisted.isEmpty {
+                    Divider()
+                    Text(UnlistedProjectRow.title).font(.subheadline.weight(.semibold))
+                    Text(UnlistedProjectRow.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(model.unlisted, id: \.projectId) { UnlistedProjectRow(model: model, item: $0) }
+                }
+                Divider()
+                Text("앱 설정").font(.subheadline.weight(.semibold))
                 Button {
                     showsCompactSupport.toggle()
+                    // The answer opens below the button, which may be the last thing in view: bring it in.
+                    if showsCompactSupport { DispatchQueue.main.async { list.scrollTo("compact-unsupported") } }
                 } label: {
                     Label("Compact Snap 지원 여부", systemImage: showsCompactSupport ? "chevron.down" : "chevron.right")
                 }
@@ -68,7 +92,7 @@ struct PolicyView: View {
                             .accessibilityIdentifier("compact-unsupported")
                         Text("이 버전은 에이전트 세션 압축을 지원하지 않습니다. 지금까지의 작업은 Quick Snap으로 위키에 저장할 수 있습니다.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    }.id("compact-unsupported")
                 }
                 SnapSizeControl(model: model)
                 PaseoLinkRow(model: model, link: model.paseoLink)
@@ -79,15 +103,9 @@ struct PolicyView: View {
                         Button(mode.title) { model.setDisplays(mode) }.disabled(model.displays == mode)
                     }
                 }
-                Text("선택한 폴더와 하위 폴더에 적용됩니다. 겹치는 경로는 가장 안쪽 설정을 따릅니다.").font(.caption)
-                if model.policy.projects.isEmpty { CollectionNotice() }
-                ForEach(model.policy.projects, id: \.root) { project in
-                    Divider()
-                    ProjectSettingsRow(model: model, project: project) { configure(project) }
-                }
-                Text(model.message).font(.caption)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.disabled(model.busy || !model.ready)
+        }
     }
 
     func chooseFolder() {
@@ -243,6 +261,30 @@ struct ProjectSettingsRow: View {
             Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: project.root) }
                 .help("이 프로젝트에 대해 저장한 위키·메모·인계 문서·스냅·원본 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다. 연결(허용·훅)은 그대로입니다.")
                 .accessibilityIdentifier("erase-project")
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A folder that still has records in the Brain but no line above: it was disconnected (`inotch disconnect`), or it
+/// is the development example. Nothing to configure, so only the two things that can be done with records.
+struct UnlistedProjectRow: View {
+    static let title = "목록에 없지만 기록이 남은 폴더"
+    static let note = "연결을 끊었거나 개발용 예시로 만든 기록입니다. 수집 설정은 없고, 내보내거나 지울 수 있습니다."
+    @ObservedObject var model: PanelModel
+    let item: RecordedProject
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(item.root).font(.caption).lineLimit(2).truncationMode(.middle).help(item.root)
+            Text("스냅 \(item.snapshots)개 · 기록 \(item.events)건")
+            HStack {
+                Button("내보내기…") { model.exportProject(projectRoot: item.root) }
+                    .disabled(item.snapshots == 0)
+                    .help(item.snapshots == 0 ? "스냅한 적이 없어 내보낼 문서가 없습니다." : "이 폴더의 위키·메모·인계 문서·스냅 세대·원본 이벤트를 선택한 폴더에 복사합니다.")
+                Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: item.root) }
+                    .help("이 폴더에 대해 저장한 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다.")
+                    .accessibilityIdentifier("erase-unlisted")
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

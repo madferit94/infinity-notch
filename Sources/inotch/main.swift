@@ -536,6 +536,8 @@ case "doctor":
     print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
+    let kept = ErasedFiles.kept(brain: paths.brain)
+    if let first = kept.first { print(ErasedFiles.keptNote(count: kept.count, in: first.deletingLastPathComponent())) }
 case "help", "--help", "-h", nil: print(usage)
 default: fputs(usage + "\n", stderr); exit(64)
 }

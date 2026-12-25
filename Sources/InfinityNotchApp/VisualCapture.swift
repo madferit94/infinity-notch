@@ -315,6 +315,14 @@ struct VisualCapture {
         row.autoSnap = true
         try hosted(ProjectSettingsRow(model: model, project: row) {}.padding(12).frame(width: 420).background(Color(white: 0.11)),
                    to: output.appendingPathComponent("settings-project-row.png"))
+        // A folder that was disconnected but still has records: only export and erase.
+        let left = RecordedProject(projectId: "p_mock", root: "/Users/MOCK/workspace/a-project-that-was-disconnected/개발용-예시-MOCK",
+                                   snapshots: 3, events: 41)
+        try hosted(VStack(alignment: .leading, spacing: 8) {
+            Text(UnlistedProjectRow.title).font(.subheadline.weight(.semibold))
+            Text(UnlistedProjectRow.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            UnlistedProjectRow(model: model, item: left)
+        }.padding(12).frame(width: 420).background(Color(white: 0.11)), to: output.appendingPathComponent("settings-unlisted-row.png"))
         try png(RailSheet(), to: output.appendingPathComponent("micro-states.png"))
 
         model.detail = try engine.sourceDetail(for: initial)

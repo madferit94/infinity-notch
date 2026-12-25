@@ -3387,12 +3387,16 @@ private struct TwoProjects {
     #expect(!t.exists("wiki/projects/mock-project.md") && !t.exists("snapshots/" + saved.genDir!.lastPathComponent))
     let gathered = try FileManager.default.contentsOfDirectory(atPath: t.trash.path)
     #expect(gathered.count == 1)
+    // The person hears that it was finished, with the counts noted at the time and without the project's name.
+    #expect(restart.recoveryNotes.count == 1)
+    #expect(restart.recoveryNotes.first?.hasPrefix("중단됐던 기록 지우기를 마쳤습니다 · 스냅 1개 · 기록 1건 · 파일은 휴지통에 있습니다(") == true)
     #expect(FileManager.default.fileExists(atPath: t.trash.appendingPathComponent(gathered[0] + "/wiki/projects/mock-project.md").path))
     #expect(try !t.text("wiki/index.md").contains("mock-project"))
     // Nothing that names the project is kept on the record of the erase.
     let record = try #require(try restart.store.db.query("SELECT * FROM erasures").first)
     #expect(record.str("state") == "done" && record.str("staging") == nil && record.str("paths_json") == nil)
     try restart.recover()
+    #expect(restart.recoveryNotes.isEmpty)
     #expect(try FileManager.default.contentsOfDirectory(atPath: t.trash.path).count == 1)
     try restart.store.insert(t.second("다음 요청", at: 30))
     #expect(try restart.snap(projectId: t.b).status == .verified)
@@ -3456,6 +3460,9 @@ private struct TwoProjects {
     let asideDirs = try FileManager.default.contentsOfDirectory(atPath: f.brain.appendingPathComponent(".inotch/displaced").path)
     let aside = try #require(asideDirs.first { $0.hasPrefix("e_") })
     #expect(try t.text(".inotch/displaced/\(aside)/wiki/index.md") == "내가 고친 색인 mock-project")
+    // The log was the app's own page: no copy of it is kept, and only the edited index is mentioned.
+    #expect(first.editsKept == [".inotch/displaced/\(aside)/wiki/index.md"])
+    #expect(first.summary.contains("손으로 고친 색인·로그의 이전 내용은 7일 동안 .inotch/displaced/\(aside)/wiki/index.md 에 둡니다"))
 
     // (2) An index the user took over for good ("keep my file"): never rewritten, and said so.
     try f.store.insert(t.first("다시 첫 요청", at: 20))
@@ -3466,7 +3473,7 @@ private struct TwoProjects {
     let conflict = try #require(try f.snap.publicationConflicts().first)
     #expect(try f.snap.keepUserFile(conflict).status == .verified)
     let second = try f.snap.erase(projectId: t.a)
-    #expect(second.pagesLeftToUser == ["wiki/index.md"] && second.leftovers.isEmpty)
+    #expect(second.pagesLeftToUser == ["wiki/index.md"] && second.leftovers.isEmpty && second.editsKept.isEmpty)
     #expect(try t.text("wiki/index.md") == "내 색인")
     #expect(try t.text("wiki/log.md").contains("erase |") && !t.text("wiki/log.md").contains("| mock-project |"))
 }
@@ -3481,12 +3488,74 @@ private struct TwoProjects {
     #expect(result.movedTo == nil && kept.path.contains("/.inotch/erased/InfinityNotch-지운기록-mock-project-"))
     #expect(FileManager.default.fileExists(atPath: kept.appendingPathComponent("wiki/projects/mock-project.md").path))
     #expect(!t.exists("wiki/projects/mock-project.md"))
+    #expect(result.summary.contains("휴지통으로 옮기지 못해") && ErasedFiles.kept(brain: f.brain).map(\.lastPathComponent) == [kept.lastPathComponent])
+    // Every later start offers the folder again and says so while it is still there.
+    try f.snap.recover()
+    #expect(f.snap.recoveryNotes.count == 1 && f.snap.recoveryNotes[0].hasPrefix("지운 기록 1개를 휴지통으로 옮기지 못해 Brain 안에 남아 있습니다 · "))
+    #expect(f.snap.recoveryNotes[0].contains("/.inotch/erased"))
+    t.collect(f.snap)
+    try f.snap.recover()
+    #expect(f.snap.recoveryNotes.isEmpty && ErasedFiles.kept(brain: f.brain).isEmpty && !t.exists(".inotch/erased"))
+    #expect(FileManager.default.fileExists(atPath: t.trash.appendingPathComponent(kept.lastPathComponent + "/wiki/projects/mock-project.md").path))
     // A project that never had anything saved has nothing to gather.
     try f.store.insert(t.second("스냅 전", at: 20))
     f.snap.disposeErased = { _ in Issue.record("nothing to hand over"); return nil }
     let empty = try f.snap.erase(projectId: t.b)
     #expect(empty.plan.paths.isEmpty && empty.plan.events == 1 && empty.movedTo == nil && empty.keptAt == nil)
     #expect(try t.rows("events", project: t.b) == 0)
+}
+
+@Test func aSharedPageThatCannotBeRewrittenIsReportedAndTheNextSnapWritesIt() throws {
+    let t = try TwoProjects(), f = t.f
+    try f.store.insert(t.first("첫 요청", at: 10))
+    #expect(try t.saveA().status == .verified)
+    try f.store.insert(t.second("둘째 프로젝트", at: 20))
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    // The folder the publisher stages in cannot be made: a plain file sits where it belongs.
+    let staging = f.brain.appendingPathComponent(".inotch/displaced")
+    try FileManager.default.removeItem(at: staging)
+    try Data("막힘".utf8).write(to: staging)
+    let result = try f.snap.erase(projectId: t.a)
+    // The ledger and the project's own files are done; the two pages are named as not rewritten.
+    #expect(result.leftovers == ["wiki/index.md", "wiki/log.md"] && result.movedTo != nil)
+    #expect(result.summary.contains("옮기거나 고치지 못한 항목 2개: wiki/index.md, wiki/log.md"))
+    #expect(try f.store.project(t.a) == nil && !t.exists("wiki/projects/mock-project.md"))
+    #expect(try t.text("wiki/index.md").contains("mock-project"))
+    // It is not tried again at every start, and a start does not fail over it.
+    #expect(try f.store.db.query("SELECT state FROM erasures").map { $0.str("state") } == ["done"])
+    try f.snap.recover()
+    #expect(f.snap.recoveryNotes.isEmpty)
+    // Once the folder can be made again, the next snap of the other project writes both pages from the ledger.
+    try FileManager.default.removeItem(at: staging)
+    try f.store.insert(t.second("다음 요청", at: 30))
+    #expect(try f.snap.snap(projectId: t.b).status == .verified)
+    #expect(try !t.text("wiki/index.md").contains("mock-project") && t.text("wiki/index.md").contains("mock-second"))
+    #expect(try !t.text("wiki/log.md").contains("| mock-project |") && t.text("wiki/log.md").contains("erase | 프로젝트 1개의 기록을 지움"))
+}
+
+@Test func recordedProjectsWithoutASettingsLineAreListed() throws {
+    let t = try TwoProjects(), f = t.f
+    #expect(try f.store.recordedProjects().isEmpty)
+    try f.store.insert(t.first("첫 요청", at: 10))
+    #expect(try t.saveA().status == .verified)
+    try f.store.insert(t.second("스냅 전", at: 20))
+    let recorded = try f.store.recordedProjects()
+    #expect(recorded == [RecordedProject(projectId: t.a, root: "/MOCK_Project", snapshots: 1, events: 1),
+                         RecordedProject(projectId: t.b, root: "/MOCK_Second", snapshots: 0, events: 1)])
+    #expect(Policy().unlisted(recorded) == recorded)
+    #expect(Policy(projects: [.init(root: "/MOCK_Project")]).unlisted(recorded).map(\.root) == ["/MOCK_Second"])
+    // A line for a folder inside or around it is another project's line.
+    #expect(Policy(projects: [.init(root: "/MOCK_Second/inner"), .init(root: "/")]).unlisted(recorded) == recorded)
+    _ = try f.snap.erase(projectId: t.b)
+    #expect(try f.store.recordedProjects().map(\.root) == ["/MOCK_Project"])
+    // The same folder spelled the other way (a Hangul path as the file system reports it) is the same line.
+    let composed = "/MOCK/한글폴더"
+    var hangul = t.second("한글 폴더에서", at: 30, session: "MOCK_hangul")
+    hangul.projectRoot = composed.decomposedStringWithCanonicalMapping
+    hangul.projectId = ProjectIdentity.projectId(root: hangul.projectRoot)
+    try f.store.insert(hangul)
+    #expect(try f.store.recordedProjects().count == 2)
+    #expect(Policy(projects: [.init(root: composed)]).unlisted(try f.store.recordedProjects()).map(\.root) == ["/MOCK_Project"])
 }
 
 @Test func eraseRequestsTravelBesideSnapRequestsAndTheLedgerNamesTheProject() throws {
