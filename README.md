@@ -106,6 +106,25 @@ Antigravity and Hermes have event adapters and configuration templates (`inotch 
 Hook commands name a fixed link in the app's data folder (`~/Library/Application Support/InfinityNotch/bin/inotch`).
 The app points that link at itself when it starts, so moving or rebuilding the app needs no hook reinstall and no new trust.
 
+### Recording decisions and tasks
+
+Write a line in one of these forms in your conversation with an agent and the next snap files it in the wiki. The key
+names the topic (lower-case letters, digits and `.` `_` `-`, up to 64 characters).
+
+| A line in the conversation | What the wiki keeps |
+|---|---|
+| `[decision storage] keep a JSON file because: no external dependency` | The current decision. Without a reason it stays on hold |
+| The same key again with different content | The new one becomes current; the old one is kept as superseded, not deleted |
+| `[todo sort] add a sort option` | An open task |
+| `[done sort]` | Done. Written by an agent, it is marked as claimed and unverified |
+| `We decided to keep a JSON file because there must be no dependency.` (this sentence on its own) | A decision candidate waiting for review; sending the confirmation line makes it a decision |
+
+- The Korean forms are `[결정 키] … 이유: …`, `[할일 키] …`, `[완료 키]`.
+- Only a line you write yourself counts as a decision. The same line in an agent's answer stays on hold as an agent's claim.
+- "We decided to …" inside a longer request is not picked up as a candidate, so that a quotation or a text to translate
+  is not mistaken for a decision.
+- `inotch:run:<record id>` in a decision's reason shows that run (its command and exit code) as evidence for the decision.
+
 ### Letting agents read earlier records
 
 1. In the second brain window, under **터미널 연결**, turn on *이 프로젝트의 브레인 읽기 허용* (off by default, per project).
