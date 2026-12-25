@@ -439,6 +439,9 @@ public final class SnapCoordinator {
         try store.db.run("UPDATE snapshots SET status = ?, verified_at = ?, error = ? WHERE snap_id = ?",
                          [.text(status.rawValue), allGood ? .text(ISOTime.string(now())) : .null,
                           conflicts.isEmpty ? .null : .text(conflicts.joined(separator: "\n")), .text(snapId)])
+        // The ontology's definitions sit next to the wiki they describe (schema.yaml, rules.yaml). They are written
+        // once there is a verified snapshot, never before: a brain that only shows session status holds no documents.
+        if allGood { try? Ontology.publishFiles(brain: brain) }
         return SnapResult(status: status, snapId: snapId, genDir: genDir, handoff: genDir.appendingPathComponent("handoff.md"),
                           generationOnly: generationOnly, conflicts: conflicts)
     }

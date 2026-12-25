@@ -3004,6 +3004,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         try store.insert(e)
         return e
     }
+    #expect(!FileManager.default.fileExists(atPath: f.brain.appendingPathComponent("ontology").path))   // nothing before a snap
     // Claude, started by an orchestrator: a decision, a task, two edits of one file.
     try record(.claude, "MOCK_one", .promptSubmitted, ["text": "[결정 store] 개발용 예시(MOCK) JSON 파일에 저장 이유: 의존성 없음\n[할일 sort] 정렬 옵션 추가\n[할일 doc] 문서 보강"],
                keys: ["paseo_id": "MOCK-orchestrator"])
@@ -3015,6 +3016,10 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     try record(.codex, "MOCK_two", .toolCompleted, ["tool_name": "apply_patch", "files": real + "/todo.py"])
     try record(.codex, "MOCK_two", .promptSubmitted, ["text": "배포는 금요일에 하기로 했어요. 이유는 주말 전에 확인하기 위해서입니다."])
     #expect(try snap.snap(projectId: project).status == .verified)
+
+    // The definitions appear with the first verified snapshot (a brain without one holds no documents).
+    #expect(try String(contentsOf: f.brain.appendingPathComponent("ontology/schema.yaml"), encoding: .utf8) == Ontology.schemaYAML)
+    #expect(FileManager.default.fileExists(atPath: f.brain.appendingPathComponent("ontology/rules.yaml").path))
 
     let graph = try snap.ontology(project: scope, policy: Policy(projects: [scope]))
     #expect(graph.validate().isEmpty)
