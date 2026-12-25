@@ -3029,14 +3029,14 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     }
     for type in Ontology.ObjectType.allCases {
         let info = Ontology.info(type)
-        #expect(!info.meaning.isEmpty && !info.properties.isEmpty && !info.actions.isEmpty)
+        #expect(!info.name.isEmpty && !info.meaning.isEmpty && !info.properties.isEmpty && !info.actions.isEmpty)
     }
     #expect(Set(Ontology.rules.map(\.id)).count == Ontology.rules.count && Ontology.rules.count == 6)
     // Relation types the brief names but nothing produces are named as not recorded, not as relations.
     #expect(Ontology.notRecordedYet.allSatisfy { Ontology.RelationType(rawValue: $0) == nil })
 
     let schema = Ontology.schemaYAML, rules = Ontology.rulesYAML
-    #expect(schema.contains("version: 1\nobjects:\n  project:\n") && schema.contains("\nrelations:\n  belongs_to:\n"))
+    #expect(schema.contains("version: 1\nobjects:\n  project:\n    name: \"프로젝트\"\n") && schema.contains("\nrelations:\n  belongs_to:\n    name: \"속한다\"\n"))
     #expect(schema.contains("      - [session, project]\n") && schema.contains("\nnot_recorded_yet: [uses, depends_on, contradicts, related_to]\n"))
     #expect(rules.contains("  - id: endpoints_exist\n") && rules.contains("  - id: unconfirmed_to_review\n"))
     #expect(!schema.contains("\t") && !rules.contains("\t"))             // YAML indents with spaces only

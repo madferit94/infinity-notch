@@ -176,6 +176,13 @@ extension Delegate {
         let copied = board.string(forType: .string) ?? ""
         try require(copied.contains("context questions") && copied.contains("context search") && copied.contains(card.session.projectId))
         try await capture("brain-terminal.png")
+        // The ontology page: the same records as objects and relations, with every rule holding.
+        try await pressWhenEnabled("home-ontology")
+        try await wait("ontology page") { home.ontologyOpen && home.ontology != nil }
+        guard let graph = home.ontology else { throw NSError(domain: "ontology page without a graph", code: 1) }
+        try require(graph.validate().isEmpty && (graph.counts.objects["decision"] ?? 0) > 0 && (graph.counts.objects["session"] ?? 0) > 0)
+        try require((graph.counts.relations["references"] ?? 0) > 0 && graph.relations.allSatisfy { $0.status == "review" || !$0.evidence.isEmpty })
+        try await capture("brain-ontology.png")
         try await pressWhenEnabled("home-review")
         try await pressWhenEnabled("copy-review-" + question.id)
         guard let command = board.string(forType: .string), command.contains(question.id),

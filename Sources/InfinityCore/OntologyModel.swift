@@ -17,6 +17,8 @@ public enum Ontology {
     }
 
     public struct ObjectInfo: Sendable {
+        /// What the app calls it on screen.
+        public let name: String
         public let meaning: String
         public let properties: [String]
         /// What a person can do with such an object in the app. Nothing here runs by itself.
@@ -24,6 +26,8 @@ public enum Ontology {
     }
 
     public struct RelationInfo: Sendable {
+        /// What the app calls it on screen.
+        public let name: String
         public let meaning: String
         public let allowed: [Pair]
     }
@@ -38,19 +42,19 @@ public enum Ontology {
 
     public static func info(_ type: ObjectType) -> ObjectInfo {
         switch type {
-        case .project: return .init(meaning: "수집을 허용한 폴더 하나", properties: ["name", "path"],
+        case .project: return .init(name: "프로젝트", meaning: "수집을 허용한 폴더 하나", properties: ["name", "path"],
                                     actions: ["스냅(프로젝트 전체)", "내보내기", "브레인 읽기 허용·철회", "연결 끊기"])
-        case .agent: return .init(meaning: "세션을 실행한 에이전트(공급자) 또는 그것을 띄운 조율 도구", properties: ["provider"],
+        case .agent: return .init(name: "에이전트", meaning: "세션을 실행한 에이전트(공급자) 또는 그것을 띄운 조율 도구", properties: ["provider"],
                                   actions: ["훅 설치·제거"])
-        case .session: return .init(meaning: "에이전트의 대화 한 번", properties: ["agent", "from", "to", "requests", "tools", "failures"],
+        case .session: return .init(name: "세션", meaning: "에이전트의 대화 한 번", properties: ["agent", "from", "to", "requests", "tools", "failures"],
                                     actions: ["스냅", "인계 명령 복사", "목록에서 삭제(숨김)"])
-        case .task: return .init(meaning: "표식으로 남긴 할 일", properties: ["key", "statement", "status"],
+        case .task: return .init(name: "할 일", meaning: "표식으로 남긴 할 일", properties: ["key", "statement", "status"],
                                  actions: ["[완료 키]로 닫기"])
-        case .decision: return .init(meaning: "이유와 함께 남긴 결정, 또는 검토를 기다리는 결정 후보",
+        case .decision: return .init(name: "결정", meaning: "이유와 함께 남긴 결정, 또는 검토를 기다리는 결정 후보",
                                      properties: ["key", "statement", "reason", "status", "pending_reason", "superseded_by"],
                                      actions: ["같은 키로 다시 말해 바꾸기", "후보를 확정 문구로 확정"])
-        case .artifact: return .init(meaning: "편집 도구로 바뀐 파일", properties: ["path", "changes", "outside_project"], actions: ["관계 그래프에서 바꾼 세션 보기"])
-        case .evidence: return .init(meaning: "관계의 근거가 되는 원본 기록 한 건", properties: ["kind", "at", "session", "exit_code"],
+        case .artifact: return .init(name: "바뀐 파일", meaning: "편집 도구로 바뀐 파일", properties: ["path", "changes", "outside_project"], actions: ["관계 그래프에서 바꾼 세션 보기"])
+        case .evidence: return .init(name: "근거 기록", meaning: "관계의 근거가 되는 원본 기록 한 건", properties: ["kind", "at", "session", "exit_code"],
                                      actions: ["원문 보기"])
         }
     }
@@ -58,14 +62,14 @@ public enum Ontology {
     public static func info(_ type: RelationType) -> RelationInfo {
         func pairs(_ list: [(ObjectType, ObjectType)]) -> [Pair] { list.map { Pair(from: $0.0, to: $0.1) } }
         switch type {
-        case .belongsTo: return .init(meaning: "~에 속한다", allowed: pairs([(.session, .project), (.task, .project), (.decision, .project),
+        case .belongsTo: return .init(name: "속한다", meaning: "~에 속한다", allowed: pairs([(.session, .project), (.task, .project), (.decision, .project),
                                                                         (.artifact, .project), (.evidence, .session)]))
-        case .performs: return .init(meaning: "~를 수행했다", allowed: pairs([(.agent, .session)]))
-        case .produces: return .init(meaning: "~를 만들거나 바꿨다", allowed: pairs([(.session, .artifact)]))
-        case .references: return .init(meaning: "~를 근거로 든다", allowed: pairs([(.decision, .evidence), (.task, .evidence)]))
-        case .validates: return .init(meaning: "~를 뒷받침한다(종료 코드 0으로 끝난 실행)", allowed: pairs([(.evidence, .decision)]))
-        case .supersedes: return .init(meaning: "~를 대체했다", allowed: pairs([(.decision, .decision)]))
-        case .delegatedTo: return .init(meaning: "~에게 일을 맡겼다(조율 도구가 띄운 세션)", allowed: pairs([(.agent, .session)]))
+        case .performs: return .init(name: "수행했다", meaning: "~를 수행했다", allowed: pairs([(.agent, .session)]))
+        case .produces: return .init(name: "만들거나 바꿨다", meaning: "~를 만들거나 바꿨다", allowed: pairs([(.session, .artifact)]))
+        case .references: return .init(name: "근거로 든다", meaning: "~를 근거로 든다", allowed: pairs([(.decision, .evidence), (.task, .evidence)]))
+        case .validates: return .init(name: "뒷받침한다", meaning: "~를 뒷받침한다(종료 코드 0으로 끝난 실행)", allowed: pairs([(.evidence, .decision)]))
+        case .supersedes: return .init(name: "대체했다", meaning: "~를 대체했다", allowed: pairs([(.decision, .decision)]))
+        case .delegatedTo: return .init(name: "일을 맡겼다", meaning: "~에게 일을 맡겼다(조율 도구가 띄운 세션)", allowed: pairs([(.agent, .session)]))
         }
     }
 
@@ -82,7 +86,7 @@ public enum Ontology {
 
     // MARK: files (InfinityBrain/ontology/)
 
-    static let fileNote = "# Infinity Notch가 쓰는 파일입니다. 스냅이 검증될 때 다시 씁니다(여기서 고쳐도 반영되지 않습니다).\n"
+    static let fileNote = "# Infinity Notch가 쓰는 파일입니다. 앱이 다시 쓰므로 여기서 고쳐도 반영되지 않습니다.\n"
 
     static func quoted(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
@@ -93,13 +97,13 @@ public enum Ontology {
         s += "version: \(version)\nobjects:\n"
         for type in ObjectType.allCases {
             let i = info(type)
-            s += "  \(type.rawValue):\n    meaning: \(quoted(i.meaning))\n    properties: [\(i.properties.joined(separator: ", "))]\n    actions:\n"
+            s += "  \(type.rawValue):\n    name: \(quoted(i.name))\n    meaning: \(quoted(i.meaning))\n    properties: [\(i.properties.joined(separator: ", "))]\n    actions:\n"
             for action in i.actions { s += "      - \(quoted(action))\n" }
         }
         s += "relations:\n"
         for type in RelationType.allCases {
             let i = info(type)
-            s += "  \(type.rawValue):\n    meaning: \(quoted(i.meaning))\n    allowed:\n"
+            s += "  \(type.rawValue):\n    name: \(quoted(i.name))\n    meaning: \(quoted(i.meaning))\n    allowed:\n"
             for pair in i.allowed { s += "      - [\(pair.from.rawValue), \(pair.to.rawValue)]\n" }
         }
         s += "# 지시서의 초기 관계 유형 중 아직 기록하지 않는 것(지원하는 것처럼 표시하지 않음)\n"
@@ -348,9 +352,14 @@ public extension SnapCoordinator {
     /// show; a terminal or an agent must first pass `Policy.terminalScope` (read permission), as the CLI and the
     /// MCP server do.
     func ontology(project: Policy.Project, policy: Policy) throws -> OntologyGraph {
-        let result = try context(project: project, policy: policy)
+        try ontology(from: context(project: project, policy: policy), project: project, policy: policy)
+    }
+
+    /// The same graph from a context result that was already read for this project and policy (a page that shows
+    /// decisions has one), and from session digests if those were already counted too.
+    func ontology(from result: ContextResult, project: Policy.Project, policy: Policy, digests known: [SessionDigest]? = nil) throws -> OntologyGraph {
         let permits = { (session: String) in policy.permits(session: session, in: project) }
-        let digests = SessionDigest.digests(try store.verifiedEvents(project: result.project).filter { permits($0.event.sessionKey) })
+        let digests = try known ?? SessionDigest.digests(store.verifiedEvents(project: result.project).filter { permits($0.event.sessionKey) })
         let files = try store.fileHistory(project: result.project).compactMap { file -> FileHistory? in
             let changes = file.changes.filter { permits($0.policySession) }
             return changes.isEmpty ? nil : FileHistory(path: file.path, changes: changes)

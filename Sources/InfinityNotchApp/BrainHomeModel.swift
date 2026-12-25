@@ -18,6 +18,10 @@ final class BrainHomeModel: ObservableObject {
     @Published private(set) var localExample: String?
     @Published private(set) var receipts: [String] = []
     @Published var terminal = false
+    /// The ontology page is open.
+    @Published var ontologyOpen = false
+    /// Objects and relations of the open project, from the same permitted, verified records as the rest of the page.
+    @Published private(set) var ontology: OntologyGraph?
     @Published var note = ""
     private var revision = 0
     private(set) var pageRevision = 0
@@ -33,9 +37,9 @@ final class BrainHomeModel: ObservableObject {
         pageRevision += 1
         let ticket = pageRevision, desired = preferred ?? root ?? lastRequestedRoot
         lastRequestedRoot = desired
-        if preferred != nil && preferred != root { selected = nil; stone = nil; terminal = false; reviewing = false; searchText = "" }
+        if preferred != nil && preferred != root { selected = nil; stone = nil; terminal = false; ontologyOpen = false; reviewing = false; searchText = "" }
         records = nil
-        page = nil; questions = []; sessions = []; source = nil; receipts = []; note = ""
+        page = nil; questions = []; sessions = []; ontology = nil; source = nil; receipts = []; note = ""
         panel.withStorage { [weak self] engine in
             let disk = Result { try Policy.current(at: engine.paths.policy) }
             do {
@@ -52,6 +56,8 @@ final class BrainHomeModel: ObservableObject {
                    let recorded = try? store.verifiedEvents(project: ProjectIdentity.projectId(root: scope.root)) {
                     sessions = SessionDigest.digests(recorded.filter { policy.permits(session: $0.event.sessionKey, in: scope) })
                 }
+                var graph: OntologyGraph?
+                if let scope, let result { graph = try? engine.coordinator?.ontology(from: result, project: scope, policy: policy, digests: sessions) }
                 DispatchQueue.main.async {
                     guard let self, self.pageRevision == ticket else { return }
                     self.displayedDiskPolicy = diskPolicy
@@ -60,6 +66,7 @@ final class BrainHomeModel: ObservableObject {
                     if self.root != scope?.root || scope?.textMode != .scanned { self.searchText = ""; self.reviewing = false }
                     self.policy = policy; self.root = scope?.root; self.page = result; self.questions = questions
                     self.sessions = sessions
+                    self.ontology = graph
                     if self.entry == nil { self.selected = nil }
                     if let stone = self.stone, self.selected == nil, scope?.root == desired { self.showStone(stone) }
                     else if scope?.root != desired { self.stone = nil }
@@ -82,7 +89,7 @@ final class BrainHomeModel: ObservableObject {
 
     func choose(_ id: String?, reviewing: Bool = false) {
         revision += 1
-        self.reviewing = reviewing; selected = id; source = nil; terminal = false; stone = nil; records = nil; note = ""
+        self.reviewing = reviewing; selected = id; source = nil; terminal = false; ontologyOpen = false; stone = nil; records = nil; note = ""
     }
     func showStone(_ value: Stone) {
         guard page != nil else { return }
@@ -181,6 +188,11 @@ final class BrainHomeModel: ObservableObject {
               FileManager.default.isExecutableFile(atPath: helper.path) else { note = "조회 도구를 확인하세요."; return }
         board.clearContents()
         note = board.setString(make(helper.path, ProjectIdentity.projectId(root: scope.root)), forType: .string) ? "현재 터미널 대화에 붙여 넣으세요." : "복사 실패"
+    }
+    func openOntologyFiles() {
+        let folder = RuntimePaths().brain.appendingPathComponent("ontology")
+        if FileManager.default.fileExists(atPath: folder.path) { NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent("schema.yaml")]) }
+        else { note = "정의 파일은 첫 스냅이 검증된 뒤에 생깁니다." }
     }
     func openFiles() { NSWorkspace.shared.activateFileViewerSelecting([RuntimePaths().brain.appendingPathComponent("wiki")]) }
 }

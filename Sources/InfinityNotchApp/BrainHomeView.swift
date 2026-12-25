@@ -67,6 +67,8 @@ struct BrainHomeView: View {
                 Button { home.choose(nil, reviewing: true) } label: { Label("검토 질문", systemImage: "text.bubble") }
                     .disabled(home.scope?.textMode != .scanned || home.page == nil)
                     .accessibilityIdentifier("home-review").padding(.bottom, 12)
+                Button { home.choose(nil); home.ontologyOpen = true } label: { Label("온톨로지", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .disabled(home.scope == nil || home.page == nil).accessibilityIdentifier("home-ontology").padding(.bottom, 12)
                 Button { home.choose(nil); home.terminal = true } label: { Label("터미널 연결", systemImage: "terminal") }
                     .disabled(home.scope == nil || home.page == nil).padding(.bottom, 12)
                 Button { home.openFiles() } label: { Label("위키 폴더 보기", systemImage: "folder") }
@@ -74,14 +76,14 @@ struct BrainHomeView: View {
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 9) {
-                    if let root = home.root, home.terminal || home.reviewing || home.stone != nil || home.entry != nil {
+                    if let root = home.root, home.terminal || home.ontologyOpen || home.reviewing || home.stone != nil || home.entry != nil {
                         Button(title(root)) { home.choose(nil) }
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(secondaryInk)
                     }
-                    Text(home.terminal ? "터미널 연결" : home.stone?.roleTitle ?? (home.entry != nil ? "기록 상세" : home.reviewing ? "검토 질문" : "프로젝트 홈")).foregroundStyle(secondaryInk)
+                    Text(home.terminal ? "터미널 연결" : home.ontologyOpen ? "온톨로지" : home.stone?.roleTitle ?? (home.entry != nil ? "기록 상세" : home.reviewing ? "검토 질문" : "프로젝트 홈")).foregroundStyle(secondaryInk)
                     Spacer()
                     if let scope = home.scope, scope.textMode == .scanned,
-                       !home.terminal, !home.reviewing, home.stone == nil, home.entry == nil {
+                       !home.terminal, !home.ontologyOpen, !home.reviewing, home.stone == nil, home.entry == nil {
                         HStack(spacing: 6) {
                             Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                                 .keyboardShortcut("f").accessibilityLabel("프로젝트 검색")
@@ -116,6 +118,7 @@ struct BrainHomeView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 19) {
                             if home.terminal, let scope = home.scope { terminal(scope) }
+                            else if home.ontologyOpen { ontologyPage }
                             else if let entry = home.entry { detail(entry) }
                             else if home.reviewing, home.scope?.textMode == .scanned { reviewPage }
                             else if let stone = home.stone, let scope = home.scope { stonePage(stone, scope) }
@@ -419,6 +422,67 @@ struct BrainHomeView: View {
                 Text(citation.excerpt.isEmpty ? "저장된 본문 없음" : citation.excerpt).lineLimit(2).foregroundStyle(secondaryInk)
             }
         }.padding(13).background(card)
+    }
+
+    /// What kinds of things this project's brain holds, how they are related, and whether the rules hold.
+    @ViewBuilder private var ontologyPage: some View {
+        Text("온톨로지").font(.system(size: 30, weight: .semibold))
+        Text("이 프로젝트의 검증된 스냅이 담고 있는 것과 그 사이의 관계입니다. 기록된 관계는 모두 근거 기록을 가리킵니다.")
+            .foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+        if let graph = home.ontology {
+            let counts = graph.counts, violations = graph.validate(), waiting = graph.objects.filter(\.review)
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Label("객체 \(graph.objects.count)개", systemImage: "square.on.circle").font(.headline).padding(.bottom, 2)
+                    ForEach(Ontology.ObjectType.allCases, id: \.self) { type in
+                        ontologyRow(Ontology.info(type).name, counts.objects[type.rawValue] ?? 0, Ontology.info(type).meaning)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 9) {
+                    Label("관계 \(graph.relations.count)개", systemImage: "arrow.triangle.branch").font(.headline).padding(.bottom, 2)
+                    ForEach(Ontology.RelationType.allCases, id: \.self) { type in
+                        ontologyRow(Ontology.info(type).name, counts.relations[type.rawValue] ?? 0,
+                                    Ontology.info(type).allowed.map { Ontology.info($0.from).name + " → " + Ontology.info($0.to).name }.joined(separator: ", "))
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.accessibilityIdentifier("ontology-counts")
+            VStack(alignment: .leading, spacing: 8) {
+                Label(violations.isEmpty ? "규칙 \(Ontology.rules.count)개 모두 통과" : "규칙 위반 \(violations.count)건",
+                      systemImage: violations.isEmpty ? "checkmark.seal" : "exclamationmark.triangle")
+                    .font(.headline).foregroundStyle(violations.isEmpty ? cyan : gold).accessibilityIdentifier("ontology-rules")
+                ForEach(Array(violations.enumerated()), id: \.offset) { _, violation in
+                    Text(violation.rule + " · " + violation.subject + " · " + violation.message).font(.callout).foregroundStyle(secondaryInk)
+                }
+                ForEach(Ontology.rules, id: \.id) { rule in Text("· " + rule.text).font(.callout).foregroundStyle(secondaryInk) }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Label("확인을 기다리는 항목 \(waiting.count)개", systemImage: "hourglass").font(.headline)
+                if waiting.isEmpty { Text("모두 확인된 기록입니다.").foregroundStyle(secondaryInk) }
+                ForEach(waiting, id: \.id) { object in
+                    // "decision/v_…" and "task/t_…" carry the id of the entry the detail page shows.
+                    Button { home.choose(String(object.id.drop { $0 != "/" }.dropFirst())) } label: {
+                        HStack(spacing: 8) {
+                            Text(Ontology.ObjectType(rawValue: object.type).map { Ontology.info($0).name } ?? object.type).font(.caption).foregroundStyle(secondaryInk)
+                            Text(object.label).lineLimit(1)
+                            Spacer(); Image(systemName: "chevron.right").foregroundStyle(secondaryInk)
+                        }.padding(.vertical, 6).contentShape(Rectangle())
+                            .overlay(alignment: .bottom) { Rectangle().fill(edge).frame(height: 1) }
+                    }.accessibilityIdentifier("ontology-review-" + object.id)
+                }
+            }
+            Button { home.openOntologyFiles() } label: { Label("정의 파일 보기 (schema.yaml · rules.yaml)", systemImage: "doc.text") }
+                .buttonStyle(.bordered)
+        } else if home.note.isEmpty { ProgressView().controlSize(.small) }
+    }
+
+    private func ontologyRow(_ name: String, _ count: Int, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).frame(width: 150, alignment: .leading)
+            Text(String(count)).font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(count == 0 ? secondaryInk : .white)
+                .frame(width: 34, alignment: .trailing)
+            Text(detail).font(.caption).foregroundStyle(secondaryInk).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+        }.padding(.vertical, 4).overlay(alignment: .bottom) { Rectangle().fill(edge).frame(height: 1) }
     }
 
     private func terminal(_ scope: Policy.Project) -> some View {

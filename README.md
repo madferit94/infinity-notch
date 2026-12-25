@@ -150,8 +150,8 @@ may connect) and `rules.yaml` (six rules), readable without the app.
   source is not marked recorded; no success without a run record; a changed decision is kept and linked by
   "supersedes"; anything unconfirmed is marked for review
 
-`inotch ontology` in a project folder prints that project's object and relation counts, what waits for confirmation
-and the result of the rule check (`--json` for everything, `schema` and `rules` for the definitions). Relation types
+The **온톨로지** page of the second brain window shows a project's object and relation counts, the result of the rule
+check and what waits for confirmation. `inotch ontology` in a project folder prints the same (`--json` for everything, `schema` and `rules` for the definitions). Relation types
 the brief names but nothing records yet (uses, depends_on, contradicts, related_to) are listed in the schema as not
 recorded.
 
