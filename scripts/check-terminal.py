@@ -124,7 +124,8 @@ def main():
 
         preview = tool("erase", str(project))
         assert preview.returncode == 0 and "기록을 지울 프로젝트" in preview.stdout and "미리보기" in preview.stdout, preview
-        assert "스냅 1개 · 기록 6건 · 세션 1개 · 결정 1개 · 남은 작업 1개" in preview.stdout, preview
+        # The same counts as `status` above: the one task was claimed done, so none is left open.
+        assert "스냅 1개 · 기록 6건 · 세션 1개 · 결정 1개 · 남은 작업 0개" in preview.stdout, preview
         assert "휴지통으로 옮깁니다" in preview.stdout and "연결(허용·훅)은 그대로" in preview.stdout
         # The other project was saved while this one existed, so its generation's copy of the index names it.
         assert "다른 프로젝트의 지난 스냅 1개" in preview.stdout, preview

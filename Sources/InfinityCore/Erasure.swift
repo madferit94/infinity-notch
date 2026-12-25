@@ -227,7 +227,8 @@ extension SnapCoordinator {
             """)
         plan.snapshots = try count("SELECT count(*) AS n FROM snapshots WHERE project_id=?")
         plan.decisions = try count("SELECT count(*) AS n FROM decision_versions WHERE project_id=? AND kind='decision' AND status='current'")
-        plan.todos = try count("SELECT count(*) AS n FROM decision_versions WHERE project_id=? AND kind='todo' AND status!='done'")
+        // The same count as `inotch status` ("남은 작업"): open ones, not those done or claimed done.
+        plan.todos = try count("SELECT count(*) AS n FROM decision_versions WHERE project_id=? AND kind='todo' AND status='open'")
 
         let fm = FileManager.default
         var candidates: [String] = []
