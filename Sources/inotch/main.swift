@@ -138,7 +138,8 @@ case "connect":
                 rest.removeFirst()
                 let named = list.split(separator: ",").map { HookInstaller.Agent(rawValue: String($0)) }
                 guard !named.isEmpty, !named.contains(nil) else { throw CLIError.usage }
-                agents = named.compactMap { $0 }
+                agents = []
+                for agent in named.compactMap({ $0 }) where !agents.contains(agent) { agents.append(agent) }   // "claude,claude" is one
             } else if ["--text", "--metadata-only", "--auto-snap", "--yes"].contains(flag) { flags.insert(flag) } else { throw CLIError.usage }
         }
         guard !(flags.contains("--text") && flags.contains("--metadata-only")) else { throw CLIError.usage }
@@ -156,6 +157,9 @@ case "connect":
             if existing.excluded == true { print("  주의: 수집 제외 상태입니다. 앱 설정에서 \"허용\"으로 바꿔야 기록이 들어옵니다.") }
             if flags.contains("--text"), existing.textMode == .metadataOnly {
                 print("  본문 저장으로 넓히는 것은 터미널에서 하지 않습니다. 앱 설정의 \"범위·텍스트 변경…\"에서 바꾸세요.")
+            }
+            if flags.contains("--metadata-only"), existing.textMode == .scanned {
+                print("  저장 범위를 메타데이터만으로 좁힙니다(이제부터 요청·응답 문장을 저장하지 않음, 이미 저장된 기록은 그대로).")
             }
         } else {
             guard flags.contains("--text") || flags.contains("--metadata-only") else {
@@ -179,14 +183,30 @@ case "connect":
             print("\n여기까지는 미리보기입니다. 아무것도 쓰지 않았습니다. 그대로 적용하려면 같은 명령 끝에 --yes 를 붙이세요.")
             exit(0)
         }
-        let saved = try Policy.update(at: paths.policy) { policy in
-            policy.allow(root: root, metadataOnly: existing == nil && flags.contains("--metadata-only"))
-            if flags.contains("--auto-snap"), let i = policy.projects.firstIndex(where: { $0.root == root }) { policy.projects[i].autoSnap = true }
+        // Several files are written one after another. If a step fails, say exactly what was applied: running the
+        // same command again continues from there, and disconnect takes it all back.
+        var applied: [String] = []
+        let saved: Policy
+        do {
+            saved = try Policy.update(at: paths.policy) { policy in
+                // `allow` only ever narrows a project that is already listed.
+                policy.allow(root: root, metadataOnly: flags.contains("--metadata-only"))
+                if flags.contains("--auto-snap"), let i = policy.projects.firstIndex(where: { $0.root == root }) { policy.projects[i].autoSnap = true }
+            }
+            applied.append("프로젝트 허용")
+            if !FileManager.default.isExecutableFile(atPath: stable) {
+                try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
+            }
+            for plan in plans where !plan.alreadyInstalled {
+                try installer.apply(plan)
+                applied.append("\(plan.agent.title) 훅 설치")
+            }
+        } catch {
+            fputs("\n연결 도중 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr)
+            fputs("  여기까지 적용됨: " + (applied.isEmpty ? "없음" : applied.joined(separator: ", ")) + "\n", stderr)
+            fputs("  같은 명령을 다시 실행하면 이어서 적용합니다. 되돌리려면 inotch disconnect <폴더> --yes 를 쓰세요.\n", stderr)
+            exit(1)
         }
-        if !FileManager.default.isExecutableFile(atPath: stable) {
-            try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
-        }
-        for plan in plans where !plan.alreadyInstalled { try installer.apply(plan) }
         print("\n연결했습니다 · " + (saved.projects.first { $0.root == root }.map(describe) ?? root))
         print("남은 일")
         for agent in agents { print("  " + agent.trustStep) }
@@ -212,14 +232,33 @@ case "disconnect":
         print("연결을 끊을 프로젝트 · " + url.path)
         print("  허용 목록 · " + (listed ? "제거합니다" : "목록에 없습니다"))
         print("  훅 · " + (hooked.isEmpty ? "설치된 훅이 없습니다" : hooked.map(\.title).joined(separator: ", ") + " 훅을 제거합니다(다른 설정은 그대로)"))
+        for agent in HookInstaller.Agent.allCases where installer.unreadable(agent, project: url.path) {
+            print("  주의: \(agent.title) 설정 파일(\(agent.relativePath))을 읽을 수 없어 훅이 있는지 확인하지 못했습니다. 직접 열어 보세요.")
+        }
         print("  이미 저장된 위키·인계 문서·원장은 지우지 않습니다.")
         guard listed || !hooked.isEmpty else { exit(1) }
         guard args.count == 3 else {
             print("\n여기까지는 미리보기입니다. 아무것도 바꾸지 않았습니다. 그대로 적용하려면 같은 명령 끝에 --yes 를 붙이세요.")
             exit(0)
         }
-        for agent in hooked { try installer.remove(agent, project: url.path) }
-        if listed { try Policy.update(at: paths.policy) { _ = $0.revoke(path: args[1]) } }
+        // Take the permission away first: from that moment nothing more is collected, even if a hook file cannot
+        // be cleaned up afterwards.
+        var applied: [String] = []
+        do {
+            if listed {
+                try Policy.update(at: paths.policy) { _ = $0.revoke(path: args[1]) }
+                applied.append("허용 제거(수집 중단)")
+            }
+            for agent in hooked {
+                try installer.remove(agent, project: url.path)
+                applied.append("\(agent.title) 훅 제거")
+            }
+        } catch {
+            fputs("\n연결 해제 도중 실패 · \((error as? HookInstaller.InstallError)?.explanation ?? error.localizedDescription)\n", stderr)
+            fputs("  여기까지 적용됨: " + (applied.isEmpty ? "없음" : applied.joined(separator: ", ")) + "\n", stderr)
+            fputs("  같은 명령을 다시 실행하면 남은 것을 이어서 정리합니다.\n", stderr)
+            exit(1)
+        }
         print("\n연결을 끊었습니다.")
     } catch CLIError.usage {
         fputs("inotch disconnect <폴더> [--yes]\n", stderr); exit(64)
@@ -427,7 +466,11 @@ case "status":
                 print("  마지막 스냅 \(clock.string(from: last)) · 검증된 스냅 \(status.snapshots)개")
                 if let slug = status.slug { print("  위키 " + paths.brain.appendingPathComponent("wiki/projects/\(slug).md").path) }
             } else {
-                print("  아직 스냅한 적이 없습니다" + (status.sessions == 0 ? " · 수신한 세션도 없습니다(inotch doctor로 확인)" : ""))
+                print(status.unverifiedSnapshots > 0 ? "  검증된 스냅이 아직 없습니다"
+                      : "  아직 스냅한 적이 없습니다" + (status.sessions == 0 ? " · 수신한 세션도 없습니다(inotch doctor로 확인)" : ""))
+            }
+            if status.unverifiedSnapshots > 0 {
+                print("  검증되지 않은 스냅 \(status.unverifiedSnapshots)개 · 위 숫자는 그 스냅까지 반영한 값입니다. 노치 패널에서 공개 보류나 저장 오류를 확인하세요.")
             }
         }
     } catch {

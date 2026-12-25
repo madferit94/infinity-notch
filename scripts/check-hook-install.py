@@ -109,6 +109,18 @@ def main():
     assert listed()[nfc(other.resolve())]["textMode"] == "metadata_only"
     only = tool("connect", str(other), "--agents", "nosuch")
     assert only.returncode == 64, only
+    # Naming an agent twice is one agent, not a second write to the same file.
+    twice = tool("connect", str(other), "--agents", "claude,claude", "--yes")
+    assert twice.returncode == 0 and twice.stdout.count("Claude Code 훅 ·") == 1, twice
+    # A project that stores text can be narrowed to metadata only from the terminal (never the other way round).
+    assert listed()[nfc(project.resolve())]["textMode"] == "scanned"
+    narrow = tool("connect", str(project), "--metadata-only")
+    assert narrow.returncode == 0 and "메타데이터만으로 좁힙니다" in narrow.stdout and "미리보기" in narrow.stdout, narrow
+    assert listed()[nfc(project.resolve())]["textMode"] == "scanned"                               # preview only
+    narrowed = tool("connect", str(project), "--metadata-only", "--yes")
+    assert narrowed.returncode == 0 and listed()[nfc(project.resolve())]["textMode"] == "metadata_only", narrowed
+    for agent in ["codex", "claude"]:
+        assert "제거 완료" in cli("remove", "--agent", agent, "--project", str(project))
     home = tool("connect", os.path.expanduser("~"), "--metadata-only", "--yes")
     assert home.returncode == 1 and "홈 폴더" in home.stderr, home
     # `inotch disconnect`: preview, then hooks and permission are removed and the user's own settings stay.
@@ -120,6 +132,29 @@ def main():
     assert not (other / ".codex").exists()
     assert json.loads((other / ".claude/settings.local.json").read_text()) == {"permissions": {"allow": ["Bash(ls)"]}}
     assert tool("disconnect", str(other), "--yes").returncode == 1                                  # nothing left to undo
+    # Half-way failure: the hook file cannot be rewritten (its folder is read-only), but the permission is already
+    # gone, so nothing more is collected; the message says what was applied, and a second run finishes the job.
+    third = root / "MOCK-third"
+    third.mkdir()
+    assert tool("connect", str(third), "--metadata-only", "--agents", "claude", "--yes").returncode == 0
+    settings = third / ".claude/settings.local.json"
+    (third / ".claude").chmod(0o555)
+    try:
+        stuck = tool("disconnect", str(third), "--yes")
+    finally:
+        (third / ".claude").chmod(0o755)
+    assert stuck.returncode == 1 and "여기까지 적용됨: 허용 제거(수집 중단)" in stuck.stderr, stuck
+    assert nfc(third.resolve()) not in listed() and "INOTCH_HOOK" in settings.read_text()
+    finish = tool("disconnect", str(third), "--yes")
+    assert finish.returncode == 0 and "Claude Code 훅을 제거합니다" in finish.stdout, finish
+    assert not settings.exists() or "INOTCH_HOOK" not in settings.read_text()
+    # A settings file nobody can parse: say that it could not be checked instead of "no hooks".
+    fourth = root / "MOCK-fourth"
+    (fourth / ".claude").mkdir(parents=True)
+    (fourth / ".claude/settings.local.json").write_text("{ not json")
+    assert tool("project", "add", str(fourth), "--metadata-only").returncode == 0
+    unsure = tool("disconnect", str(fourth))
+    assert unsure.returncode == 0 and "읽을 수 없어" in unsure.stdout, unsure
     print("합성 훅 입력(개발용 예시) · 임시 프로젝트에 Codex·Claude 훅 설치 → 설치된 명령 실행 → 스풀 2건(PASEO_AGENT_ID 연결, "
           "비밀값 마스킹) → 고정 연결이 사라지면 조용히 종료 → 제거 후 기존 설정 그대로 · 홈 폴더 설치 거부 · "
           "connect(미리보기는 아무것도 안 씀, 적용, 범위 안 넓힘) → disconnect")

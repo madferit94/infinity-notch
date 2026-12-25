@@ -7,6 +7,8 @@ public struct ProjectStatus: Equatable, Sendable {
     public let slug: String?
     public let decisions, candidates, openTodos, doneTodos, claimedTodos: Int
     public let sessions, snapshots: Int
+    /// Snapshots that were committed but did not verify (a publication is held back, or a write failed).
+    public let unverifiedSnapshots: Int
     /// Records that a snap could still turn into wiki lines.
     public let unsavedContent: Int
     public let lastSnap: Date?
@@ -16,12 +18,15 @@ public struct ProjectStatus: Equatable, Sendable {
         let policy = try Policy.current(at: paths.policy)
         let file = paths.brain.appendingPathComponent("memory.db")
         var info = stat()
-        let db = lstat(file.path, &info) == 0 ? try SQLiteDB(path: file.path, readOnly: true) : nil
+        let db: SQLiteDB?
+        if lstat(file.path, &info) == 0 { db = try SQLiteDB(path: file.path, readOnly: true) }
+        else if errno == ENOENT { db = nil }                       // nothing received yet
+        else { throw CocoaError(.fileReadNoPermission) }           // a ledger that cannot be looked at is not "empty"
         return try policy.projects.map { project in
             let id = ProjectIdentity.projectId(root: project.root)
             guard let db else {
                 return ProjectStatus(root: project.root, slug: nil, decisions: 0, candidates: 0, openTodos: 0, doneTodos: 0,
-                                     claimedTodos: 0, sessions: 0, snapshots: 0, unsavedContent: 0, lastSnap: nil)
+                                     claimedTodos: 0, sessions: 0, snapshots: 0, unverifiedSnapshots: 0, unsavedContent: 0, lastSnap: nil)
             }
             func count(_ sql: String) throws -> Int { Int(try db.query(sql, [.text(id)]).first?.int("n") ?? 0) }
             func versions(_ condition: String) throws -> Int {
@@ -37,8 +42,11 @@ public struct ProjectStatus: Equatable, Sendable {
                 openTodos: try versions("kind='todo' AND status='open'"),
                 doneTodos: try versions("kind='todo' AND status='done'"),
                 claimedTodos: try versions("kind='todo' AND status='done_claimed'"),
-                sessions: try count("SELECT count(*) AS n FROM sessions WHERE project_id=?"),
+                // Sessions with records. A status-only row (a Paseo agent seen before its own hooks reported) is
+                // not a second session.
+                sessions: try count("SELECT count(DISTINCT session_key) AS n FROM events WHERE project_id=?"),
                 snapshots: Int(snaps?.int("n") ?? 0),
+                unverifiedSnapshots: try count("SELECT count(*) AS n FROM snapshots WHERE project_id=? AND status!='verified'"),
                 unsavedContent: try count("""
                     SELECT count(*) AS n FROM events e JOIN sessions s ON s.session_key=e.session_key
                     WHERE e.project_id=? AND e.seq > s.last_snapped_seq

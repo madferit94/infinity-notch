@@ -2855,6 +2855,13 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(seen.files.count == 1 && seen.files[0]["path"] as? String == "todo.py")
     #expect(((seen.files[0]["changes"] as? [[String: Any]])?.first?["tool"] as? String) == "Edit")
 
+    // A project that stores no text any more shows what was counted, not what was asked (older records still hold it).
+    var counted = scope
+    counted.textMode = .metadataOnly
+    try Policy(projects: [counted]).save(to: paths.policy)
+    seen = try activity()
+    #expect(seen.sessions.count == 1 && seen.sessions[0]["first_request"] == nil && seen.sessions[0]["requests"] as? Int == 1)
+
     try allow(deny: ["codex:MOCK_local"])                                // denied by its policy name
     seen = try activity()
     #expect(seen.sessions.isEmpty && seen.files.isEmpty)
@@ -2900,6 +2907,15 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let a = try event(folder.path.precomposedStringWithCanonicalMapping), b = try event(folder.path.decomposedStringWithCanonicalMapping)
     #expect(a.projectId == b.projectId && a.projectId == ProjectIdentity.projectId(root: root))
     #expect(Array(a.projectRoot.unicodeScalars) == Array(b.projectRoot.unicodeScalars))
+
+    // A page written under the older, decomposed name is still seen as taken: a second project with the same folder
+    // name gets its own page instead of overwriting it.
+    let pages = f.brain.appendingPathComponent("wiki/projects")
+    try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
+    try Data("개발용 예시(MOCK)".utf8).write(to: pages.appendingPathComponent("프로젝트".decomposedStringWithCanonicalMapping + ".md"))
+    let slug = try f.snap.allocateSlug(root: "/MOCK/other/프로젝트")
+    #expect(slug == "프로젝트-2" && Array(slug.unicodeScalars) == Array("프로젝트-2".precomposedStringWithCanonicalMapping.unicodeScalars))
+    #expect(try f.snap.allocateSlug(root: "/MOCK/other/새 폴더") == "새-폴더")
 }
 
 @Test func projectStatusCountsWhatTheBrainHolds() throws {
@@ -2945,7 +2961,17 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(status.sessions == 2 && status.snapshots == 1 && status.lastSnap != nil && status.slug != nil)
     #expect(status.unsavedContent == 1)                              // the session end is not content
     #expect(status.summary == "결정 1 · 검토할 후보 1 · 남은 작업 1 (완료 1, 완료 주장 1) · 세션 2 · 저장 안 한 기록 1건")
-    #expect(all[1].sessions == 0 && all[1].slug == nil)
+    #expect(all[1].sessions == 0 && all[1].slug == nil && status.unverifiedSnapshots == 0)
+
+    // A row that only carries a status (an orchestrator's view of an agent, never in the ledger) is not a session.
+    try store.db.run("INSERT INTO sessions(session_key, agent_type, session_id, project_id, status) VALUES (?,?,?,?,?)",
+                     [.text("claude:MOCK_status_only"), .text("claude"), .text("MOCK_status_only"), .text(project), .text("running")])
+    // A snapshot that was committed but never verified is reported as such, not as "never snapped" or as verified.
+    try store.db.run("INSERT INTO snapshots(snap_id,project_id,kind,status,gen_dir,manifest_sha,created_at) VALUES (?,?,?,?,?,?,?)",
+                     [.text("s_MOCK_held"), .text(project), .text("quick"), .text("needs_attention"), .text("MOCK-held"), .text("-"),
+                      .text(ISOTime.string(Date()))])
+    let again = try ProjectStatus.load(paths: paths)[0]
+    #expect(again.sessions == 2 && again.snapshots == 1 && again.unverifiedSnapshots == 1)
 }
 
 @Test func ontologySchemaListsOnlyWhatIsRecorded() throws {
@@ -3023,6 +3049,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
 
     let graph = try snap.ontology(project: scope, policy: Policy(projects: [scope]))
     #expect(graph.validate().isEmpty)
+    // The schema names every property the builder writes (what schema.yaml says is what a reader gets).
+    for object in graph.objects {
+        let type = try #require(Ontology.ObjectType(rawValue: object.type))
+        #expect(Set(object.properties.keys).isSubset(of: Ontology.info(type).properties), "\(object.type): \(object.properties.keys.sorted())")
+    }
     let counts = graph.counts
     #expect(counts.objects["project"] == 1 && counts.objects["session"] == 2 && counts.objects["artifact"] == 1)
     #expect(counts.objects["agent"] == 3)                                   // Claude Code, Codex and the orchestrator
@@ -3085,6 +3116,41 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let counted = try snap.ontology(project: metadata, policy: Policy(projects: [metadata]))
     #expect(counted.validate().isEmpty && !counted.objects.contains { $0.type == "decision" || $0.type == "task" })
     #expect(counted.objects.contains { $0.id == file.id } && counted.counts.objects["session"] == 2)
+}
+
+@Test func ontologyEvidenceKeepsWhatALaterMentionKnows() throws {
+    // One record can be a session's first record and the run a decision cites. Whichever the builder meets first,
+    // the evidence must end up knowing the exit code, or the builder's own "validates" relation breaks a rule.
+    func citation(_ id: String, _ session: String, _ at: String) -> BrainCitation {
+        BrainCitation(id: id, agent: "Claude Code", session: session, sessionKey: "claude:" + session, timestamp: at, excerpt: "",
+                      verification: "observed", path: "snapshots/MOCK/raw/claude/\(session).jsonl", storedText: nil, line: 1, mock: true)
+    }
+    let run = citation("d_run", "MOCK_runner", "2026-01-01T00:00:01.000Z"), said = citation("d_said", "MOCK_runner", "2026-01-01T00:00:02.000Z")
+    let decision = BrainEntry(id: "v_MOCK", kind: "decision", title: "개발용 예시(MOCK) 테스트를 통과한 방식으로 간다", reason: "실행으로 확인",
+                              state: "current", citations: [said], supersededBy: nil,
+                              linkedRuns: [DecisionRunEvidence(declarations: ["d_said"], outcome: .exitedZero, exitCode: 0, citation: run),
+                                           DecisionRunEvidence(declarations: ["d_said"], outcome: .exitedNonzero, exitCode: 1,
+                                                               citation: citation("d_failed", "MOCK_runner", "2026-01-01T00:00:03.000Z"))],
+                              pendingReason: nil, topic: "approach")
+    let digest = SessionDigest(sessionKey: "claude:MOCK_runner", agent: "Claude Code", sessionId: "MOCK_runner", policySession: "claude:MOCK_runner",
+                               first: Date(timeIntervalSince1970: 1), last: Date(timeIntervalSince1970: 3), requests: 1, tools: 2, failures: 1,
+                               filesChanged: [], topic: nil, viaPaseo: false, mock: true, firstEvent: "d_run", paseoId: nil, paseoEvent: nil)
+    // The same run record is also a file change stored with a relative path, as a patch names its files.
+    let files = [FileHistory(path: "Sources/Old.swift", changes: [.init(deliveryId: "d_run", sessionKey: "claude:MOCK_runner", sessionId: "MOCK_runner",
+                                                                       tool: "apply_patch", agent: .claude, timestamp: Date(timeIntervalSince1970: 1), mock: true)])]
+    let graph = OntologyGraph.build(projectId: "p_mock", root: "/MOCK_Project", entries: [decision], files: files, digests: [digest])
+    #expect(graph.validate().isEmpty, "\(graph.validate())")
+    let evidence = try #require(graph.objects.first { $0.id == "evidence/d_run" })
+    #expect(evidence.properties["exit_code"] == "0" && evidence.properties["kind"] == "run" && evidence.label == "run")
+    #expect(graph.objects.filter { $0.id == "evidence/d_run" }.count == 1)
+    #expect(graph.relations.contains { $0.type == "validates" && $0.from == "evidence/d_run" && $0.to == "decision/v_MOCK" && $0.status == "recorded" })
+    #expect(!graph.relations.contains { $0.type == "validates" && $0.from == "evidence/d_failed" })      // a failed run validates nothing
+    // A path relative to the project is inside it.
+    let artifact = try #require(graph.objects.first { $0.type == "artifact" })
+    #expect(artifact.label == "Sources/Old.swift" && artifact.properties["outside_project"] == nil)
+    let outside = OntologyGraph.build(projectId: "p_mock", root: "/MOCK_Project", entries: [],
+                                      files: [FileHistory(path: "/MOCK_Elsewhere/a.md", changes: files[0].changes)], digests: [digest])
+    #expect(outside.objects.first { $0.type == "artifact" }?.properties["outside_project"] == "true")
 }
 
 @Test func ontologyValidationCatchesEachBrokenRule() {

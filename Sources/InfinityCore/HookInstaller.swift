@@ -253,6 +253,14 @@ public struct HookInstaller {
         try saveRecords(try loadRecords().filter { !($0.agent == agent && $0.path == file.path) })
     }
 
+    /// True when the project's settings file for this agent exists but cannot be read as settings, so nobody can say
+    /// whether it holds our hooks (the agent cannot read it either).
+    public func unreadable(_ agent: Agent, project: String) -> Bool {
+        guard let root = try? validatedProject(project), let file = try? target(agent, project: root),
+              FileManager.default.fileExists(atPath: file.path) else { return false }
+        return (try? Self.load(file)) == nil
+    }
+
     /// Whether the project file currently holds Infinity Notch groups (read-only).
     public func installed(_ agent: Agent, project: String) -> Bool {
         guard let root = try? validatedProject(project), let file = try? target(agent, project: root),

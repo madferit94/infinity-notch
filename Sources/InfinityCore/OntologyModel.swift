@@ -47,7 +47,7 @@ public enum Ontology {
         case .task: return .init(meaning: "표식으로 남긴 할 일", properties: ["key", "statement", "status"],
                                  actions: ["[완료 키]로 닫기"])
         case .decision: return .init(meaning: "이유와 함께 남긴 결정, 또는 검토를 기다리는 결정 후보",
-                                     properties: ["statement", "reason", "status", "pending_reason"],
+                                     properties: ["key", "statement", "reason", "status", "pending_reason", "superseded_by"],
                                      actions: ["같은 키로 다시 말해 바꾸기", "후보를 확정 문구로 확정"])
         case .artifact: return .init(meaning: "편집 도구로 바뀐 파일", properties: ["path", "changes", "outside_project"], actions: ["관계 그래프에서 바꾼 세션 보기"])
         case .evidence: return .init(meaning: "관계의 근거가 되는 원본 기록 한 건", properties: ["kind", "at", "session", "exit_code"],
@@ -82,7 +82,7 @@ public enum Ontology {
 
     // MARK: files (InfinityBrain/ontology/)
 
-    static let fileNote = "# Infinity Notch가 쓰는 파일입니다. 앱이 시작할 때 다시 씁니다(여기서 고쳐도 반영되지 않습니다).\n"
+    static let fileNote = "# Infinity Notch가 쓰는 파일입니다. 스냅이 검증될 때 다시 씁니다(여기서 고쳐도 반영되지 않습니다).\n"
 
     static func quoted(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
@@ -168,11 +168,23 @@ public struct OntologyGraph: Encodable, Equatable, Sendable {
             objects[id] = Object(id: id, type: type.rawValue, label: label, properties: properties, review: review)
             order.append(id)
         }
+        // One record can be evidence for several things (a session's first record that is also a cited run).
+        // The first mention must not hide what a later one knows: keep the more specific kind and the exit code.
+        let rank = ["session_record": 0, "statement": 1, "file_change": 2, "run": 3]
         func evidence(_ delivery: String, kind: String, at: String, session: String, exit: Int? = nil) -> String {
             let id = "evidence/" + delivery
             var properties = ["kind": kind, "at": at, "session": session]
             if let exit { properties["exit_code"] = String(exit) }
-            add(id, .evidence, kind, properties)
+            guard let known = objects[id] else {
+                add(id, .evidence, kind, properties)
+                return id
+            }
+            var merged = known.properties
+            if (rank[kind] ?? 0) > (rank[merged["kind"] ?? ""] ?? 0) { merged["kind"] = kind }
+            if let code = properties["exit_code"] { merged["exit_code"] = code }
+            if merged != known.properties {
+                objects[id] = Object(id: id, type: known.type, label: merged["kind"] ?? known.label, properties: merged, review: known.review)
+            }
             return id
         }
         func relate(_ type: Ontology.RelationType, _ from: String, _ to: String, _ evidence: [String], review: Bool = false) {
@@ -215,7 +227,8 @@ public struct OntologyGraph: Encodable, Equatable, Sendable {
             let artifact = "artifact/" + file.path
             var properties = ["path": FileHistory.display(file.path, root: root), "changes": String(file.changes.count)]
             // A session of this project may write elsewhere (an agent's own memory folder, a sibling checkout).
-            if !Renderer.isInside(file.path, root: root) { properties["outside_project"] = "true" }
+            // Only an absolute path can be outside: a patch names its files relative to the project.
+            if file.path.hasPrefix("/"), !Renderer.isInside(file.path, root: root) { properties["outside_project"] = "true" }
             add(artifact, .artifact, FileHistory.display(file.path, root: root), properties)
             var all: [String] = []
             for (session, changes) in Dictionary(grouping: file.changes, by: \.policySession).sorted(by: { $0.key < $1.key }) {
