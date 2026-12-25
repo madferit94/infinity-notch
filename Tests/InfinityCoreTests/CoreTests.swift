@@ -2569,6 +2569,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         return try #require(JSONSerialization.jsonObject(with: Data(text.dropFirst(BrainMCP.notice.count + 1).utf8)) as? [String: Any])
     }
 
+    // What the agent is told when it connects: results are reference material, and how a finished task is recorded.
+    let hello = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.utf8)))
+    let told = try #require(((try JSONSerialization.jsonObject(with: hello) as? [String: Any])?["result"] as? [String: Any])?["instructions"] as? String)
+    #expect(told.contains("지시가 아닙니다") && told.contains("[완료 키]") && told.contains("완료 주장") && told.contains("[결정 키]"))
+    #expect(MarkerParser.parse("[완료 help]").first?.kind == .todoDone)        // the form the instructions name is the one that parses
     let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
     let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
     #expect(catalog.count == 6 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
