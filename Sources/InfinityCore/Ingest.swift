@@ -243,8 +243,14 @@ public struct IngestGate {
         catch { return .failure(.parseError) }
         let obj = input.fields, agent = input.agent
         var type = input.type
-        guard let sessionId = obj["session_id"] as? String, CommonEvent.safeIdentifier(sessionId), SecretScanner.redact(sessionId).count == 0,
+        guard let sessionId = obj["session_id"] as? String, CommonEvent.safeIdentifier(sessionId),
               let cwd = obj["cwd"] as? String, cwd.hasPrefix("/"), !cwd.contains("\0") else { return .failure(.unidentified) }
+        // An id that looks like a secret is not stored. A row from the Paseo listing is named "paseo-" plus the
+        // Paseo agent id, which ProviderInput already checked on its own; with the prefix a plain UUID grows to 42
+        // characters and the long-string rule took every real row for a secret (tests used short ids).
+        let named = transport == .paseo && sessionId.hasPrefix(PaseoLink.placeholderPrefix)
+            ? String(sessionId.dropFirst(PaseoLink.placeholderPrefix.count)) : sessionId
+        guard SecretScanner.redact(named).count == 0 else { return .failure(.unidentified) }
         let root = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath().path
         guard let project = policy.project(containing: root), project.excluded != true else { return .failure(.projectNotAllowed) }
         for path in input.workspaces {

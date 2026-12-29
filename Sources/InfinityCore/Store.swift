@@ -73,6 +73,15 @@ public final class Store {
 
     public func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
 
+    /// After an erase: deleted rows are gone from every query, but their bytes stay readable inside the database
+    /// file and its write-ahead log until something overwrites them. Rebuilding the file drops those pages and the
+    /// log is emptied. Best effort: a reader holding the file open makes this wait and then give up, which leaves
+    /// the erase itself as it was. Returns whether the file was rebuilt.
+    @discardableResult
+    public func scrub() -> Bool {
+        locked { (try? db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")) != nil }
+    }
+
     private func migrate() throws {
         try db.exec("""
         CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);

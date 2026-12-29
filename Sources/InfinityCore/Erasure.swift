@@ -169,6 +169,7 @@ public extension SnapCoordinator {
             try hooks.fault?(.afterEraseCommit)
             var result = EraseResult(plan: plan)
             try finish(eraseId, into: &result)
+            store.scrub()
             return result
         }
     }

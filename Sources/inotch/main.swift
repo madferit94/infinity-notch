@@ -43,6 +43,23 @@ func describe(_ p: Policy.Project) -> String {
 
 enum CLIError: Error { case usage }
 
+/// A path as one shell word, for a command the person is told to type.
+func shellWord(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+/// The request file a waiting command leaves for the app. When the person presses Ctrl-C the file is taken back, so
+/// that the app does not act on a request nobody is waiting for. A signal handler may call only a few system
+/// functions, hence the C string and `unlink`.
+var pendingRequestPath: UnsafeMutablePointer<CChar>?
+func withdrawOnInterrupt(_ path: String) {
+    pendingRequestPath = strdup(path)
+    for number in [SIGINT, SIGTERM, SIGHUP] {
+        signal(number) { number in
+            if let path = pendingRequestPath { unlink(path) }
+            _exit(128 + number)
+        }
+    }
+}
+
 let usage = """
     inotch — Infinity Notch의 터미널 도구 (앱이 켜져 있어야 스냅·수신이 반영됩니다)
 
@@ -277,22 +294,34 @@ case "erase":
     do {
         guard (2...3).contains(args.count), !args[1].hasPrefix("--"), args.count == 2 || args[2] == "--yes" else { throw CLIError.usage }
         let url = URL(fileURLWithPath: args[1]).standardizedFileURL.resolvingSymlinksInPath()
-        // The folder as it is registered (a folder inside a registered project means that project), else as given:
-        // a project that was disconnected is no longer in the policy but its records are still there.
-        let root = (try? Policy.current(at: paths.policy))?.project(containing: url.path)?.root ?? url.path
         let ledger = paths.brain.appendingPathComponent("memory.db").path
         guard FileManager.default.fileExists(atPath: ledger) else { throw EraseError.unknownProject }
         let store = try Store(path: ledger, readOnly: true)
-        // The ledger says which project a folder is (it compares the path as text, whatever its spelling).
-        guard let id = try store.projectId(root: root) else { throw EraseError.unknownProject }
-        let plan = try SnapCoordinator(store: store, brain: paths.brain).erasePlan(projectId: id)
+        // The ledger says which project a folder is (it compares the path as text, whatever its spelling), and it
+        // is asked about the folder as typed first. Before 2026-12-30 the connected project containing the folder
+        // was taken instead, so erasing a disconnected folder inside a connected one erased the outer project.
+        let containing = (try? Policy.current(at: paths.policy))?.project(containing: url.path)?.root
+        guard let target = try SnapRequest.eraseTarget(typed: url.path, containing: containing, recorded: { try store.projectId(root: $0) }) else {
+            throw EraseError.unknownProject
+        }
+        let root = target.root
+        let plan = try SnapCoordinator(store: store, brain: paths.brain).erasePlan(projectId: target.id)
         print("기록을 지울 프로젝트 · " + root.precomposedStringWithCanonicalMapping)
         for line in plan.lines { print("  " + line) }
+        if !target.isTypedFolder {
+            print("\n입력한 폴더(\(url.path.precomposedStringWithCanonicalMapping))에는 따로 저장된 기록이 없습니다. 위에 보이는 것은 이 폴더를 포함한 프로젝트 전체의 기록입니다.")
+            guard args.count == 2 else {
+                fputs("아무것도 지우지 않았습니다. 프로젝트 전체를 지우려면 그 폴더를 그대로 적어 주세요: inotch erase \(shellWord(root)) --yes\n", stderr)
+                exit(64)
+            }
+        }
         guard args.count == 3 else {
-            print("\n여기까지는 미리보기입니다. 아무것도 지우지 않았습니다. 지우려면 같은 명령 끝에 --yes 를 붙이세요(앱이 켜져 있어야 합니다).")
+            print("\n여기까지는 미리보기입니다. 아무것도 지우지 않았습니다. 지우려면 " + (target.isTypedFolder ? "같은 명령 끝에 --yes 를 붙이세요" : "프로젝트 폴더를 그대로 적고 끝에 --yes 를 붙이세요") + "(앱이 켜져 있어야 합니다).")
             exit(0)
         }
         let request = try SnapRequest.submit(projectRoot: root, support: paths.support, kind: .erase)
+        // Ctrl-C while waiting takes the request back: the app must not erase after the person gave up.
+        withdrawOnInterrupt(request.requestPath(support: paths.support))
         guard let reply = request.awaitReply(support: paths.support, timeout: 60) else {
             request.cancel(support: paths.support)
             fputs("\n60초 안에 응답을 받지 못했습니다. Infinity Notch 앱이 켜져 있는지 확인하세요. "

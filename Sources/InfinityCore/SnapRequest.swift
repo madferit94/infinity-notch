@@ -102,6 +102,21 @@ public struct SnapRequest: Codable, Equatable, Sendable {
         try? FileManager.default.removeItem(at: requestURL(support))
     }
 
+    /// Where the waiting request lies, for a caller that must take it back from a signal handler.
+    public func requestPath(support: URL) -> String { requestURL(support).path }
+
+    /// Which recorded project `inotch erase <folder>` means. The ledger is asked about the folder exactly as typed
+    /// first: a project inside another connected project, or one that was disconnected, is still a project of its
+    /// own there. Only when the typed folder has no records does the connected project that contains it count, and
+    /// the caller must then not erase without showing that it is a different folder.
+    public static func eraseTarget(typed: String, containing: String?, recorded: (String) throws -> String?) rethrows
+        -> (root: String, id: String, isTypedFolder: Bool)? {
+        if let id = try recorded(typed) { return (typed, id, true) }
+        guard let containing, containing.precomposedStringWithCanonicalMapping != typed.precomposedStringWithCanonicalMapping,
+              let id = try recorded(containing) else { return nil }
+        return (containing, id, false)
+    }
+
     /// Polls for the reply. Nil when the app did not answer in time.
     public func awaitReply(support: URL, timeout: TimeInterval, poll: TimeInterval = 0.1) -> Reply? {
         let url = replyURL(support)

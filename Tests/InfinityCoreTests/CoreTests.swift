@@ -3804,3 +3804,65 @@ private struct TwoProjects {
         #expect(SecretScanner.redact(plain).count == 0, "\(plain) → \(SecretScanner.redact(plain).text)")
     }
 }
+
+@Test func aPaseoListingRowWithARealIdIsNotMistakenForASecret() throws {
+    let f = try Fixture(), root = f.dir.path, home = NSHomeDirectory()
+    let policy = Policy(projects: [.init(root: root)])
+    // The id shape Paseo really uses: a UUID. With the "paseo-" prefix it is 42 characters long.
+    let id = "11111111-2222-4333-8444-555555555555"
+    let list: [[String: Any]] = [["id": id, "provider": "codex/MOCK-model", "status": "running", "cwd": root,
+                                  "updatedAt": "2026-12-29T12:00:00.000Z", "title": "개발용 예시(MOCK)"]]
+    let result = try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: list), permits: Data("[]".utf8),
+                                        policy: policy, mock: true, home: home)
+    #expect(result.drops.isEmpty && result.events.count == 1)
+    let event = try #require(result.events.first)
+    #expect(event.sessionId == "paseo-" + id && event.providerKeys == ["paseo_id": id] && event.payload == ["observed_status": "running"])
+    // A hook's own session id that looks like a secret is still refused, with or without that prefix.
+    let gate = IngestGate(policy: policy)
+    for session in [String(repeating: "a1B2", count: 12), "paseo-" + String(repeating: "a1B2", count: 12)] {
+        let wire: [String: Any] = ["cwd": root, "session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "개발용 예시(MOCK)"]
+        #expect(gate.evaluate(agent: .claude, stdin: try JSONSerialization.data(withJSONObject: wire)) == .failure(.unidentified))
+    }
+}
+
+@Test func erasedTextDoesNotLingerInTheDatabaseFile() throws {
+    let t = try TwoProjects(), f = t.f
+    // Enough rows that the erased ones fill whole pages of their own.
+    for i in 0..<40 {
+        var e = t.first("개발용 예시(MOCK) CANARY_ERASED_\(i) " + String(repeating: "지울 글 ", count: 60), at: Double(10 + i))
+        e.providerKeys = ["prompt_id": "a\(i)"]
+        try f.store.insert(e)
+    }
+    try f.store.insert(t.second("개발용 예시(MOCK) CANARY_KEPT 남길 글", at: 100))
+    #expect(try f.snap.snap(projectId: t.a).status == .verified && f.snap.snap(projectId: t.b).status == .verified)
+    _ = try f.snap.erase(projectId: t.a)
+    let database = f.dir.appendingPathComponent("db").path
+    var bytes = Data()
+    for suffix in ["", "-wal"] where FileManager.default.fileExists(atPath: database + suffix) {
+        bytes.append(try Data(contentsOf: URL(fileURLWithPath: database + suffix)))
+    }
+    #expect(bytes.range(of: Data("CANARY_ERASED".utf8)) == nil)
+    #expect(bytes.range(of: Data("CANARY_KEPT".utf8)) != nil)
+    #expect(try t.rows("events", project: t.b) == 1)
+}
+
+@Test func eraseFromTheTerminalMeansTheFolderTyped() throws {
+    // The ledger knows two projects: an outer one and one inside it that was connected on its own.
+    let recorded = ["/MOCK/app": "p_outer", "/MOCK/app/tools": "p_inner"]
+    func target(_ typed: String, containing: String?, known: [String: String] = recorded) -> (root: String, id: String, isTypedFolder: Bool)? {
+        SnapRequest.eraseTarget(typed: typed, containing: containing) { known[$0] }
+    }
+    // The inner project was disconnected, so the policy names only the outer one. The typed folder still wins.
+    var found = try #require(target("/MOCK/app/tools", containing: "/MOCK/app"))
+    #expect(found.id == "p_inner" && found.root == "/MOCK/app/tools" && found.isTypedFolder)
+    // A plain folder inside a project has no records of its own: the project is shown, marked as a different folder.
+    found = try #require(target("/MOCK/app/src", containing: "/MOCK/app"))
+    #expect(found.id == "p_outer" && found.root == "/MOCK/app" && !found.isTypedFolder)
+    // The project's own folder, connected or not.
+    #expect(target("/MOCK/app", containing: "/MOCK/app")?.isTypedFolder == true)
+    #expect(target("/MOCK/app", containing: nil)?.id == "p_outer")
+    // Nothing recorded: the inner one only, or neither.
+    #expect(target("/MOCK/app/tools", containing: "/MOCK/app", known: ["/MOCK/app/tools": "p_inner"])?.id == "p_inner")
+    #expect(target("/MOCK/app/src", containing: "/MOCK/app", known: [:]) == nil)
+    #expect(target("/MOCK/elsewhere", containing: nil) == nil)
+}
