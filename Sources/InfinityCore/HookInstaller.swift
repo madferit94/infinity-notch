@@ -7,6 +7,9 @@ import Foundation
 /// Never writes user-level files (~/.codex, ~/.claude): a project at or above the home directory is refused.
 /// Existing settings and hooks are preserved; only groups carrying the Infinity Notch marker are added or removed.
 public struct HookInstaller {
+    /// Said wherever hooks are installed: the hook files sit inside the project folder and name a path of this Mac.
+    public static let commitNote = ".claude/settings.local.json 과 .codex/hooks.json 을 저장소에 커밋하지 않으려면 .gitignore를 확인하세요."
+
     public static let marker = "INOTCH_HOOK=infinity-notch"
 
     public enum Agent: String, CaseIterable, Codable, Sendable {

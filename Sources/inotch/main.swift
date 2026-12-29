@@ -43,6 +43,15 @@ func describe(_ p: Policy.Project) -> String {
 
 enum CLIError: Error { case usage }
 
+/// Said when a folder is added inside a folder that is already listed.
+func insideNote(_ outer: Policy.Project) -> String {
+    "이미 허용된 폴더 안의 폴더입니다 · 바깥 폴더(\(outer.root))의 설정보다 넓히지 않고 추가합니다(넓히는 것은 앱 설정에서)."
+}
+/// Said when a folder is taken out while a folder around it stays listed.
+func keptExcludedNote(inside: String) -> String {
+    "수집 제외로 바꿨습니다 · 바깥 폴더(\(inside))가 허용되어 있어, 이 폴더의 줄을 지우면 바깥 폴더의 설정으로 다시 수집됩니다. 그래서 줄은 \"수집 제외\"로 남겨 둡니다."
+}
+
 /// A path as one shell word, for a command the person is told to type.
 func shellWord(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
@@ -107,18 +116,23 @@ case "project":
             for p in policy.projects { print(describe(p)) }
         case ("add", 3...5) where args.dropFirst(3).allSatisfy({ ["--metadata-only", "--wiki-off"].contains($0) }):
             let root = try Policy.projectRoot(args[2])
-            var known = false
+            var known = false, outer: Policy.Project?
             let policy = try Policy.update(at: paths.policy) { policy in
                 known = policy.projects.contains { $0.root == root }
+                outer = known ? nil : policy.enclosing(root)
                 policy.allow(root: root, metadataOnly: args.contains("--metadata-only"), wikiOff: args.contains("--wiki-off"))
             }
             if known { print("이미 등록된 프로젝트 · 기존 설정 유지(완화는 앱 설정에서)") }
+            if let outer { print(insideNote(outer)) }
             if let project = policy.projects.first(where: { $0.root == root }) { print(describe(project)) }
         case ("remove", 3):
-            var removed = false
-            try Policy.update(at: paths.policy) { removed = $0.revoke(path: args[2]) }
-            guard removed else { fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1) }
-            print("허용 목록에서 제거 · " + args[2])
+            var outcome = Policy.Revocation.notListed
+            try Policy.update(at: paths.policy) { outcome = $0.revoke(path: args[2]) }
+            switch outcome {
+            case .notListed: fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1)
+            case .removed: print("허용 목록에서 제거 · " + args[2])
+            case .keptExcluded(let inside): print(keptExcludedNote(inside: inside))
+            }
         case ("auto-snap", 4) where ["on", "off"].contains(args[2]):
             // Only for a project that is already allowed: this never widens what is collected.
             let on = args[2] == "on"
@@ -189,7 +203,13 @@ case "connect":
                       """)
                 exit(64)
             }
-            print("  새로 허용합니다 · " + (flags.contains("--text") ? "마스킹한 텍스트 포함" : "메타데이터만") + " · 모든 세션")
+            // What `allow` will really save: a folder inside a listed folder starts no wider than that folder.
+            var preview = policy
+            let planned = preview.allow(root: root, metadataOnly: flags.contains("--metadata-only"))
+            if let outer = policy.enclosing(root) { print("  " + insideNote(outer)) }
+            print("  새로 허용합니다 · " + (planned.excluded == true ? "수집 제외 · " : "")
+                  + (planned.textMode == .scanned ? "마스킹한 텍스트 포함" : "메타데이터만")
+                  + " · " + (planned.mode == .allSessions ? "모든 세션" : "지정 세션") + (planned.wikiEnabled ? "" : " · 상태 보기만"))
         }
         if flags.contains("--auto-snap") { print("  자동 스냅을 켭니다(에이전트가 답을 마치면 스스로 저장)") }
         for plan in plans {
@@ -231,6 +251,7 @@ case "connect":
         print("\n연결했습니다 · " + (saved.projects.first { $0.root == root }.map(describe) ?? root))
         print("남은 일")
         for agent in agents { print("  " + agent.trustStep) }
+        print("  " + HookInstaller.commitNote)
         print("  이 폴더에서 새로 시작한 세션부터 노치에 나타납니다. 들어오는지는 inotch doctor 로 확인하세요.")
     } catch CLIError.usage {
         fputs("inotch connect <폴더> --text|--metadata-only [--agents claude,codex] [--auto-snap] [--yes]\n", stderr); exit(64)
@@ -247,11 +268,13 @@ case "disconnect":
         guard (2...3).contains(args.count), !args[1].hasPrefix("--"), args.count == 2 || args[2] == "--yes" else { throw CLIError.usage }
         let url = URL(fileURLWithPath: args[1]).standardizedFileURL.resolvingSymlinksInPath()
         let policy = try Policy.current(at: paths.policy)
-        let listed = policy.projects.contains { [args[1], url.path].contains($0.root) }
+        let line = policy.projects.first { [args[1], url.path].contains($0.root) }
+        let listed = line != nil, outer = line.flatMap { policy.enclosing($0.root) }
         let installer = HookInstaller(support: paths.support, helper: HookInstaller.stableHelperPath(support: paths.support))
         let hooked = HookInstaller.Agent.allCases.filter { installer.installed($0, project: url.path) }
         print("연결을 끊을 프로젝트 · " + url.path)
-        print("  허용 목록 · " + (listed ? "제거합니다" : "목록에 없습니다"))
+        print("  허용 목록 · " + (!listed ? "목록에 없습니다" : outer == nil ? "제거합니다"
+              : "\"수집 제외\"로 바꿉니다(바깥 폴더 \(outer!.root)가 허용되어 있어, 줄을 지우면 그 설정으로 다시 수집됩니다)"))
         print("  훅 · " + (hooked.isEmpty ? "설치된 훅이 없습니다" : hooked.map(\.title).joined(separator: ", ") + " 훅을 제거합니다(다른 설정은 그대로)"))
         for agent in HookInstaller.Agent.allCases where installer.unreadable(agent, project: url.path) {
             print("  주의: \(agent.title) 설정 파일(\(agent.relativePath))을 읽을 수 없어 훅이 있는지 확인하지 못했습니다. 직접 열어 보세요.")
@@ -267,8 +290,9 @@ case "disconnect":
         var applied: [String] = [], step = "허용 제거"
         do {
             if listed {
-                try Policy.update(at: paths.policy) { _ = $0.revoke(path: args[1]) }
-                applied.append("허용 제거(수집 중단)")
+                var outcome = Policy.Revocation.notListed
+                try Policy.update(at: paths.policy) { outcome = $0.revoke(path: args[1]) }
+                if case .keptExcluded = outcome { applied.append("수집 제외로 변경(수집 중단)") } else { applied.append("허용 제거(수집 중단)") }
             }
             for agent in hooked {
                 step = "\(agent.title) 훅 제거"
@@ -479,7 +503,7 @@ case "hooks":
                     try HookInstaller.refreshStableHelper(support: paths.support, pointingAt: executable)
                 }
                 if plan.alreadyInstalled { print("이미 설치됨 · 변경 없음") }
-                else { try installer.apply(plan); print("설치 완료 · " + agent.trustStep) }
+                else { try installer.apply(plan); print("설치 완료 · " + agent.trustStep); print(HookInstaller.commitNote) }
             }
         default:
             try installer.remove(agent, project: args[5]); print("\(agent.title) 훅 제거 완료")

@@ -8,9 +8,15 @@ public struct RuntimePaths {
     public var policy: URL { support.appendingPathComponent("policy.json") }
     public var spool: Spool { Spool(dir: support.appendingPathComponent("spool")) }
 
+    /// The bundle built for development and checks (scripts/bundle-app.sh). The installed app is not one: it keeps
+    /// its data in the person's own folders and offers no development examples.
+    public static var isDevelopmentBundle: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "INotchDevelopmentBundle") as? Bool) == true
+    }
+
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let devRoot = (Bundle.main.object(forInfoDictionaryKey: "INotchDevelopmentBundle") as? Bool) == true
+        let devRoot = Self.isDevelopmentBundle
             ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("dev-runtime") : nil
         support = environment["INOTCH_SUPPORT"].map { URL(fileURLWithPath: $0) }
             ?? devRoot?.appendingPathComponent("Support") ?? home.appendingPathComponent("Library/Application Support/InfinityNotch")

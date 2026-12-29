@@ -50,7 +50,7 @@ extension PanelModel {
         lines.append("")
         lines.append("훅은 이 프로젝트에서 새로 시작한 세션의 이벤트를 Infinity Notch로 보냅니다. 기존 대화는 읽지 않습니다.")
         lines.append("앱을 옮기면 훅은 아무것도 하지 않고 종료합니다(에이전트를 막지 않음).")
-        lines.append(".claude/settings.local.json 과 .codex/hooks.json 을 저장소에 커밋하지 않으려면 .gitignore를 확인하세요.")
+        lines.append(HookInstaller.commitNote)
         alert.informativeText = lines.joined(separator: "\n")
         if !boxes.isEmpty {
             let stack = NSStackView(views: boxes.map(\.1))

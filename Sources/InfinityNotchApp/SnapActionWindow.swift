@@ -136,7 +136,7 @@ final class SnapActionWindow {
 extension Delegate {
     func installSnapAction() {
         model.stonesActivated = { [weak self] stones in
-            guard let self, !self.screenHidden else { return }
+            guard let self, !self.screenHidden, self.model.presentation.sounds else { return }
             self.sounds.activate(stones)
         }
         model.seatingSoundDuration = { [weak self] in self?.sounds.prepare(.seated)?.duration ?? 0 }
@@ -144,8 +144,8 @@ extension Delegate {
             guard let self else { return }
             if sequence.outcome != nil {
                 if self.actionWindow?.started == sequence.started { self.actionWindow?.finish(sequence) }
-            } else if !self.screenHidden {
-                self.sounds.prepare(.snap)
+            } else if !self.screenHidden, !self.model.sequenceIsQuiet {
+                if self.model.presentation.sounds { self.sounds.prepare(.snap) }
                 self.presentAction(sequence, rehearsal: false)
             }
         }
@@ -187,8 +187,12 @@ extension Delegate {
         })
         let action = SnapActionWindow(sequence: sequence, states: values, rehearsal: rehearsal, surface: surface, size: model.snapSize)
         actionWindow = action
-        action.scheduleSnapSound = { [weak self] time in self?.sounds.schedule(.snap, at: time)?.cancel }
-        if !rehearsal, let time = sequence.seatingSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+        action.scheduleSnapSound = { [weak self] time in
+            guard let self, self.model.presentation.sounds else { return nil }
+            return self.sounds.schedule(.snap, at: time)?.cancel
+        }
+        if !rehearsal, model.presentation.sounds,
+           let time = sequence.seatingSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
             action.seatingSound = sounds.schedule(.seated, at: time)
         }
         action.ended = { [weak self, weak action] in

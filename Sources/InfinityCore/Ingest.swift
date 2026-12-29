@@ -118,23 +118,58 @@ public struct Policy: Codable, Equatable, Sendable {
 
     /// Allows a folder. One that is already listed keeps its settings: the options only narrow collection, so
     /// repeating the command cannot turn metadata-only back into text or lift an exclusion.
+    /// A new line inside a folder that is already listed starts no wider than that folder, for the same reason:
+    /// this is what the terminal calls, any program the person runs can call it, and widening is done in the app.
     @discardableResult
     public mutating func allow(root: String, metadataOnly: Bool = false, wikiOff: Bool = false) -> Project {
-        var project = projects.first { $0.root == root } ?? Project(root: root)
+        var project = projects.first { $0.root == root } ?? {
+            var new = Project(root: root)
+            if let outer = enclosing(root) {
+                new.textMode = outer.textMode
+                new.mode = outer.mode
+                new.allowedSessions = outer.allowedSessions
+                if outer.wiki == false { new.wiki = false }
+                if outer.excluded == true { new.excluded = true }
+            }
+            return new
+        }()
         if metadataOnly { project.textMode = .metadataOnly }
         if wikiOff { project.wiki = false }
         if let i = projects.firstIndex(where: { $0.root == root }) { projects[i] = project } else { projects.append(project) }
         return project
     }
 
-    /// Revokes a folder. It may no longer exist, so the path is compared with the list instead of the disk.
-    public mutating func revoke(path: String) -> Bool {
+    public enum Revocation: Equatable {
+        case notListed, removed
+        /// The folder lies inside this listed folder, so its line stays, marked excluded.
+        case keptExcluded(inside: String)
+    }
+
+    /// Takes a folder out of collection. It may no longer exist, so the path is compared with the list, not the disk.
+    /// A folder inside another listed folder keeps its line, marked excluded: without a line of its own it would
+    /// fall to the outer folder's settings, and taking a folder out must never widen what is collected from it.
+    @discardableResult
+    public mutating func revoke(path: String) -> Revocation {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let names: Set<String> = [path, url.path, url.resolvingSymlinksInPath().path,
             url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path]
-        let before = projects.count
-        projects.removeAll { names.contains($0.root) }
-        return projects.count < before
+        var outcome = Revocation.notListed
+        for i in projects.indices.reversed() where names.contains(projects[i].root) {
+            if let outer = enclosing(projects[i].root) {
+                projects[i].excluded = true
+                outcome = .keptExcluded(inside: outer.root)
+            } else {
+                projects.remove(at: i)
+                if outcome == .notListed { outcome = .removed }
+            }
+        }
+        return outcome
+    }
+
+    /// The listed folder this folder lies strictly inside (the innermost one), if any.
+    public func enclosing(_ root: String) -> Project? {
+        projects.filter { root != $0.root && root.hasPrefix($0.root.hasSuffix("/") ? $0.root : $0.root + "/") }
+            .max { $0.root.count < $1.root.count }
     }
 
     public func project(containing root: String) -> Project? {
@@ -496,8 +531,24 @@ public enum AtomicFile {
 }
 
 public extension Spool {
+    /// A hook that is stopped between writing its record and renaming it (agents give a hook one second) leaves the
+    /// temporary file behind, with the record's text in it. Nothing ever reads such a file, and an erase does not
+    /// know whose it is. The app removes the ones no running hook can still be writing.
+    @discardableResult
+    func sweepAbandoned(olderThan age: TimeInterval = 60, now: Date = Date()) -> Int {
+        let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        var removed = 0
+        for url in items where url.lastPathComponent.hasPrefix(".") && url.pathExtension == "tmp" {
+            guard let written = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(written) > age else { continue }
+            if unlink(url.path) == 0 { removed += 1 }
+        }
+        return removed
+    }
+
     /// Leave uncommitted files in place. One unreadable file must not hide unrelated sessions.
     func drain(into store: Store, received: (CommonEvent) -> Void = { _ in }) -> Int {
+        sweepAbandoned()
         var failures = 0
         for url in pending() {
             do {

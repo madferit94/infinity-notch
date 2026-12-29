@@ -8,6 +8,12 @@ public struct PublicationConflict: Identifiable, Equatable {
 }
 
 public extension SnapCoordinator {
+    /// Snapshots of this project that are saved in the ledger but have not, or not wholly, reached the wiki.
+    func heldSnapshots(projectId: String) throws -> Int {
+        Int(try store.db.query("SELECT count(*) AS n FROM snapshots WHERE project_id=? AND status IN ('committed','needs_attention')",
+                               [.text(projectId)]).first?.int("n") ?? 0)
+    }
+
     func publicationConflicts() throws -> [PublicationConflict] {
         try store.db.query("""
             SELECT path,coalesce(pending_snap,published_snap) AS snap,detail FROM publications

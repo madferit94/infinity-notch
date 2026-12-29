@@ -95,6 +95,7 @@ struct PolicyView: View {
                     }.id("compact-unsupported")
                 }
                 SnapSizeControl(model: model)
+                SnapPresentationRows(model: model)
                 PaseoLinkRow(model: model, link: model.paseoLink)
                 LoginItemRow()
                 HStack {
@@ -154,6 +155,25 @@ struct PolicyView: View {
         model.updatePolicy { policy in
             policy.projects.removeAll { $0.root == project.root }
             policy.projects.append(updated)
+        }
+    }
+}
+
+/// Sounds, and whether a snap the app starts by itself opens the scene. A snap the person starts always shows it.
+struct SnapPresentationRows: View {
+    static let soundsNote = "스톤이 켜질 때와 스냅할 때 나는 소리입니다."
+    static let sceneNote = "꺼 두면 자동 스냅은 창과 소리 없이 저장만 하고, 노치의 스톤과 패널의 한 줄로 알립니다. 직접 누른 Quick Snap은 언제나 장면을 보여 줍니다."
+    @ObservedObject var model: PanelModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("소리", isOn: Binding(get: { model.presentation.sounds }, set: { on in
+                var value = model.presentation; value.sounds = on; model.setPresentation(value)
+            })).accessibilityIdentifier("sounds-toggle")
+            Text(Self.soundsNote).font(.caption2).foregroundStyle(.secondary)
+            Toggle("자동 스냅 때도 스냅 장면 보기", isOn: Binding(get: { model.presentation.autoSnapScene }, set: { on in
+                var value = model.presentation; value.autoSnapScene = on; model.setPresentation(value)
+            })).accessibilityIdentifier("auto-snap-scene-toggle")
+            Text(Self.sceneNote).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

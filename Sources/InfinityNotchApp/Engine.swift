@@ -146,10 +146,24 @@ final class PanelModel: ObservableObject {
             actionSizeChanged?()
         } catch { message = "스냅 크기를 저장할 수 없습니다." }
     }
+    /// Sounds on or off, and whether auto snaps open the snap scene.
+    @Published private(set) var presentation = SnapPresentation()
+    func setPresentation(_ value: SnapPresentation) {
+        guard value != presentation else { return }
+        do {
+            try value.save(to: engine.paths.support)
+            presentation = value
+        } catch { message = "소리·장면 설정을 저장할 수 없습니다." }
+    }
+    /// The snap now running saves without the scene outside the panel and without its sounds: the app started it by
+    /// itself and the person has not asked to watch those. Set before `sequence`, which announces the snap.
+    private(set) var sequenceIsQuiet = false
     var changeDisplays: (() -> Void)?
     func restoreDisplays() {
         do { snapSize = try SnapActionSize.load(from: engine.paths.support) }
         catch { message = "스냅 크기를 읽을 수 없어 기본 크기로 표시합니다." }
+        do { presentation = try SnapPresentation.load(from: engine.paths.support) }
+        catch { message = "소리·장면 설정을 읽을 수 없어 기본값으로 동작합니다." }
         do { displays = try PanelDisplayMode.load(from: engine.paths.support) }
         catch { message = "화면 설정을 읽을 수 없어 내장 화면을 우선합니다." }
     }
@@ -515,10 +529,40 @@ final class PanelModel: ObservableObject {
         // Session starts and ends alone give the wiki nothing to write; they ride along with the next real snap.
         guard waiting.contains(where: { $0.session.unsnappedContent > 0 }),
               let anchor = waiting.first(where: { $0.id == selection }) ?? waiting.first else {
-            answer(SnapStatus.noop.rawValue, "새로운 내용 없음"); return
+            // Nothing new to save. A snapshot that was saved but has not reached the wiki is tried again and the
+            // answer says how that went: "nothing new" alone would hide that the last save is still held.
+            republishHeld(project: id) { status, message in answer(status, message) }
+            return
         }
         snap(cards: waiting, anchor: anchor, projectWide: waiting.count > 1) { status, summary, snapshot in
             answer(status, summary, snapshot)
+        }
+    }
+
+    static let nothingNew = "새로운 내용 없음"
+    private func republishHeld(project id: String, answer: @escaping (String, String) -> Void) {
+        run { engine in
+            do {
+                guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
+                guard try ledger.heldSnapshots(projectId: id) > 0 else { answer(SnapStatus.noop.rawValue, Self.nothingNew); return nil }
+                // With no session named, `snap` only finishes what is held for this project.
+                let result = try ledger.snap(projectId: id, sessionKeys: [])
+                switch result.status {
+                case .noop, .verified:
+                    answer(SnapStatus.verified.rawValue, "보류됐던 스냅을 위키에 공개했습니다 · " + Self.nothingNew)
+                case .needsAttention:
+                    answer(result.status.rawValue, (result.conflicts.isEmpty ? "지난 스냅이 아직 위키에 공개되지 않았습니다"
+                                                    : "공개 보류 · " + result.conflicts.joined(separator: ", "))
+                           + " · 노치 패널에서 처리한 뒤 다시 스냅하세요.")
+                case .waiting:
+                    answer(result.status.rawValue, "지난 스냅이 다른 프로젝트의 공개 보류를 기다리고 있습니다 · 노치 패널에서 처리한 뒤 다시 스냅하세요.")
+                case .failed:
+                    answer(result.status.rawValue, "지난 스냅을 위키에 공개하지 못했습니다 · " + (result.error ?? "원장을 확인하세요."))
+                }
+            } catch {
+                answer(SnapStatus.failed.rawValue, "지난 스냅을 확인하지 못했습니다 · " + error.localizedDescription)
+            }
+            return nil
         }
     }
 
@@ -689,7 +733,9 @@ final class PanelModel: ObservableObject {
             detail = nil
         }
         sequenceTimer?.invalidate()
-        let duration = seatingSoundDuration?() ?? 0
+        sequenceIsQuiet = !presentation.showsScene(auto: auto)
+        // The seating sound stretches the scene to its own length. Nothing is stretched for a sound that will not play.
+        let duration = sequenceIsQuiet || !presentation.sounds ? 0 : seatingSoundDuration?() ?? 0
         let initial = SnapSequence(started: ProcessInfo.processInfo.systemUptime, session: card.id,
                                    participants: Stone.allCases.filter { stone in cards.contains { $0.states[stone] == .active } },
                                    mounted: Set(Stone.allCases.filter { stone in cards.contains { $0.states[stone] == .synced } }),

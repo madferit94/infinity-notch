@@ -25,7 +25,8 @@ struct PanelView: View {
                     HStack(spacing: 10) {
                         Text("Infinity Notch").font(.system(size: 17, weight: .semibold)).foregroundStyle(.primary)
                         Spacer()
-                        if !model.settings {
+                        // Development bundle only: in the installed app it would put made-up records beside real ones.
+                        if !model.settings && RuntimePaths.isDevelopmentBundle {
                             Button("개발용 예시(MOCK) 추가") { model.example() }
                                 .font(.caption).disabled(model.busy || !model.ready)
                         }

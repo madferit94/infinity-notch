@@ -164,6 +164,26 @@ def main():
         assert "SQLite에 저장" in again_page and "JSON 파일에 저장" not in again_page and "todo.py" not in again_page, again_page
         assert "mock-terminal" in (brain / "wiki/index.md").read_text()
         assert "erase | 프로젝트 1개의 기록을 지움" in (brain / "wiki/log.md").read_text()
+
+        # --- A save that has not reached the wiki is not answered with "nothing new".
+        # The person edits the published page, so the next snap is saved but held: the app does not write over an edit.
+        page_file = brain / "wiki/projects/mock-terminal.md"
+        page_file.write_text(again_page + "\n직접 고친 줄(개발용 예시)\n")
+        hook("UserPromptSubmit", prompt="[할일 docs] 개발용 예시(MOCK) 문서 쓰기")
+        held = tool("snap", "--wait", "30")
+        assert held.returncode == 1 and "공개 보류" in held.stdout and "mock-terminal.md" in held.stdout, held
+        assert "문서 쓰기" not in page_file.read_text() and "직접 고친 줄" in page_file.read_text()
+        # Asked again with nothing new. This used to print "새로운 내용 없음" and exit 0.
+        still = tool("snap", "--wait", "30")
+        assert still.returncode == 1 and "공개 보류" in still.stdout and "새로운 내용 없음" not in still.stdout, still
+        assert "저장 안 한 기록 없음" in tool("status").stdout          # the records are in the ledger; only the page waits
+        # The page is put back as the app wrote it: the held save goes out, and the answer says that it did.
+        page_file.write_text(again_page)
+        released = tool("snap", "--wait", "30")
+        assert released.returncode == 0 and "보류됐던 스냅을 위키에 공개했습니다" in released.stdout, released
+        assert "문서 쓰기" in page_file.read_text()
+        quiet = tool("snap", "--wait", "30")
+        assert quiet.returncode == 0 and quiet.stdout.strip() == "새로운 내용 없음", quiet
     finally:
         (root / "stop").write_text("")
         try:
@@ -174,7 +194,8 @@ def main():
           "위키(결정·완료 주장·종료 코드·바꾼 파일·세션별 작업)와 온톨로지 파일 → 다시 스냅(새 내용 없음) → 허용 안 된 폴더 거절 → "
           "status · ontology check(위반 0) · MCP brain_related/brain_activity → "
           "기록 지우기: 미리보기(아무것도 안 바뀜) → --yes(원장·파일·색인·로그, 다른 프로젝트는 그대로, 파일은 격리 폴더로) → "
-          "지운 뒤 status · 다시 지우기는 거절 · 새 기록으로 깨끗이 다시 시작")
+          "지운 뒤 status · 다시 지우기는 거절 · 새 기록으로 깨끗이 다시 시작 → "
+          "직접 고친 문서 때문에 보류된 스냅: 다시 스냅해도 \"새로운 내용 없음\"이 아니라 보류라고 답함 → 문서를 되돌리면 공개")
 
 
 if __name__ == "__main__":

@@ -3,8 +3,9 @@ import InfinityCore
 
 extension Delegate {
     /// Auto snap from the records to the saved snapshot, in an isolated folder with development examples (MOCK):
-    /// off by default, saves by itself a quiet moment after a turn stops, waits when the user goes on, and stops
-    /// when the setting on disk is turned off. The quiet moment is shortened for the check.
+    /// off by default, saves by itself a quiet moment after a turn stops (without a window or sound of its own,
+    /// unless the person asked to watch auto snaps), waits when the user goes on, and stops when the setting on
+    /// disk is turned off. The quiet moment is shortened for the check.
     func checkAutoSnap() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 90) { fputs("autoSnap: timeout\n", stderr); exit(1) }
         AutoSnapSchedule.settle = 2
@@ -51,6 +52,10 @@ extension Delegate {
                     }
                 }
                 let settle = AutoSnapSchedule.settle
+                final class Heard { var cues: [String] = [] }
+                let heard = Heard()
+                self.sounds.playbackAccepted = { cue, _ in heard.cues.append(cue.name) }
+                guard self.model.presentation == SnapPresentation() else { fputs("autoSnap: presentation is not the default\n", stderr); exit(1) }
 
                 // 1. Off (the default): a finished turn is received and nothing is saved.
                 setPolicy(auto: nil)
@@ -61,13 +66,41 @@ extension Delegate {
 
                 // 2. On: the next finished turn is saved by itself after the quiet moment, with everything before it.
                 setPolicy(auto: true)
+                var openedByItself = false
                 turn("개발용 예시(MOCK) 둘째 요청")
                 await wait("receive second") { unsnapped() == 6 }
-                await wait("auto snap") { !self.model.busy && unsnapped() == 0 && self.model.sequence == nil }
+                await wait("auto snap") {
+                    if self.actionWindow != nil { openedByItself = true }
+                    return !self.model.busy && unsnapped() == 0 && self.model.sequence == nil
+                }
                 guard self.model.message.hasPrefix("자동 스냅 · 위키 저장 완료") else {
                     fputs("autoSnap: summary \(self.model.message)\n", stderr); exit(1)
                 }
-                print("savedByItself=true message=\(self.model.message.split(separator: "\n").first ?? "")")
+                // As set by default, an auto snap interrupts nothing: no window of its own, no seating or snap sound.
+                guard !openedByItself, self.actionWindow == nil, !heard.cues.contains("seated"), !heard.cues.contains("snap") else {
+                    fputs("autoSnap: not quiet window=\(openedByItself) heard=\(heard.cues)\n", stderr); exit(1)
+                }
+                print("savedByItself=true quiet=true message=\(self.model.message.split(separator: "\n").first ?? "")")
+
+                // 2b. The person asks to watch auto snaps too, and turns the sounds off: the scene opens, nothing sounds.
+                self.model.setPresentation(SnapPresentation(sounds: false, autoSnapScene: true))
+                guard (try? SnapPresentation.load(from: paths.support)) == SnapPresentation(sounds: false, autoSnapScene: true) else {
+                    fputs("autoSnap: the setting was not saved\n", stderr); exit(1)
+                }
+                heard.cues.removeAll()
+                var shown = false
+                turn("개발용 예시(MOCK) 장면을 보는 자동 스냅")
+                await wait("receive with the scene on") { unsnapped() == 3 }
+                await wait("auto snap with the scene") {
+                    if self.actionWindow != nil { shown = true }
+                    return !self.model.busy && unsnapped() == 0 && self.model.sequence == nil
+                }
+                guard shown, heard.cues.isEmpty else {
+                    fputs("autoSnap: scene shown=\(shown) heard with sounds off=\(heard.cues)\n", stderr); exit(1)
+                }
+                self.model.setPresentation(SnapPresentation())
+                await wait("the scene closes") { self.actionWindow == nil }
+                print("sceneOnlyWhenAsked=true silentWhenSoundsAreOff=true")
 
                 // 3. The user goes on before the quiet moment passes: not saved until that turn stops too.
                 write(.promptSubmitted, ["text": "개발용 예시(MOCK) 셋째 요청"])

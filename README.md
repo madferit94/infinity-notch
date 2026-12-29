@@ -8,9 +8,11 @@ context to the next agent.
 
 > **Status: prototype.** Everything below runs on a real Mac and is covered by tests, mostly with synthetic development
 > events (marked `MOCK` in the UI). With real sessions, one Mac has been tried so far: Claude Code prompts, Bash
-> commands, turn and session ends were received and saved with Quick Snap. From Codex only a session start has been
-> received. Another agent picking up a handoff has not been tried. Context-window usage is not measured (shown as
-> *Unknown*), and compacting an agent's context is not supported.
+> commands, turn and session ends were received and saved with Quick Snap and auto snap, and a newly started Claude
+> Code and a newly started Codex each read that handoff document and carried the work on, once each (with one
+> paragraph in the project's `CLAUDE.md` and `AGENTS.md` telling them to read the handoff first). From a Codex session
+> itself only a session start has been received; it has not been tried with all twelve hooks trusted.
+> Context-window usage is not measured (shown as *Unknown*), and compacting an agent's context is not supported.
 
 ## What it does
 
@@ -30,8 +32,10 @@ context to the next agent.
   came from. A short glove animation plays only after the save is verified on disk. The same snap can be asked for
   from a terminal with `inotch snap` while the app is running.
 - **Auto snap** (optional, off by default): turned on for a project, a session is snapped by itself once its agent has
-  finished a turn or ended and nothing new has arrived for 20 seconds. While the screen is locked or asleep the save
-  happens without the animation or sound. Turn it on in the project's row in settings or with
+  finished a turn or ended and nothing new has arrived for 20 seconds. An auto snap saves without the glove scene or
+  any sound; the gems in the notch and one line in the panel show it. Turn on *자동 스냅 때도 스냅 장면 보기* (show
+  the scene for auto snaps too) in settings to watch them (never while the screen is locked or asleep), and *소리*
+  (sounds) turns the sounds off. Auto snap itself is turned on in the project's row in settings or with
   `inotch project auto-snap on <folder>`; `inotch help` lists every command.
 - **Hand off** to another agent: a verified handoff document plus a terminal command that tells the next agent to read it.
 - **Agents can look things up themselves (MCP).** In a project where you allow reading, Claude Code and Codex query earlier
@@ -67,7 +71,13 @@ The development bundle keeps its data next to itself in `build/dev-runtime/`. Fo
 locations (`~/Library/Application Support/InfinityNotch` and `~/InfinityBrain`), run `scripts/install-local.sh` and
 open `build/local/InfinityNotch.app`. The app is ad-hoc signed for your own Mac; it is not notarized.
 
-The app UI is in Korean. In the panel, **개발용 예시(MOCK) 추가** (add development example) creates a synthetic session so you can try Quick Snap without any agent.
+The app UI is in Korean. In the development bundle's panel, **개발용 예시(MOCK) 추가** (add development example)
+creates a synthetic session so you can try Quick Snap without any agent. The app installed by `install-local.sh` has
+no such button, so that made-up records never sit beside real ones.
+
+While the app is not running, records sent by hooks only wait in a folder (up to 5,000) and nothing is saved or
+shown. `inotch status` and `inotch doctor` say when the app is off. For everyday use, turn on *로그인 시 자동 실행*
+(open at login) in settings.
 
 ## Connecting agents
 
@@ -123,7 +133,12 @@ names the topic (lower-case letters, digits and `.` `_` `-`, up to 64 characters
 | `We decided to keep a JSON file because there must be no dependency.` (this sentence on its own) | A decision candidate waiting for review; sending the confirmation line makes it a decision |
 
 - The Korean forms are `[결정 키] … 이유: …`, `[할일 키] …`, `[완료 키]`.
-- Only a line you write yourself counts as a decision. The same line in an agent's answer stays on hold as an agent's claim.
+- Only a line that arrives as a request counts as a decision. The same line in an agent's answer stays on hold as an
+  agent's claim. What the app sees is "text that reached an agent as a request", so a request that another program or
+  agent passes in when it starts a session cannot be told from one you typed. Messages and notices that Paseo relays
+  from another agent carry a mark and are kept as that agent's claim.
+- `[todo key] …` in an agent's answer is listed among the open tasks as "에이전트가 적음" (written by an agent). If you
+  wrote a line with the same key, your wording stays.
 - "We decided to …" inside a longer request is not picked up as a candidate, so that a quotation or a text to translate
   is not mistaken for a decision.
 - `inotch:run:<record id>` in a decision's reason shows that run (its command and exit code) as evidence for the decision.
@@ -161,9 +176,21 @@ contradicts, related_to) are listed in the schema as not recorded.
 
 - Local only. The app makes no network requests and calls no language model.
 - Nothing is collected until you add a project. Pause everything at any time.
-- Collected: session status; request, final answer and command text (secrets masked) unless *metadata only* is chosen;
-  changed file paths. Never collected: tool output bodies, file contents, environment variables, existing
-  conversation history, keystrokes or the screen.
+- Collected: session status and start details (model name, permission mode), tool names and exit codes, the paths of
+  files a tool worked on (including files that were only read and paths outside the project), and the length of the
+  request and of the final answer. Unless *metadata only* is chosen, the text of the request, the final answer and
+  commands is stored too (up to 8,192 bytes each, secrets masked).
+  Never collected: tool output bodies, file contents, environment variables, existing conversation history, keystrokes
+  or the screen. Text written inside a shell command (a heredoc that fills a file, for example) is part of that
+  command's text and is stored with it.
+- Secret masking looks for known shapes (API keys, tokens, password options, key file paths and so on) and cannot
+  catch every secret. Connect a sensitive project as *metadata only*.
+- Protection ends at your user account on this Mac. Other programs running under the same account, agents included,
+  can add a project or ask for a snap or an erase with the `inotch` command. The terminal refuses to widen what is
+  already allowed (switching to stored text, or adding a folder inside an allowed folder with wider settings), but
+  `--yes` is not a person's confirmation.
+- *브레인 읽기 허용* (allow reading the brain) applies to the `inotch mcp` and `inotch context` tools. The Markdown
+  files in the Brain folder can be read by any program that can read files on this Mac.
 - Data stays in Markdown and SQLite on your Mac. **내보내기…** (export) copies one project's knowledge to a folder you choose.
 - **기록 지우기…** (erase records; on the project's settings row, or `inotch erase <folder>`) removes everything stored
   for one project. It first shows what would go. Once confirmed, the records leave the ledger, and the wiki page, your

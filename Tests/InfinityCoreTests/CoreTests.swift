@@ -2194,8 +2194,55 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(policy.projects.count == 1 && again.textMode == .metadataOnly && again.excluded == true && again.wikiEnabled)
     #expect(!policy.allow(root: root, wikiOff: true).wikiEnabled && policy.projects[0].textMode == .metadataOnly)
     try FileManager.default.removeItem(at: folder)
-    #expect(!policy.revoke(path: f.dir.path) && policy.projects.count == 1)
-    #expect(policy.revoke(path: folder.path) && policy.projects.isEmpty)
+    #expect(policy.revoke(path: f.dir.path) == .notListed && policy.projects.count == 1)
+    #expect(policy.revoke(path: folder.path) == .removed && policy.projects.isEmpty)
+}
+
+@Test func aFolderInsideAListedFolderIsNeverCollectedMoreWidelyFromTheTerminal() throws {
+    let f = try Fixture()
+    let outerURL = f.dir.appendingPathComponent("outer"), innerURL = outerURL.appendingPathComponent("inner")
+    try FileManager.default.createDirectory(at: innerURL, withIntermediateDirectories: true)
+    let outer = try Policy.projectRoot(outerURL.path), inner = try Policy.projectRoot(innerURL.path)
+    let session = "s1"
+    func collects(_ policy: Policy, _ root: String) -> Policy.Project? {
+        policy.project(containing: root).flatMap { $0.excluded == true ? nil : $0 }
+    }
+
+    // 1. Adding a line for a folder inside a narrow project does not open it wider than that project.
+    var policy = Policy()
+    policy.allow(root: outer, metadataOnly: true, wikiOff: true)
+    policy.projects[0].mode = .listedSessions
+    policy.projects[0].allowedSessions = ["claude:" + session]
+    let added = policy.allow(root: inner)
+    #expect(added.textMode == .metadataOnly && !added.wikiEnabled && added.mode == .listedSessions)
+    #expect(added.allowedSessions == ["claude:" + session] && added.terminalReadAllowed != true && added.autoSnap != true)
+    #expect(policy.showsSession(agent: .claude, sessionId: session, projectRoot: inner))
+    #expect(!policy.showsSession(agent: .claude, sessionId: "another", projectRoot: inner))
+    // Inside an excluded project the new line is excluded too.
+    var shut = Policy()
+    shut.allow(root: outer)
+    shut.projects[0].excluded = true
+    #expect(shut.allow(root: inner).excluded == true && collects(shut, inner) == nil)
+    // A folder with nothing listed above it is added as before.
+    var alone = Policy()
+    #expect(alone.allow(root: inner).textMode == .scanned && alone.enclosing(inner) == nil)
+
+    // 2. Taking the inner folder out while the outer one stays listed: its line stays, excluded. Removing the line
+    //    would hand the folder to the outer project's settings (here: text and auto snap) the moment it was "removed".
+    policy = Policy()
+    policy.allow(root: outer)
+    policy.projects[0].autoSnap = true
+    policy.allow(root: inner, metadataOnly: true)
+    #expect(collects(policy, inner)?.textMode == .metadataOnly)
+    #expect(policy.revoke(path: inner) == .keptExcluded(inside: outer))
+    #expect(policy.projects.count == 2 && collects(policy, inner) == nil)
+    #expect(!policy.showsSession(agent: .claude, sessionId: session, projectRoot: inner + "/sub"))
+    #expect(collects(policy, outer)?.autoSnapEnabled == true && collects(policy, outer + "/elsewhere")?.root == outer)
+    // Asking again changes nothing.
+    #expect(policy.revoke(path: inner) == .keptExcluded(inside: outer) && policy.projects.count == 2)
+    // Once the outer folder is gone the leftover line can be removed for good, and nothing is collected meanwhile.
+    #expect(policy.revoke(path: outer) == .removed && collects(policy, inner) == nil && collects(policy, outer) == nil)
+    #expect(policy.revoke(path: inner) == .removed && policy.projects.isEmpty)
 }
 
 @Test func hiddenSessionLeavesTheListUntilItChanges() throws {
@@ -4055,4 +4102,47 @@ private struct TwoProjects {
     #expect(AppPresence.state(brain: f.brain) == .running)
     close(lock)
     #expect(AppPresence.state(brain: f.brain) == .notRunning)
+}
+
+@Test func anAutoSnapOpensNoSceneUnlessThePersonAsksAndTheSettingSurvives() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("support-presentation")
+    // Nothing chosen yet: sounds on, a snap the person starts shows the scene, one the app starts does not.
+    let first = try SnapPresentation.load(from: support)
+    #expect(first == SnapPresentation() && first.sounds && !first.autoSnapScene)
+    #expect(first.showsScene(auto: false) && !first.showsScene(auto: true))
+    var chosen = first
+    chosen.autoSnapScene = true
+    chosen.sounds = false
+    #expect(chosen.showsScene(auto: true) && chosen.showsScene(auto: false))
+    try chosen.save(to: support)
+    #expect(try SnapPresentation.load(from: support) == chosen)
+    // A file from a version that knew one key only keeps the default for the other.
+    let file = support.appendingPathComponent("snap-presentation.json")
+    try Data(#"{"sounds":false}"#.utf8).write(to: file)
+    #expect(try SnapPresentation.load(from: support) == SnapPresentation(sounds: false, autoSnapScene: false))
+    // A damaged file is an error the app reports; it is not silently taken for a choice.
+    try Data("not json".utf8).write(to: file)
+    #expect(throws: (any Error).self) { try SnapPresentation.load(from: support) }
+}
+
+@Test func temporaryFilesAStoppedHookLeftAreRemovedAndWaitingRecordsAreNot() throws {
+    let f = try Fixture()
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool-sweep"))
+    let waiting = try spool.write(f.event("기다리는 기록"))
+    // What a hook leaves when it is stopped before the rename: the record's text under a temporary name.
+    let old = spool.dir.appendingPathComponent(".1-abc.json.\(UUID().uuidString).tmp")
+    let fresh = spool.dir.appendingPathComponent(".2-def.json.\(UUID().uuidString).tmp")
+    try Data("old canary".utf8).write(to: old)
+    try Data("fresh".utf8).write(to: fresh)
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: old.path)
+    // A file a hook may still be writing is left alone; so is everything that is not a temporary file.
+    #expect(spool.sweepAbandoned() == 1)
+    #expect(!FileManager.default.fileExists(atPath: old.path) && FileManager.default.fileExists(atPath: fresh.path))
+    #expect(spool.pending().map(\.lastPathComponent) == [waiting.lastPathComponent])
+    // The app does this whenever it takes records in.
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: fresh.path)
+    #expect(spool.drain(into: f.store) == 0 && spool.pending().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: fresh.path))
+    #expect(try f.store.maxSeq(session: "codex:MOCK_local") == 1)
 }
