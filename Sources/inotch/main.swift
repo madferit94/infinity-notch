@@ -526,6 +526,7 @@ case "ontology":
 case "status":
     // inotch status   What the brain holds for each allowed project (counts only).
     do {
+        if let off = AppPresence.warning(brain: paths.brain, waiting: paths.spool.pending().count) { print(off + "\n") }
         let all = try ProjectStatus.load(paths: paths)
         if all.isEmpty { print("허용된 프로젝트가 없습니다. inotch connect <폴더> 로 연결하세요.") }
         let clock = DateFormatter()
@@ -551,6 +552,11 @@ case "status":
     }
 case "doctor":
     let report = ReceptionReport.load(paths: paths)
+    switch AppPresence.state(brain: paths.brain) {
+    case .running: print("앱 실행 중 · 기록을 받아 처리하고 있습니다")
+    case .notRunning: print(AppPresence.warning(brain: paths.brain, waiting: report.pending) ?? "")
+    case .unknown: print("앱이 켜져 있는지 확인하지 못했습니다(Brain 폴더의 잠금 파일을 읽을 수 없음)")
+    }
     switch Policy.load(from: paths.policy) {
     case .success(let p):
         print("허용 프로젝트 \(p.projects.filter { $0.excluded != true }.count)개 · 일시정지 \(p.paused)")

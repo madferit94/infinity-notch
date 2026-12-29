@@ -1,9 +1,11 @@
 #!/bin/bash
-# Runs the unit tests and every check, one after another (never in parallel: the checks launch the app, and the
-# machine this is developed on has 8 GB of memory). Needs build/InfinityNotch.app (scripts/bundle-app.sh).
+# Runs the unit tests and every check, one after another (never in parallel: the checks launch the app and use the
+# one screen). It first builds build/InfinityNotch.app from the current sources: before 2026-12-30 it used whatever
+# bundle was lying there, so every check could pass against an app older than the code.
 #
 # Each line ends in 통과 (passed), 실패 (failed) or 화면 숨김 (not run: the screen is locked or asleep, and that
-# check needs a visible screen). Exit code 1 if anything failed, otherwise 0.
+# check needs a visible screen). Exit code 1 if anything failed, 3 if nothing failed but a check did not run,
+# otherwise 0.
 #
 # Everything runs in isolated folders under build/ with development examples (MOCK); nothing real is touched.
 cd "$(dirname "$0")/.." || exit 1
@@ -18,6 +20,8 @@ run() {
     else failed=$((failed + 1)); printf '%-22s 실패 (종료 코드 %s, %s)\n' "$name" "$code" "$logs/$name.log"
     fi
 }
+run build-app scripts/bundle-app.sh
+if [ $failed -ne 0 ]; then echo "앱을 만들지 못해 검사를 돌리지 않았습니다 · 기록 $logs"; exit 1; fi
 run unit-tests scripts/test.sh
 for check in app sounds window-keys auto-snap graph-files; do run "check-$check" "scripts/check-$check.sh"; done
 for check in workflow sessions erase paseo-status paseo-link hook-install freshness terminal visuals graph brain-home snap-visible; do
@@ -25,4 +29,5 @@ for check in workflow sessions erase paseo-status paseo-link hook-install freshn
 done
 echo "통과 $passed · 실패 $failed · 화면 숨김 $skipped · 기록 $logs"
 [ $skipped -gt 0 ] && echo "화면 숨김: 화면을 켜고 잠금을 푼 뒤 다시 돌리면 실행됩니다."
-[ $failed -eq 0 ]
+[ $failed -eq 0 ] || exit 1
+[ $skipped -eq 0 ] || exit 3

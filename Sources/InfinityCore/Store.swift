@@ -139,9 +139,10 @@ public final class Store {
         if try !db.query("PRAGMA table_info(sessions)").contains(where: { $0.str("name") == "mock_status" }) {
             try db.exec("ALTER TABLE sessions ADD COLUMN mock_status INTEGER NOT NULL DEFAULT 0")
         }
-        if try !db.query("PRAGMA table_info(sessions)").contains(where: { $0.str("name") == "hidden_seq" }) {
-            try db.exec("ALTER TABLE sessions ADD COLUMN hidden_seq INTEGER")
-            try db.exec("ALTER TABLE sessions ADD COLUMN hidden_status TEXT")
+        // Each column on its own: stopping between the two used to leave the second one missing for good.
+        for (column, type) in [("hidden_seq", "INTEGER"), ("hidden_status", "TEXT")]
+        where try !db.query("PRAGMA table_info(sessions)").contains(where: { $0.str("name") == column }) {
+            try db.exec("ALTER TABLE sessions ADD COLUMN \(column) \(type)")
         }
     }
 

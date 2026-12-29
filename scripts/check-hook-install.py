@@ -121,7 +121,9 @@ def main():
     assert narrowed.returncode == 0 and listed()[nfc(project.resolve())]["textMode"] == "metadata_only", narrowed
     for agent in ["codex", "claude"]:
         assert "제거 완료" in cli("remove", "--agent", agent, "--project", str(project))
-    home = tool("connect", os.path.expanduser("~"), "--metadata-only", "--yes")
+    # Without --yes on purpose: this names the real home folder. The refusal comes before the confirmation is
+    # looked at, so the preview proves the same thing, and if the refusal ever broke nothing would be written.
+    home = tool("connect", os.path.expanduser("~"), "--metadata-only")
     assert home.returncode == 1 and "홈 폴더" in home.stderr, home
     # `inotch disconnect`: preview, then hooks and permission are removed and the user's own settings stay.
     look = tool("disconnect", str(other))

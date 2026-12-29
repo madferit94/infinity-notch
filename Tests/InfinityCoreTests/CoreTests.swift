@@ -15,6 +15,14 @@ private struct Fixture {
         try FileManager.default.createDirectory(at: brain, withIntermediateDirectories: true)
         store = try Store(path: dir.appendingPathComponent("db").path)
         snap = SnapCoordinator(store: store, brain: brain)
+        // The default hands erased files to the person's real Trash. No test may reach it.
+        let aside = dir.appendingPathComponent("erased-by-test")
+        snap.disposeErased = { folder in
+            try FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
+            let to = aside.appendingPathComponent(folder.lastPathComponent + "-" + UUID().uuidString)
+            try FileManager.default.moveItem(at: folder, to: to)
+            return to
+        }
     }
     func event(_ text: String = "개발용 예시(MOCK)", at time: Double = 100) -> CommonEvent {
         CommonEvent(agentType: .codex, sessionId: "MOCK_local", projectId: "p_mock", projectRoot: "/MOCK_Project",
@@ -3976,4 +3984,75 @@ private struct TwoProjects {
     }
     let handoff = try String(contentsOf: f.brain.appendingPathComponent("handoffs/mock-project/latest.md"), encoding: .utf8)
     #expect(handoff.contains("- 저장 시각: ") && handoff.contains("(UTC) · 이 뒤에 한 작업은 이 문서에 없습니다"))
+}
+
+// MARK: review 2026-12-29 — values and paths no test had pinned
+
+@Test func aRealRecordGoesThroughToThePagesWithoutAnyMockLabel() throws {
+    // Every other test marks its events as development examples. This is the path a person's own session takes.
+    let f = try Fixture(), root = f.dir.path
+    let gate = IngestGate(policy: Policy(projects: [.init(root: root)]))
+    func wire(_ fields: [String: Any]) throws -> CommonEvent {
+        try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject: ["cwd": root, "session_id": "real-session-1"].merging(fields) { $1 })).get()
+    }
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    for event in [try wire(["hook_event_name": "UserPromptSubmit", "prompt": "목록을 날짜순으로 정렬해줘\n[결정 sort] 날짜순으로 정렬한다 이유: 마감이 먼저 보여야 함"]),
+                  try wire(["hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ["file_path": root + "/todo.py"], "tool_response": ["ok": true]]),
+                  try wire(["hook_event_name": "Stop", "last_assistant_message": "정렬 옵션을 넣었습니다."])] {
+        #expect(event.origin == .hook)
+        _ = try spool.write(event)
+    }
+    #expect(spool.drain(into: f.store) == 0 && spool.pending().isEmpty)
+    let project = ProjectIdentity.projectId(root: URL(fileURLWithPath: root).resolvingSymlinksInPath().path)
+    let result = try f.snap.snap(projectId: project)
+    #expect(result.status == .verified && !result.hasMock && result.eventCount == 3)
+    let slug = try #require(try f.store.project(project)?.slug)
+    let generation = try #require(result.genDir)
+    for file in [f.brain.appendingPathComponent("wiki/projects/\(slug).md"), f.brain.appendingPathComponent("handoffs/\(slug)/latest.md"),
+                 f.brain.appendingPathComponent("wiki/index.md"), f.brain.appendingPathComponent("wiki/log.md")] {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("MOCK") && !text.contains("개발용 예시"), "\(file.lastPathComponent)")
+    }
+    let page = try String(contentsOf: f.brain.appendingPathComponent("wiki/projects/\(slug).md"), encoding: .utf8)
+    #expect(page.contains("**현재**: 날짜순으로 정렬한다 · 이유: 마감이 먼저 보여야 함") && page.contains("todo.py") && page.contains("정렬 옵션을 넣었습니다."))
+    #expect(try String(contentsOf: generation.appendingPathComponent("snapshot.md"), encoding: .utf8).contains("MOCK 포함: 아니오"))
+}
+
+@Test func theValuesThatKeepHooksAndAutoSnapOutOfTheWay() throws {
+    // An agent waits for its hooks. One second is the most a hook of ours may hold it.
+    for agent in HookInstaller.Agent.allCases {
+        let (_, installer, project, _) = try installerFixture()
+        let plan = try installer.plan(agent, project: project)
+        try installer.apply(plan)
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: plan.path))) as? [String: Any]
+        let groups = try #require(written?["hooks"] as? [String: [[String: Any]]])
+        #expect(groups.count == 12, "\(agent)")
+        for group in groups.values.flatMap({ $0 }) {
+            let commands = try #require(group["hooks"] as? [[String: Any]])
+            #expect(commands.count == 1 && commands[0]["timeout"] as? Int == 1 && commands[0]["type"] as? String == "command", "\(agent)")
+            // The command gives up at once when the app's helper is not there.
+            #expect((commands[0]["command"] as? String)?.contains("|| exit 0") == true, "\(agent)")
+        }
+    }
+    // An automatic snap waits this long after a turn ends. The on-screen check shortens it; the product must not.
+    #expect(AutoSnapSchedule.settle == 20)
+    // The limits a waiting hook record is held to.
+    #expect(Spool.maxPending == 5_000 && IngestGate.maxTextBytes == 8_192 && IngestGate.maxInputBytes == 1_000_000)
+}
+
+@Test func theTerminalCanTellWhetherTheAppIsRunning() throws {
+    let f = try Fixture()
+    // No lock file yet: the app never opened this brain.
+    #expect(AppPresence.state(brain: f.brain) == .notRunning)
+    #expect(AppPresence.warning(brain: f.brain, waiting: 0)?.contains("앱이 꺼져 있습니다") == true)
+    #expect(AppPresence.warning(brain: f.brain, waiting: 12)?.contains("받아 둔 기록 12건") == true)
+    #expect(AppPresence.warning(brain: f.brain, waiting: Spool.maxPending)?.contains("새 기록은 버려지고 있습니다") == true)
+    // What the app does at start: an exclusive lock held for as long as it runs.
+    let lock = open(f.brain.appendingPathComponent(".writer.lock").path, O_CREAT | O_RDWR, 0o600)
+    #expect(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0)
+    #expect(AppPresence.state(brain: f.brain) == .running && AppPresence.warning(brain: f.brain, waiting: 12) == nil)
+    // Looking did not disturb the app's lock, and once the app is gone the file alone means nothing.
+    #expect(AppPresence.state(brain: f.brain) == .running)
+    close(lock)
+    #expect(AppPresence.state(brain: f.brain) == .notRunning)
 }
