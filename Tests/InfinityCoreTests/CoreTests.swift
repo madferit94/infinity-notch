@@ -3765,3 +3765,42 @@ private struct TwoProjects {
         try #require(try FileManager.default.contentsOfDirectory(atPath: f.brain.appendingPathComponent("raw/codex/MOCK_local").path).first)), encoding: .utf8)
     #expect(raw.contains("본문 30") && raw.contains("본문 60"))
 }
+
+@Test func ordinaryCommandsAreKeptAndSecretsInThemAreNot() throws {
+    // Commands a real session lost whole on 2026-12-29, and their relatives. None names a secret.
+    let kept = ["find . -path ./build -prune -o -name '*.py' -print", "mkdir -pv out/reports", "ps -p123 -o rss=", "cp -pR a b",
+                "grep -Pn 'a+b' src", "ssh -p2222 host uptime", "docker run -p8080:80 img", "git log -p5 -- todo.py",
+                "python3 - <<'E'\nrows = sorted(rows, key=lambda r: r.due)\npassed = 3\nmax_tokens = 100\nE",
+                "node -e 'console.log(process.env.NODE_ENV)'", "python3 -c 'import os; print(os.environ.get(\"HOME\"))'",
+                "source .venv/bin/activate && pytest -q", "unzip -p archive.zip notes.txt", "env | sort | head",
+                "mysql --version", "curl -u me https://example.com/a:b", "curl -sS https://example.com:8443/health"]
+    for command in kept { #expect(!SecretScanner.isSensitiveCommand(command), "\(command)") }
+    // Still dropped whole: a secret handed over on the command line or a secret file read.
+    let dropped = ["mysql -uroot -pMOCK_PRIVATE db", "mysqldump -pMOCK_PRIVATE db > dump.sql", "sshpass -p MOCK_PRIVATE ssh host",
+                   "7z a -pMOCK_PRIVATE out.7z dir", "unzip -P MOCK_PRIVATE a.zip", "docker login -u me -p MOCK_PRIVATE",
+                   "curl -u me:MOCK_PRIVATE https://example.com", "curl --user me:MOCK_PRIVATE https://example.com",
+                   "API_KEY=MOCK_PRIVATE npm test", "export GITHUB_TOKEN=MOCK_PRIVATE", "PGPASSWORD=MOCK_PRIVATE psql db", "KEY=MOCK_PRIVATE ./run",
+                   "RAILS_MASTER_KEY=MOCK_PRIVATE rails c", "echo --password MOCK_PRIVATE", "cat .env", "source ./.env.local", "cp config/.env.production /tmp/x",
+                   "cat prod.env", "docker run --env-file=.env img", "cat ~/.ssh/config", "cat server.pem", "cat ~/.aws/config", "cat ~/.netrc",
+                   "security find-generic-password -s x -w", "rails credentials:edit"]
+    for command in dropped { #expect(SecretScanner.isSensitiveCommand(command), "\(command)") }
+    // Kept as a command, with the secret inside it masked.
+    let masked = ["psql postgres://admin:MOCK_PRIVATE@db.example.com/app -c 'select 1'", "git clone https://me:MOCK_PRIVATE@example.com/r.git",
+                  "curl -d '{\"password\": \"MOCK_PRIVATE\"}' https://example.com/login", "curl -d '{\"client_secret\":\"MOCK_PRIVATE\"}' https://example.com",
+                  "gh auth login --with-token MOCK_PRIVATE", "tool --api-key MOCK_PRIVATE run", "tool --token=MOCK_PRIVATE run",
+                  "python3 -c 'private_key = \"MOCK_PRIVATE\"'", "echo 'encryption_key: MOCK_PRIVATE' > note.txt", "echo 비밀번호: MOCK_PRIVATE",
+                  "echo glpat-MOCKPRIVATE0123456789ab", "echo AIzaMOCKPRIVATE0123456789abcdefghijklmnop", "echo hf_MOCKPRIVATE0123456789abcdefghijklm",
+                  "echo sk_live_MOCKPRIVATE0123456789", "curl https://hooks.slack.com/services/TMOCK/BMOCK/MOCKPRIVATE0123", "echo ASIAMOCKPRIVATE01234",
+                  "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMOCKPRIVATE\n-----END PGP PRIVATE KEY BLOCK-----"]
+    for command in masked {
+        let result = SecretScanner.redact(command)
+        #expect(result.count > 0 && !result.text.contains("MOCK_PRIVATE") && !result.text.contains("MOCKPRIVATE"), "\(command) → \(result.text)")
+    }
+    // What stays readable after masking, and ordinary text that is not touched at all.
+    #expect(SecretScanner.redact("psql postgres://admin:MOCK_PRIVATE@db.example.com/app").text == "psql postgres://admin:«REDACTED:url_password»@db.example.com/app")
+    for plain in ["로그인 화면에서 비밀번호 틀렸을 때 안내 문구가 안 나와. 고쳐줘", "git clone https://example.com/r.git", "ssh git@example.com",
+                  "open http://localhost:8080/a@b", "pytest -q --maxfail=1 -k token_refresh", "ls --tokenizer", "정렬은 key 기준으로 한다: 날짜",
+                  "커밋 3f2a1c9 에서 고침", "npm run build -- --public-url /app", "llm --max-tokens 100 --tokenizer gpt2 run"] {
+        #expect(SecretScanner.redact(plain).count == 0, "\(plain) → \(SecretScanner.redact(plain).text)")
+    }
+}
