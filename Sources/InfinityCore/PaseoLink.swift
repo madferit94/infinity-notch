@@ -175,3 +175,33 @@ public extension Store {
         }
     }
 }
+
+/// A prompt that Paseo delivered for another agent. Paseo appends one self-closing tag to the text: kind
+/// "agent-message" when an agent sent the prompt, "agent-notification" when it reports that a child agent finished
+/// or waits for a permission. The agent's hook sees both as an ordinary user prompt, but the person did not type them.
+/// (Observed with Paseo 0.22.4 on 2026-12-29; a prompt typed in Paseo's own input carries no tag.)
+public struct PaseoEnvelope: Equatable, Sendable {
+    public enum Kind: String, Sendable { case message = "agent-message", notification = "agent-notification" }
+    public let kind: Kind
+    /// The sending Paseo agent, when the tag names one.
+    public let sourceAgentId: String?
+    /// The prompt without the tag.
+    public let body: String
+
+    static let tag = try! NSRegularExpression(pattern:
+        #"\s*<paseo-message\s+kind="(agent-message|agent-notification)"([^<>]*)/>\s*\z"#)
+    static let source = try! NSRegularExpression(pattern: #"\ssource-agent-id="([0-9A-Za-z_-]{1,160})""#)
+
+    /// Only a tag at the very end counts: that is where Paseo puts it, and text that merely quotes one stays the
+    /// person's own. Finding a tag can only lower how much the text is trusted, never raise it.
+    public init?(prompt: String) {
+        let ns = prompt as NSString
+        guard let match = Self.tag.firstMatch(in: prompt, range: NSRange(location: 0, length: ns.length)),
+              let kind = Kind(rawValue: ns.substring(with: match.range(at: 1))) else { return nil }
+        let attributes = ns.substring(with: match.range(at: 2)) as NSString
+        self.kind = kind
+        sourceAgentId = Self.source.firstMatch(in: attributes as String, range: NSRange(location: 0, length: attributes.length))
+            .map { attributes.substring(with: $0.range(at: 1)) }
+        body = ns.substring(to: match.range.location)
+    }
+}

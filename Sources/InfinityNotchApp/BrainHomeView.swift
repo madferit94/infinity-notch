@@ -283,6 +283,7 @@ struct BrainHomeView: View {
                             Text(item.title).font(.body).lineLimit(2)
                             Spacer(minLength: 0)
                             if item.isInferredCandidate { Text("결정 후보").font(.caption).foregroundStyle(secondaryInk) }
+                            if item.isAgentWrittenTask { Text("에이전트가 적음").font(.caption).foregroundStyle(secondaryInk) }
                         }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .bottom) { Rectangle().fill(edge).frame(height: 1) }.contentShape(Rectangle())
                     } else {
@@ -290,7 +291,7 @@ struct BrainHomeView: View {
                             tile(item.kind == "todo" ? .power : .mind)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                                Text([item.isInferredCandidate ? "결정 후보" : "", item.reason, "근거 " + String(item.citations.count) + "개"].filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text([item.isInferredCandidate ? "결정 후보" : "", item.isAgentWrittenTask ? "에이전트가 적음" : "", item.reason, "근거 " + String(item.citations.count) + "개"].filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.callout).foregroundStyle(secondaryInk)
                             }
                             Spacer(); Image(systemName: "chevron.right").foregroundStyle(secondaryInk)

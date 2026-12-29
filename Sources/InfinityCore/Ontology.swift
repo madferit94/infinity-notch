@@ -65,6 +65,7 @@ public struct SessionDigest: Equatable, Sendable, Encodable {
                 let e = stored.event
                 switch e.eventType {
                 case .promptSubmitted:
+                    if e.isAgentNotification { break }
                     requests += 1
                     if topic == nil, let text = e.payload["text"] {
                         let line = MarkerParser.stripMarkers(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")

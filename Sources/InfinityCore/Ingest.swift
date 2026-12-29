@@ -302,8 +302,17 @@ public struct IngestGate {
             if let m = obj["model"] as? String { payload["model"] = m }
             if let pm = obj["permission_mode"] as? String { payload["permission_mode"] = pm }
         case .promptSubmitted:
-            text("text", obj["prompt"] ?? obj["user_prompt"])
-            verification = .userStated
+            let prompt = obj["prompt"] ?? obj["user_prompt"]
+            if let envelope = (prompt as? String).flatMap(PaseoEnvelope.init(prompt:)) {
+                // Another agent wrote this text. It is kept as that agent's claim: markers in it decide nothing.
+                text("text", envelope.body)
+                verification = .agentClaim
+                keys["paseo_message"] = envelope.kind.rawValue
+                if let from = envelope.sourceAgentId { keys["paseo_from"] = from }
+            } else {
+                text("text", prompt)
+                verification = .userStated
+            }
         case .toolStarted, .toolCompleted, .toolFailed:
             let toolName = obj["tool_name"] as? String ?? "unknown"
             payload["tool_name"] = toolName

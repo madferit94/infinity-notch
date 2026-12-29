@@ -48,7 +48,8 @@ public enum Ontology {
                                   actions: ["훅 설치·제거"])
         case .session: return .init(name: "세션", meaning: "에이전트의 대화 한 번", properties: ["agent", "from", "to", "requests", "tools", "failures"],
                                     actions: ["스냅", "인계 명령 복사", "목록에서 삭제(숨김)"])
-        case .task: return .init(name: "할 일", meaning: "표식으로 남긴 할 일", properties: ["key", "statement", "status"],
+        case .task: return .init(name: "할 일", meaning: "표식으로 남긴 할 일(에이전트가 적은 것은 pending_reason이 agent_claim)",
+                                 properties: ["key", "statement", "status", "pending_reason"],
                                  actions: ["[완료 키]로 닫기"])
         case .decision: return .init(name: "결정", meaning: "이유와 함께 남긴 결정, 또는 검토를 기다리는 결정 후보",
                                      properties: ["key", "statement", "reason", "status", "pending_reason", "superseded_by"],

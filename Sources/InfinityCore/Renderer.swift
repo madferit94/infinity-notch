@@ -101,7 +101,11 @@ public enum Renderer {
         if ts.isEmpty { s += "- 명시된 작업 없음\n" }
         for t in ts.sorted(by: { $0.topicKey < $1.topicKey }) {
             let mark = t.status == .done ? "[x]" : (t.status == .doneClaimed ? "[~] (완료 주장·미검증)" : "[ ]")
-            s += "- \(mark) `\(t.topicKey)` \(quote(t.statement)) · \(src(t.sources, v))\(mockTag(t.isMock))\n"
+            let author = t.pendingReason == "agent_claim" ? " · 에이전트가 적음" : ""
+            s += "- \(mark) `\(t.topicKey)` \(quote(t.statement))\(author) · \(src(t.sources, v))\(mockTag(t.isMock))\n"
+        }
+        if ts.contains(where: { $0.pendingReason == "agent_claim" }) {
+            s += "\n\"에이전트가 적음\"은 에이전트가 남긴 할 일입니다. 직접 정한 일로 바꾸려면 같은 키로 `[할일 키] 내용` 한 줄을 보내세요.\n"
         }
         if ts.contains(where: { $0.status == .doneClaimed }) {
             s += "\n완료 주장은 에이전트의 말입니다. 직접 확인했다면 에이전트 대화에 `[완료 키]` 한 줄을 보내세요. 다음 스냅에서 완료로 바뀝니다.\n"
@@ -120,6 +124,8 @@ public enum Renderer {
             if i.kind == .fileChanged, i.content.hasPrefix("/"), !isInside(i.content, root: v.root) { line += " · 프로젝트 밖" }
             if i.kind == .fileChanged, let who = v.fileAgents[i.content], !who.isEmpty { line += " · " + who }
             if let x = i.attrs["exit_code"] { line += " → exit \(x)" } else if i.kind == .command { line += " → 결과 미확인" }
+            // A prompt that arrived through an orchestrator from another agent, not typed by the person.
+            if i.kind == .requirement, i.verification != .userStated { line += " · 다른 에이전트가 보낸 요청" }
             line += " · `\(i.verification.rawValue)` · \(src(i.sources, v))\(mockTag(i.isMock))"
             s += line + "\n"
         }

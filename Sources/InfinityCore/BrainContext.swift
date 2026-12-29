@@ -49,6 +49,8 @@ public struct BrainEntry: Codable, Identifiable {
     /// automatically, whose key is only an internal hash.
     public var topic: String?
     public var isInferredCandidate: Bool { state == "pending" && pendingReason == "semantic_inference" }
+    /// A task an agent wrote down and the person has not written themselves.
+    public var isAgentWrittenTask: Bool { kind == "todo" && pendingReason == "agent_claim" }
 }
 public struct ContextResult: Codable {
     public let project, state: String
@@ -171,7 +173,7 @@ public extension SnapCoordinator {
                     citations: Set(record.sources).sorted().compactMap { citations[$0] },
                     supersededBy: record.status == .superseded ? successor : nil,
                     linkedRuns: index.evidence(for: record.versionId, citations: citations),
-                    pendingReason: record.status == .pending ? record.pendingReason : nil,
+                    pendingReason: record.status == .pending || record.kind == "todo" ? record.pendingReason : nil,
                     topic: record.topicKey.hasPrefix("candidate.") ? nil : record.topicKey)
             }
         }

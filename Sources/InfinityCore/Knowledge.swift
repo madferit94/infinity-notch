@@ -47,7 +47,10 @@ public struct RuleFactsExtractor: KnowledgeExtractor {
             }
             switch e.eventType {
             case .promptSubmitted:
-                if let t = e.payload["text"] { add(.requirement, .soul, MarkerParser.stripMarkers(t), [:], .userStated) }
+                // A notice that another agent finished is not something anyone asked for. A prompt another agent
+                // sent is a request, but that agent's: it keeps the standing its record has.
+                if e.isAgentNotification { break }
+                if let t = e.payload["text"] { add(.requirement, .soul, MarkerParser.stripMarkers(t), [:], e.verification) }
             case .toolCompleted, .toolFailed:
                 if e.eventType == .toolCompleted, EditCapture.tools.contains(e.payload["tool_name"] ?? ""),
                    let files = e.payload["files"], e.payload["exit_code"].flatMap(Int.init) ?? 0 == 0 {
@@ -268,8 +271,11 @@ public enum DecisionResolver {
                 status = closing.contains { $0.verification == .userStated } ? .done : .doneClaimed
             }
             let vid = "t_" + String(Hashing.sha256Hex("\(projectId)|todo|\(key)").prefix(20))
+            // An agent may write a task down, and it helps the next session, but it is that agent's word for what
+            // is left, not the person's. The task says so until the person writes it themselves.
+            let agentWrote = def.kind == .todo && def.verification != .userStated && def.verification != .userConfirmed
             result.append(DecisionVersion(versionId: vid, kind: "todo", topicKey: key, statement: def.kind == .todo ? def.content : key,
-                                          reason: nil, status: status, supersededBy: nil, pendingReason: nil,
+                                          reason: nil, status: status, supersededBy: nil, pendingReason: agentWrote ? "agent_claim" : nil,
                                           firstTs: sorted.first!.timestamp, sources: sorted.flatMap { $0.sourceDeliveryIds },
                                           isMock: sorted.contains { $0.isMock }))
         }

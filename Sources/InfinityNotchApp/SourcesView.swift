@@ -72,7 +72,7 @@ struct SourcesView: View {
                     Image(systemName: symbol(event.eventType)).frame(width: 17).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(event.eventType.sourceTitle).font(.callout.weight(.semibold))
+                            Text(title(event)).font(.callout.weight(.semibold))
                             Spacer()
                             Text(event.timestamp, format: .dateTime.month().day().hour().minute())
                                 .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -111,6 +111,12 @@ struct SourcesView: View {
         case nil: return "미스냅"
         default: return value ?? ""
         }
+    }
+
+    /// A prompt is "사용자 요청" only when the person typed it; an orchestrator can deliver another agent's text.
+    private func title(_ event: CommonEvent) -> String {
+        guard event.eventType == .promptSubmitted, event.verification != .userStated else { return event.eventType.sourceTitle }
+        return event.isAgentNotification ? "다른 에이전트의 알림" : "다른 에이전트가 보낸 요청"
     }
 
     private func evidence(_ value: VerificationStatus) -> String {

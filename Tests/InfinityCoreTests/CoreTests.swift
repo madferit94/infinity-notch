@@ -3648,3 +3648,73 @@ private struct TwoProjects {
         #expect(ISOTime.date(other) == reference.date(from: other), "\(other)")
     }
 }
+
+@Test func aPromptAnotherAgentSentThroughPaseoIsNotThePersonsWord() throws {
+    let f = try Fixture(), root = f.dir.path
+    let gate = IngestGate(policy: Policy(projects: [.init(root: root)]))
+    func prompt(_ text: String, session: String = "MOCK_child") throws -> CommonEvent {
+        let wire: [String: Any] = ["cwd": root, "session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": text]
+        var event = try gate.evaluate(agent: .claude, stdin: JSONSerialization.data(withJSONObject: wire)).get()
+        event.origin = .devMock
+        return event
+    }
+    let typed = try prompt("개발용 예시(MOCK) 직접 쓴 요청\n[할일 docs] 문서 쓰기")
+    let sender = "0d44d416-8b4f-4dd7-a4a5-d7a4e9b70855"
+    let tag = "<paseo-message kind=\"agent-message\" message-id=\"afcd209b\" source-agent-id=\"\(sender)\" source-agent-title=\"개발용 예시(MOCK) · 상위\" length=\"52\"/>"
+    // Sent by an agent: the tag goes, the text stays, and it is that agent's claim.
+    let sent = try prompt("개발용 예시(MOCK) 이어서 해줘\n[결정 store] 파일에 저장한다 이유: 단순함\n[완료 docs]\n\n" + tag)
+    #expect(sent.verification == .agentClaim && sent.payload["text"]?.contains("paseo-message") == false)
+    #expect(sent.payload["text"]?.hasPrefix("개발용 예시(MOCK) 이어서 해줘") == true)
+    #expect(sent.providerKeys["paseo_message"] == "agent-message" && sent.providerKeys["paseo_from"] == sender)
+    // A long prompt is cut to the stored size after the tag is read, so the tag is found even then.
+    let long = try prompt(String(repeating: "가", count: 6_000) + "\n\n" + tag)
+    #expect(long.verification == .agentClaim && long.payload["text"]?.contains("paseo-message") == false)
+    // A notice that a child agent finished is not a request at all.
+    let notice = try prompt("<agent-response>\n개발용 예시(MOCK) 끝났습니다\n</agent-response>\n\n<paseo-message kind=\"agent-notification\" message-id=\"m:final\" source-agent-id=\"\(sender)\" source-server-id=\"srv_MOCK\" source-agent-title=\"하위\" event=\"finished\" length=\"20\"/>", session: "MOCK_parent")
+    #expect(notice.verification == .agentClaim && notice.isAgentNotification)
+    // Typed by the person: unchanged, also when the text only talks about such a tag.
+    let quoting = try prompt("이 태그가 뭐야? <paseo-message kind=\"agent-message\" length=\"1\"/> 라고 붙던데")
+    #expect(typed.verification == .userStated && typed.providerKeys["paseo_message"] == nil)
+    #expect(quoting.verification == .userStated && quoting.payload["text"]?.contains("paseo-message") == true)
+
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool"))
+    for event in [typed, sent, notice] { try f.store.insert(spool.read(spool.write(event))) }
+    #expect(try f.snap.snap(projectId: sent.projectId).status == .verified)
+    let page = try String(contentsOf: f.brain.appendingPathComponent("wiki/projects").appendingPathComponent(
+        try #require(try f.store.project(sent.projectId)?.slug) + ".md"), encoding: .utf8)
+    // The agent's markers decide nothing: its decision waits as a claim, and its "done" is only a claim.
+    #expect(page.contains("보류(agent_claim): 파일에 저장한다"))
+    #expect(page.contains("[~] (완료 주장·미검증) `docs` 문서 쓰기"))
+    #expect(page.contains("개발용 예시(MOCK) 이어서 해줘 · 다른 에이전트가 보낸 요청 · `agent_claim`"))
+    #expect(page.contains("개발용 예시(MOCK) 직접 쓴 요청 · `user_stated`"))
+    #expect(!page.contains("끝났습니다") && !page.contains("paseo-message"))
+    // The parent session only received a notice: no request is counted for it.
+    #expect(page.contains("`MOCK_par` ·") && page.contains("시작·종료 기록만"))
+}
+
+@Test func aTaskAnAgentWroteSaysSoUntilThePersonWritesIt() throws {
+    let f = try Fixture()
+    func agentSays(_ text: String, at time: Double, turn: String) throws {
+        var said = f.event("x", at: time)
+        said.eventType = .turnStopped; said.verification = .agentClaim
+        said.payload = ["last_assistant_message": text]; said.providerKeys = ["turn_id": turn]
+        try f.store.insert(said)
+    }
+    try f.store.insert(f.event("[할일 keep] 개발용 예시(MOCK) 사용자가 쓴 일", at: 10))
+    try agentSays("개발용 예시(MOCK) 끝\n[할일 later] 에이전트가 남긴 일\n[결정 pick] 에이전트 결정 이유: 그냥", at: 20, turn: "t2")
+    #expect(try f.save().status == .verified)
+    let pageURL = f.brain.appendingPathComponent("wiki/projects/mock-project.md")
+    var page = try String(contentsOf: pageURL, encoding: .utf8)
+    #expect(page.contains("- [ ] `keep` 개발용 예시(MOCK) 사용자가 쓴 일 · src:"))
+    #expect(page.contains("- [ ] `later` 에이전트가 남긴 일 · 에이전트가 적음 · src:"))
+    #expect(page.contains("보류(agent_claim): 에이전트 결정"))
+    let rows = try f.store.db.query("SELECT topic_key, pending_reason FROM decision_versions WHERE kind='todo' ORDER BY topic_key")
+    #expect(rows.map { $0.str("pending_reason") } == [nil, "agent_claim"])
+    // Once the person writes the same task, it is theirs.
+    var own = f.event("[할일 later] 개발용 예시(MOCK) 내가 정한 일", at: 30)
+    own.providerKeys = ["prompt_id": "two"]
+    try f.store.insert(own)
+    #expect(try f.save().status == .verified)
+    page = try String(contentsOf: pageURL, encoding: .utf8)
+    #expect(page.contains("- [ ] `later` 개발용 예시(MOCK) 내가 정한 일 · src:") && !page.contains("에이전트가 적음"))
+}

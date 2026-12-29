@@ -158,6 +158,11 @@ public struct CommonEvent: Codable, Sendable, Equatable {
 
     public var sessionKey: String { "\(agentType.rawValue):\(sessionId)" }
 
+    /// A prompt record that is Paseo's notice about another agent (it finished, it waits), not a request.
+    public var isAgentNotification: Bool {
+        eventType == .promptSubmitted && providerKeys["paseo_message"] == PaseoEnvelope.Kind.notification.rawValue
+    }
+
     /// IDs appear as file components in raw provenance paths.
     public static func safeIdentifier(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 160 && value.utf8.allSatisfy {
