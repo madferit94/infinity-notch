@@ -3620,3 +3620,31 @@ private struct TwoProjects {
     #expect(ProjectIdentity.projectId(root: composed) != event.projectId)
     #expect(try f.store.projectId(root: "/MOCK/다른폴더") == nil)
 }
+
+// MARK: review 2026-12-29 — long use
+
+@Test func storedTimesReadTheSameWithoutTheFormatter() throws {
+    let reference = ISO8601DateFormatter()
+    reference.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    reference.timeZone = TimeZone(secondsFromGMT: 0)
+    // Edges first (epoch, leap days, century rules, the last instant the fast path accepts), then random instants.
+    var samples: [Int64] = [0, 1, 999, 951_782_400_000, 951_868_799_999, 4_107_542_400_000, 1_798_547_454_877,
+                            1_709_164_800_000, 1_709_251_199_999, 32_503_679_999_999]
+    var generator = SystemRandomNumberGenerator()
+    for _ in 0..<4_000 { samples.append(Int64.random(in: 0..<32_503_680_000_000, using: &generator)) }
+    for millis in samples {
+        let text = reference.string(from: Date(timeIntervalSince1970: Double(millis) / 1000))
+        let fast = try #require(ISOTime.written(text), "\(text)")
+        // The same instant to the last bit, so writing it back gives the same text and the same sort order.
+        #expect(fast == reference.date(from: text), "\(text)")
+        #expect(ISOTime.string(fast) == text, "\(text)")
+    }
+    // Shapes the app does not write are left to the formatter, which answers as it always did.
+    for other in ["2026-12-29T12:37:55Z", "2026-12-29T12:37:55.123+09:00", "2026-02-30T00:00:00.000Z", "2026-13-01T00:00:00.000Z",
+                  "2026-12-29T24:00:00.000Z", "2026-12-29T12:60:00.000Z", "2026-12-29T12:37:60.000Z", "2026-12-29 12:37:55.123Z",
+                  "1969-12-31T23:59:59.999Z", "3000-01-01T00:00:00.000Z", "2026-12-29T12:37:55.12aZ", "2026-12-29T12:37:55.123z",
+                  "２０２６-12-29T12:37:55.123Z", "2026-12-29T12:37:55.1234Z", ""] {
+        #expect(ISOTime.written(other) == nil, "\(other)")
+        #expect(ISOTime.date(other) == reference.date(from: other), "\(other)")
+    }
+}

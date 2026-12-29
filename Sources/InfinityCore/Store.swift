@@ -14,7 +14,40 @@ public enum ISOTime {
         return formatter
     }
     public static func string(_ d: Date) -> String { formatter.string(from: d) }
-    public static func date(_ s: String) -> Date? { formatter.date(from: s) }
+    public static func date(_ s: String) -> Date? { written(s) ?? formatter.date(from: s) }
+
+    /// Reads the one shape `string(_:)` writes, `yyyy-MM-ddTHH:mm:ss.SSSZ`, without the Foundation formatter.
+    /// A snap decodes every stored event of its project, and the formatter was two thirds of that time.
+    /// Anything that is not exactly this shape returns nil and goes to the formatter, so results do not change.
+    static func written(_ s: String) -> Date? {
+        var s = s
+        return s.withUTF8 { b -> Date? in
+            guard b.count == 24, b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58, b[19] == 46, b[23] == 90 else { return nil }
+            func number(_ from: Int, _ count: Int) -> Int? {
+                var n = 0
+                for i in from..<(from + count) {
+                    let digit = Int(b[i]) - 48
+                    guard digit >= 0, digit <= 9 else { return nil }
+                    n = n * 10 + digit
+                }
+                return n
+            }
+            guard let y = number(0, 4), let mo = number(5, 2), let d = number(8, 2), let h = number(11, 2),
+                  let mi = number(14, 2), let sec = number(17, 2), let ms = number(20, 3),
+                  y >= 1970, y <= 2999, mo >= 1, mo <= 12, d >= 1, h <= 23, mi <= 59, sec <= 59 else { return nil }
+            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+            let length = mo == 2 ? (leap ? 29 : 28) : ([4, 6, 9, 11].contains(mo) ? 30 : 31)
+            guard d <= length else { return nil }
+            // Days since 1970-01-01 in the Gregorian calendar (Howard Hinnant's days_from_civil).
+            let yy = mo <= 2 ? y - 1 : y
+            let era = yy / 400, yearOfEra = yy - era * 400
+            let dayOfYear = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1
+            let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+            let days = era * 146_097 + dayOfEra - 719_468
+            let millis = (((days * 24 + h) * 60 + mi) * 60 + sec) * 1000 + ms
+            return Date(timeIntervalSince1970: Double(millis) / 1000)
+        }
+    }
 }
 
 public struct StoredEvent: Sendable, Equatable {

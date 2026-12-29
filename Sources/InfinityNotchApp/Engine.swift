@@ -182,7 +182,9 @@ final class PanelModel: ObservableObject {
     let paseoLink = PaseoLinkState()
     private var polling = false
     private var checkingWindowPolicy = false
-    private let queue = DispatchQueue(label: "InfinityNotch.storage")
+    // Each piece of storage work releases its temporary Foundation objects when it ends. Without this a queue
+    // keeps them until it happens to go idle, and an app that snaps for weeks holds memory it no longer uses.
+    private let queue = DispatchQueue(label: "InfinityNotch.storage", autoreleaseFrequency: .workItem)
     var current: Engine.Card? { cards.first { $0.id == selection } ?? cards.first }
 
     var homeWindow: NSWindow?
