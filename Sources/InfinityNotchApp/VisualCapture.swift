@@ -323,6 +323,9 @@ struct VisualCapture {
             Text(UnlistedProjectRow.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             UnlistedProjectRow(model: model, item: left)
         }.padding(12).frame(width: 420).background(Color(white: 0.11)), to: output.appendingPathComponent("settings-unlisted-row.png"))
+        // The sound and auto-snap-scene switches with their notes, at the same width.
+        try hosted(SnapPresentationRows(model: model).padding(12).frame(width: 420).background(Color(white: 0.11)),
+                   to: output.appendingPathComponent("settings-presentation.png"))
         try png(RailSheet(), to: output.appendingPathComponent("micro-states.png"))
 
         model.detail = try engine.sourceDetail(for: initial)
