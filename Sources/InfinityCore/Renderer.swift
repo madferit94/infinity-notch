@@ -51,6 +51,16 @@ public enum Renderer {
     }
     static func mockTag(_ m: Bool) -> String { m ? " · **MOCK(개발용 예시)**" : "" }
     static func quote(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: " ⏎ ") }
+    /// A command on one line, and what to add after it when it was cut. A script fed to the shell through a
+    /// here-document runs to thousands of characters; the page shows how it starts and how long it is. The whole
+    /// text stays in the snap's raw record, which the line's `src` names.
+    static let commandLength = 240
+    static func command(_ text: String) -> (shown: String, note: String) {
+        let flat = quote(text)
+        guard flat.count > commandLength else { return (flat, "") }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        return (String(flat.prefix(commandLength)) + "…", " (앞부분만 · 전체 \(lines)줄 \(text.count)자)")
+    }
 
     static func header(owned path: String, v: ProjectSnapshotView) -> String {
         """
@@ -69,7 +79,10 @@ public enum Renderer {
     > 메모는 같은 폴더의 `*.notes.md`에 쓰세요(앱이 수정하지 않음).
     """
 
-    public static func decisionsSection(_ v: ProjectSnapshotView) -> String {
+    /// `brief` is for the handoff, which the next agent reads in full every time: each topic shows its current
+    /// decision and the latest one it replaced, and finished tasks are counted once there are many. The project
+    /// page keeps every version.
+    public static func decisionsSection(_ v: ProjectSnapshotView, brief: Bool = false) -> String {
         var s = "## 결정\n"
         let decisions = v.decisions.filter { $0.kind == "decision" }
         let candidates = decisions.filter { $0.status == .pending && $0.pendingReason == "semantic_inference" }
@@ -81,12 +94,21 @@ public enum Renderer {
             for d in g where d.status == .current {
                 s += "- **현재**: \(quote(d.statement)) · 이유: \(d.reason.map(quote) ?? "—") · \(src(d.sources, v))\(mockTag(d.isMock))\n"
             }
-            for d in g where d.status == .superseded {
+            // The full page lists every version in the order it was said. A brief page keeps the most recent.
+            func latest(_ list: [DecisionVersion], _ count: Int) -> [DecisionVersion] {
+                guard brief, list.count > count else { return list }
+                let kept = Set(list.sorted { ($0.firstTs, $0.versionId) > ($1.firstTs, $1.versionId) }.prefix(count).map(\.versionId))
+                return list.filter { kept.contains($0.versionId) }
+            }
+            let older = g.filter { $0.status == .superseded }, waiting = g.filter { $0.status == .pending }
+            for d in latest(older, 1) {
                 s += "- 이전(대체됨): \(quote(d.statement)) · 이유: \(d.reason.map(quote) ?? "—") · \(src(d.sources, v))\(mockTag(d.isMock))\n"
             }
-            for d in g where d.status == .pending {
+            for d in latest(waiting, 2) {
                 s += "- 보류(\(d.pendingReason ?? "?")): \(quote(d.statement)) · \(src(d.sources, v))\(mockTag(d.isMock))\n"
             }
+            let left = older.count - latest(older, 1).count + waiting.count - latest(waiting, 2).count
+            if left > 0 { s += "- … 이전·보류 \(left)건 더 (`project.md`)\n" }
         }
         if !candidates.isEmpty {
             s += "\n## 자동 추출한 결정 후보 (검토 대기)\n"
@@ -99,11 +121,14 @@ public enum Renderer {
         s += "\n## 남은 작업\n"
         let ts = v.decisions.filter { $0.kind == "todo" }
         if ts.isEmpty { s += "- 명시된 작업 없음\n" }
-        for t in ts.sorted(by: { $0.topicKey < $1.topicKey }) {
+        let finished = ts.filter { $0.status == .done }.count
+        let countOnly = brief && finished > 5
+        for t in ts.sorted(by: { $0.topicKey < $1.topicKey }) where !(countOnly && t.status == .done) {
             let mark = t.status == .done ? "[x]" : (t.status == .doneClaimed ? "[~] (완료 주장·미검증)" : "[ ]")
             let author = t.pendingReason == "agent_claim" ? " · 에이전트가 적음" : ""
             s += "- \(mark) `\(t.topicKey)` \(quote(t.statement))\(author) · \(src(t.sources, v))\(mockTag(t.isMock))\n"
         }
+        if countOnly { s += "- [x] 완료 \(finished)건 (`project.md`)\n" }
         if ts.contains(where: { $0.pendingReason == "agent_claim" }) {
             s += "\n\"에이전트가 적음\"은 에이전트가 남긴 할 일입니다. 직접 정한 일로 바꾸려면 같은 키로 `[할일 키] 내용` 한 줄을 보내세요.\n"
         }
@@ -118,7 +143,12 @@ public enum Renderer {
         var s = "## \(title)\n"
         if items.isEmpty { return s + "- 없음\n" }
         for i in items.prefix(limit) {
-            var line = "- \(i.kind == .fileChanged ? "`\(home(i.content))`" : quote(i.content))"
+            var line: String
+            switch i.kind {
+            case .fileChanged: line = "- `\(home(i.content))`"
+            case .command, .error: let c = command(i.content); line = "- \(c.shown)\(c.note)"
+            default: line = "- \(quote(i.content))"
+            }
             if i.kind == .error, let file = i.attrs["file"] { line += " `\(home(file))`" }
             // An agent may write outside the folder it was started in (its own memory, a sibling checkout).
             if i.kind == .fileChanged, i.content.hasPrefix("/"), !isInside(i.content, root: v.root) { line += " · 프로젝트 밖" }
@@ -181,7 +211,7 @@ public enum Renderer {
         s += "# 작업 인계: \(v.slug)\n\n\(warning)\n\n"
         if v.hasMock { s += "> ⚠️ **MOCK(개발용 예시) 데이터 포함** — 실제 세션 기록이 아닙니다.\n\n" }
         s += "- 프로젝트 경로: `\(home(v.root))`\n- 세대: `\(v.snapId)` (이 디렉터리의 문서는 서로 같은 세대로 일관됩니다)\n- 상세: `project.md`\n\n"
-        s += decisionsSection(v) + "\n"
+        s += decisionsSection(v, brief: true) + "\n"
         s += itemsSection("프로젝트 목적과 최근 요청", [.requirement], v, limit: 5) + "\n"
         s += itemsSection("변경된 파일", [.fileChanged], v, limit: 15) + "\n"
         s += completedCommands(events, view: v) + "\n"
@@ -206,7 +236,8 @@ public enum Renderer {
         var section = "## 종료 코드 0을 관측한 명령\n"
         if sources.isEmpty { return section + "- 없음\n" }
         for (command, _) in recent.sorted(by: { ($0.value, $0.key) > ($1.value, $1.key) }).prefix(10) {
-            section += "- `\(quote(command))` → exit 0 · \(src(sources[command] ?? [], view))\n"
+            let c = Self.command(command)
+            section += "- `\(c.shown)`\(c.note) → exit 0 · \(src(sources[command] ?? [], view))\n"
         }
         return section
     }

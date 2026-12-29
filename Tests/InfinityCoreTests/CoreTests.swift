@@ -3718,3 +3718,50 @@ private struct TwoProjects {
     page = try String(contentsOf: pageURL, encoding: .utf8)
     #expect(page.contains("- [ ] `later` 개발용 예시(MOCK) 내가 정한 일 · src:") && !page.contains("에이전트가 적음"))
 }
+
+@Test func theHandoffStaysShortWhenTheRecordGrowsLong() throws {
+    let f = try Fixture()
+    var n = 0
+    func say(_ text: String, at time: Double) throws {
+        n += 1
+        var e = f.event(text, at: time); e.providerKeys = ["prompt_id": "p\(n)"]
+        try f.store.insert(e)
+    }
+    func ran(_ command: String, exit code: String, at time: Double) throws {
+        n += 1
+        var e = f.event("x", at: time)
+        e.eventType = .toolCompleted; e.verification = .observed; e.providerKeys = ["tool_use_id": "u\(n)"]
+        e.payload = ["tool_name": "Bash", "command": command, "exit_code": code]
+        try f.store.insert(e)
+    }
+    // One topic decided five times, and eight tasks of which seven are finished.
+    for i in 1...5 { try say("[결정 store] 개발용 예시(MOCK) 저장 방식 \(i)번 이유: \(i)번째 이유", at: Double(i * 10)) }
+    for i in 1...8 { try say("[할일 task-\(i)] 개발용 예시(MOCK) 일 \(i)", at: Double(100 + i)) }
+    for i in 1...7 { try say("[완료 task-\(i)]", at: Double(200 + i)) }
+    // A script handed to the shell in one command, a short command, and a long one that failed.
+    let script = "python3 - <<'E'\n" + (1...60).map { "line_\($0) = '개발용 예시(MOCK) 본문 \($0)'" }.joined(separator: "\n") + "\nE"
+    try ran(script, exit: "0", at: 300)
+    try ran("python3 -m pytest -q", exit: "0", at: 301)
+    try ran(script + "\nexit 3", exit: "3", at: 302)
+    #expect(try f.save().status == .verified)
+    let handoff = try String(contentsOf: f.brain.appendingPathComponent("handoffs/mock-project/latest.md"), encoding: .utf8)
+    let page = try String(contentsOf: f.brain.appendingPathComponent("wiki/projects/mock-project.md"), encoding: .utf8)
+
+    // The handoff: the current decision, the one it replaced, and a count of the rest. The page: all five.
+    #expect(handoff.contains("**현재**: 개발용 예시(MOCK) 저장 방식 5번") && handoff.contains("이전(대체됨): 개발용 예시(MOCK) 저장 방식 4번"))
+    #expect(!handoff.contains("저장 방식 3번") && handoff.contains("- … 이전·보류 3건 더 (`project.md`)"))
+    #expect((1...5).allSatisfy { page.contains("저장 방식 \($0)번") } && !page.contains("이전·보류"))
+    // Finished tasks are counted, the open one is listed. The page lists every task.
+    #expect(handoff.contains("- [ ] `task-8` 개발용 예시(MOCK) 일 8") && handoff.contains("- [x] 완료 7건 (`project.md`)") && !handoff.contains("`task-3`"))
+    #expect((1...8).allSatisfy { page.contains("`task-\($0)`") })
+    // A long command shows how it starts and how long it is, on both pages; a short one is left as it is.
+    for text in [handoff, page] {
+        #expect(text.contains("python3 - <<'E' ⏎ line_1 = '개발용 예시(MOCK) 본문 1'") && text.contains("(앞부분만 · 전체 62줄 "))
+        #expect(!text.contains("본문 30") && text.contains("python3 -m pytest -q"))
+        #expect(text.split(separator: "\n").allSatisfy { $0.count < 700 })
+    }
+    // Nothing was dropped from the record itself: the raw line still holds the whole script.
+    let raw = try String(contentsOf: f.brain.appendingPathComponent("raw/codex/MOCK_local").appendingPathComponent(
+        try #require(try FileManager.default.contentsOfDirectory(atPath: f.brain.appendingPathComponent("raw/codex/MOCK_local").path).first)), encoding: .utf8)
+    #expect(raw.contains("본문 30") && raw.contains("본문 60"))
+}
