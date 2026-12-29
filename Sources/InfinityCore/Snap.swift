@@ -140,17 +140,66 @@ public final class SnapCoordinator {
         recoveryNotes = try finishErasures()
         let fm = FileManager.default
         let known = Set(try store.db.query("SELECT gen_dir FROM snapshots").compactMap { $0.str("gen_dir") })
-        for d in (try? fm.contentsOfDirectory(atPath: snapshotsDir.path)) ?? [] {
-            if !known.contains(d) && d.range(of: #"^(?:\.tmp-)?\d{8}-\d{6}-[0-9a-f]{8}$"#, options: .regularExpression) != nil {
-                try? fm.removeItem(at: snapshotsDir.appendingPathComponent(d))
-            }
+        // A snap interrupted before its commit leaves its folder behind: a ".tmp-" one, or at most one finished
+        // folder the ledger never heard of. Those go. Several unknown finished folders mean something else: the
+        // ledger lost rows (the database was replaced or restored from an older copy). Those folders may be the only
+        // copy of that work, so they stay and the person is told.
+        let pattern = #"^(?:\.tmp-)?\d{8}-\d{6}-[0-9a-f]{8}$"#
+        let unknown = ((try? fm.contentsOfDirectory(atPath: snapshotsDir.path)) ?? [])
+            .filter { !known.contains($0) && $0.range(of: pattern, options: .regularExpression) != nil }
+        let finished = unknown.filter { !$0.hasPrefix(".tmp-") }
+        for d in unknown where d.hasPrefix(".tmp-") || finished.count == 1 {
+            try? fm.removeItem(at: snapshotsDir.appendingPathComponent(d))
+        }
+        if finished.count > 1 {
+            recoveryNotes.append("원장에 없는 스냅 폴더 \(finished.count)개를 그대로 두었습니다(snapshots/ 아래). 데이터베이스가 바뀌었거나 옛 사본으로 돌아간 것으로 보입니다.")
         }
         try store.locked {
             for r in try store.db.query("SELECT snap_id FROM snapshots WHERE status IN ('committed','needs_attention') ORDER BY created_at") {
-                _ = try publishAndVerify(snapId: r.str("snap_id")!)
+                let id = r.str("snap_id")!
+                do { _ = try publishAndVerify(snapId: id) }
+                catch let crash as SimulatedCrash { throw crash }
+                catch { recoveryNotes.append(try setAside(id, after: error)) }
             }
         }
         Publisher(brain: brain).pruneDisplaced(now: now(), protecting: Set(try publicationConflicts().map(\.snap)))
+    }
+
+    /// A committed snapshot whose publish throws must not keep the storage from opening. Before 2026-12-30 the error
+    /// left `recover()`, the app never became ready, the hooks filled the spool to its limit and then dropped
+    /// records, and "저장소 다시 열기" failed the same way.
+    ///
+    /// Two cases. Its own files are whole and something outside stopped the publish (a locked page, a full disk):
+    /// it stays waiting with the reason recorded, and the next snap or start tries again. Its own files are gone or
+    /// altered: it can never be published, and while it waits no project can snap. It is marked failed and gives up
+    /// its claim on the pages. Its records are still in the ledger and are in every page a later snap writes; what
+    /// is lost is the raw copy of that one range.
+    private func setAside(_ snapId: String, after error: Error) throws -> String {
+        let row = try store.db.query("SELECT gen_dir, manifest_sha FROM snapshots WHERE snap_id=?", [.text(snapId)]).first
+        let reason = (error as NSError).localizedDescription
+        var whole = false
+        if let name = row?.str("gen_dir"), let expected = row?.str("manifest_sha") {
+            let dir = snapshotsDir.appendingPathComponent(name)
+            if let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")), Hashing.sha256Hex(data) == expected,
+               let manifest = try? JSONDecoder().decode(Manifest.self, from: data) {
+                whole = manifest.files.allSatisfy { Publisher.sha(dir.appendingPathComponent($0.gen)) == $0.sha }
+            }
+        }
+        if whole {
+            try store.db.run("UPDATE snapshots SET status='needs_attention', error=? WHERE snap_id=?",
+                             [.text("publish_failed: " + reason), .text(snapId)])
+            return "스냅 하나를 위키에 내보내지 못했습니다(\(reason)). 저장소는 열었습니다. 원인을 해결한 뒤 스냅을 다시 실행하세요."
+        }
+        try store.db.transaction {
+            try store.db.run("""
+                UPDATE publications SET pending_snap=NULL, pending_sha=NULL, detail=NULL, state='done'
+                WHERE pending_snap=? AND state!='local_only'
+                """, [.text(snapId)])
+            try store.db.run("DELETE FROM publications WHERE state='done' AND published_sha IS NULL")
+            try store.db.run("UPDATE snapshots SET status='failed', error=? WHERE snap_id=?",
+                             [.text("generation_lost: " + reason), .text(snapId)])
+        }
+        return "저장하다 만 스냅 하나의 파일이 없어지거나 바뀌어 그 스냅을 취소했습니다. 기록은 원장에 남아 있고 다음 스냅의 문서에 들어갑니다(그 구간의 원본 사본만 없습니다)."
     }
 
     // MARK: snap

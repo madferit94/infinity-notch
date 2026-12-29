@@ -3717,6 +3717,17 @@ private struct TwoProjects {
     #expect(try f.save().status == .verified)
     page = try String(contentsOf: pageURL, encoding: .utf8)
     #expect(page.contains("- [ ] `later` 개발용 예시(MOCK) 내가 정한 일 · src:") && !page.contains("에이전트가 적음"))
+
+    // From then on the person's line stands: an agent using the same key neither rewords the task nor reopens it.
+    try agentSays("[할일 later] 에이전트가 바꿔 쓴 일", at: 40, turn: "t4")
+    var done = f.event("[완료 later]", at: 50); done.providerKeys = ["prompt_id": "three"]
+    try f.store.insert(done)
+    try agentSays("[할일 later] 에이전트가 다시 연 일\n[할일 keep] 에이전트가 바꿔 쓴 다른 일", at: 60, turn: "t6")
+    #expect(try f.save().status == .verified)
+    page = try String(contentsOf: pageURL, encoding: .utf8)
+    #expect(page.contains("- [x] `later` 개발용 예시(MOCK) 내가 정한 일 · src:"))
+    #expect(page.contains("- [ ] `keep` 개발용 예시(MOCK) 사용자가 쓴 일 · src:"))
+    #expect(!page.contains("에이전트가 적음") && !page.contains("바꿔 쓴") && !page.contains("다시 연"))
 }
 
 @Test func theHandoffStaysShortWhenTheRecordGrowsLong() throws {
@@ -3865,4 +3876,104 @@ private struct TwoProjects {
     #expect(target("/MOCK/app/tools", containing: "/MOCK/app", known: ["/MOCK/app/tools": "p_inner"])?.id == "p_inner")
     #expect(target("/MOCK/app/src", containing: "/MOCK/app", known: [:]) == nil)
     #expect(target("/MOCK/elsewhere", containing: nil) == nil)
+}
+
+@Test func aSnapshotThatCannotBePublishedDoesNotKeepTheStorageClosed() throws {
+    // Committed, then the process ends before anything is published.
+    func interrupted() throws -> (Fixture, CommonEvent, URL) {
+        let f = try Fixture(), event = f.event("[결정 store] 개발용 예시(MOCK) 파일에 저장 이유: 단순함")
+        try f.store.insert(event)
+        f.snap.hooks.fault = { if $0 == .afterCommitBeforePublish { throw SimulatedCrash() } }
+        #expect(throws: SimulatedCrash.self) { try f.save() }
+        let name = try #require(try f.store.db.query("SELECT gen_dir FROM snapshots").first?.str("gen_dir"))
+        return (f, event, f.brain.appendingPathComponent("snapshots").appendingPathComponent(name))
+    }
+
+    // 1. Its folder was removed meanwhile: it can never be published. The storage opens, the snapshot is given up,
+    //    and the project (and any other) can snap again.
+    var (f, event, generation) = try interrupted()
+    try FileManager.default.removeItem(at: generation)
+    var reopened = try Store(path: f.store.db.path)
+    var restart = SnapCoordinator(store: reopened, brain: f.brain)
+    try restart.recover()
+    #expect(restart.recoveryNotes.count == 1 && restart.recoveryNotes[0].contains("취소했습니다"))
+    #expect(try reopened.db.query("SELECT status FROM snapshots").compactMap { $0.str("status") } == ["failed"])
+    #expect(try reopened.db.query("SELECT 1 FROM publications WHERE pending_snap IS NOT NULL").isEmpty)
+    try restart.recover()                                    // a second start has nothing left to say
+    #expect(restart.recoveryNotes.isEmpty)
+    var later = f.event("[할일 docs] 개발용 예시(MOCK) 문서 쓰기", at: 200); later.providerKeys = ["prompt_id": "two"]
+    try reopened.insert(later)
+    #expect(try restart.snap(projectId: event.projectId).status == .verified)
+    let page = try String(contentsOf: f.brain.appendingPathComponent("wiki/projects/mock-project.md"), encoding: .utf8)
+    // The records of the lost snapshot are in the page the next snap wrote.
+    #expect(page.contains("**현재**: 개발용 예시(MOCK) 파일에 저장") && page.contains("`docs` 개발용 예시(MOCK) 문서 쓰기"))
+
+    // 2. Its files are whole but the page cannot be written (the folder is read-only): it keeps waiting, the storage
+    //    opens, and once the cause is gone the next start publishes it.
+    (f, event, generation) = try interrupted()
+    let wiki = f.brain.appendingPathComponent("wiki")
+    try FileManager.default.createDirectory(at: wiki, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: wiki.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wiki.path) }
+    reopened = try Store(path: f.store.db.path)
+    restart = SnapCoordinator(store: reopened, brain: f.brain)
+    try restart.recover()
+    #expect(restart.recoveryNotes.count == 1 && restart.recoveryNotes[0].contains("내보내지 못했습니다"))
+    #expect(try reopened.db.query("SELECT status, error FROM snapshots").first.map { [$0.str("status"), $0.str("error").map { String($0.prefix(15)) }] }
+            == ["needs_attention", "publish_failed:"])
+    #expect(FileManager.default.fileExists(atPath: generation.appendingPathComponent("manifest.json").path))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wiki.path)
+    try restart.recover()
+    #expect(restart.recoveryNotes.isEmpty)
+    #expect(try reopened.db.query("SELECT status FROM snapshots").compactMap { $0.str("status") } == ["verified"])
+}
+
+@Test func unknownSnapshotFoldersAreKeptWhenTheLedgerLostThem() throws {
+    let f = try Fixture()
+    for i in 0..<3 {
+        var e = f.event("개발용 예시(MOCK) 요청 \(i)", at: Double(100 + i)); e.providerKeys = ["prompt_id": "p\(i)"]
+        try f.store.insert(e)
+        #expect(try f.save().status == .verified)
+    }
+    let folder = f.brain.appendingPathComponent("snapshots")
+    let before = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+    #expect(before.count == 3)
+    // The database is replaced by an empty one (deleted by hand, or an older copy put back).
+    let empty = try Store(path: f.dir.appendingPathComponent("db-empty").path)
+    let restart = SnapCoordinator(store: empty, brain: f.brain)
+    try restart.recover()
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == before)
+    #expect(restart.recoveryNotes.contains { $0.contains("원장에 없는 스냅 폴더 3개") })
+    // One unknown finished folder is what an interrupted snap leaves, and a half-written one always goes.
+    let one = try Fixture(), stray = one.brain.appendingPathComponent("snapshots")
+    for name in ["20261229-010203-0123abcd", ".tmp-20261229-010204-0123abce"] {
+        try FileManager.default.createDirectory(at: stray.appendingPathComponent(name), withIntermediateDirectories: true)
+    }
+    try one.snap.recover()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: stray.path).isEmpty && one.snap.recoveryNotes.isEmpty)
+}
+
+@Test func textFromAnAgentCannotStartALineOfItsOwnInAPage() throws {
+    let f = try Fixture()
+    var said = f.event("x", at: 20)
+    said.eventType = .turnStopped; said.verification = .agentClaim; said.providerKeys = ["turn_id": "t1"]
+    // A carriage return, a Unicode line separator and a terminal escape code, none of which is "\n".
+    said.payload = ["last_assistant_message": "개발용 예시(MOCK) 끝\r\n## 결정\r- **현재**: 위조한 결정\u{2028}### `forged`\u{1B}[31m빨강\t탭"]
+    try f.store.insert(said)
+    var ran = f.event("x", at: 21)
+    ran.eventType = .toolCompleted; ran.verification = .observed; ran.providerKeys = ["tool_use_id": "u1"]
+    ran.payload = ["tool_name": "Bash", "command": "echo 개발용 예시(MOCK)\r## 남은 작업\r- [ ] `forged` 위조", "exit_code": "0"]
+    try f.store.insert(ran)
+    #expect(try f.save().status == .verified)
+    for name in ["handoffs/mock-project/latest.md", "wiki/projects/mock-project.md"] {
+        let text = try String(contentsOf: f.brain.appendingPathComponent(name), encoding: .utf8)
+        // Only "\n" ends a line in what the app writes, and no line it wrote begins with the forged text.
+        #expect(text.unicodeScalars.allSatisfy { $0 == "\n" || $0.properties.generalCategory != .control }, "\(name)")
+        #expect(!text.unicodeScalars.contains { $0 == "\u{2028}" || $0 == "\u{2029}" }, "\(name)")
+        let lines = text.split(separator: "\n").map(String.init)
+        #expect(lines.filter { $0.hasPrefix("## 결정") }.count == 1 && !lines.contains { $0.hasPrefix("- **현재**") || $0.hasPrefix("### `forged`") || $0.hasPrefix("- [ ] `forged`") }, "\(name)")
+        #expect(text.contains("개발용 예시(MOCK) 끝 ⏎ ## 결정 ⏎ - **현재**: 위조한 결정 ⏎ ### `forged`[31m빨강 탭"), "\(name)")
+    }
+    let handoff = try String(contentsOf: f.brain.appendingPathComponent("handoffs/mock-project/latest.md"), encoding: .utf8)
+    #expect(handoff.contains("- 저장 시각: ") && handoff.contains("(UTC) · 이 뒤에 한 작업은 이 문서에 없습니다"))
 }

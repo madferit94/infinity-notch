@@ -39,7 +39,7 @@ public enum Renderer {
     /// Display only: project identity and policy matching keep using the path the file system reports.
     static func home(_ p: String) -> String {
         let h = NSHomeDirectory()
-        return (p.hasPrefix(h) ? "~" + p.dropFirst(h.count) : p).precomposedStringWithCanonicalMapping
+        return quote((p.hasPrefix(h) ? "~" + p.dropFirst(h.count) : p).precomposedStringWithCanonicalMapping)
     }
     static func isInside(_ path: String, root: String) -> Bool {
         let base = root.hasSuffix("/") ? String(root.dropLast()) : root
@@ -50,7 +50,23 @@ public enum Renderer {
         return "src: \(shown)\(ids.count > 3 ? " +\(ids.count - 3)" : "")"
     }
     static func mockTag(_ m: Bool) -> String { m ? " · **MOCK(개발용 예시)**" : "" }
-    static func quote(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: " ⏎ ") }
+    /// Text as part of one line of a page. Every kind of line break becomes " ⏎ " and other control characters are
+    /// dropped. Text an agent wrote must not be able to start a line of its own: a carriage return followed by
+    /// "## 결정" would read as a real heading to the next agent, and escape codes would reach the terminal.
+    static func quote(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        var afterReturn = false
+        for scalar in s.unicodeScalars {
+            defer { afterReturn = scalar == "\r" }
+            switch scalar {
+            case "\n" where afterReturn: continue                       // CRLF is one break, already written
+            case "\n", "\r", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}": out.append(contentsOf: " ⏎ ".unicodeScalars)
+            case "\t": out.append(" ")
+            default: if scalar.properties.generalCategory != .control { out.append(scalar) }
+            }
+        }
+        return String(out)
+    }
     /// A command on one line, and what to add after it when it was cut. A script fed to the shell through a
     /// here-document runs to thousands of characters; the page shows how it starts and how long it is. The whole
     /// text stays in the snap's raw record, which the line's `src` names.
@@ -210,7 +226,9 @@ public enum Renderer {
         var s = header(owned: path, v: v)
         s += "# 작업 인계: \(v.slug)\n\n\(warning)\n\n"
         if v.hasMock { s += "> ⚠️ **MOCK(개발용 예시) 데이터 포함** — 실제 세션 기록이 아닙니다.\n\n" }
-        s += "- 프로젝트 경로: `\(home(v.root))`\n- 세대: `\(v.snapId)` (이 디렉터리의 문서는 서로 같은 세대로 일관됩니다)\n- 상세: `project.md`\n\n"
+        s += "- 프로젝트 경로: `\(home(v.root))`\n- 세대: `\(v.snapId)` (이 디렉터리의 문서는 서로 같은 세대로 일관됩니다)\n"
+        // The next agent reads this later. How old it is decides how much of it still holds.
+        s += "- 저장 시각: \(minute(v.createdAt)) (UTC) · 이 뒤에 한 작업은 이 문서에 없습니다\n- 상세: `project.md`\n\n"
         s += decisionsSection(v, brief: true) + "\n"
         s += itemsSection("프로젝트 목적과 최근 요청", [.requirement], v, limit: 5) + "\n"
         s += itemsSection("변경된 파일", [.fileChanged], v, limit: 15) + "\n"

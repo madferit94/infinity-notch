@@ -262,7 +262,12 @@ public enum DecisionResolver {
         let todos = candidates.filter { ($0.kind == .todo || $0.kind == .todoDone) && $0.topicKey != nil }
         for (key, group) in Dictionary(grouping: todos, by: { $0.topicKey! }).sorted(by: { $0.key < $1.key }) {
             let sorted = group.sorted { $0.timestamp < $1.timestamp }
-            guard let def = sorted.last(where: { $0.kind == .todo }) ?? sorted.first else { continue }
+            // The task as the person wrote it stands. An agent writing the same key later neither rewords it nor
+            // reopens it after the person closed it; an agent's line defines only a task the person never wrote.
+            // (Agents are told to leave `[할일 키]` lines and can see the existing keys, so they do reuse them.)
+            func personal(_ c: KnowledgeCandidate) -> Bool { c.verification == .userStated || c.verification == .userConfirmed }
+            guard let def = sorted.last(where: { $0.kind == .todo && personal($0) })
+                    ?? sorted.last(where: { $0.kind == .todo }) ?? sorted.first else { continue }
             var status: DecisionVersion.Status = .open
             // What was said about it after the task was last written down. The person's own word settles it, and
             // an agent repeating the claim afterwards does not unsettle it; only writing the task again reopens it.
@@ -273,7 +278,7 @@ public enum DecisionResolver {
             let vid = "t_" + String(Hashing.sha256Hex("\(projectId)|todo|\(key)").prefix(20))
             // An agent may write a task down, and it helps the next session, but it is that agent's word for what
             // is left, not the person's. The task says so until the person writes it themselves.
-            let agentWrote = def.kind == .todo && def.verification != .userStated && def.verification != .userConfirmed
+            let agentWrote = def.kind == .todo && !personal(def)
             result.append(DecisionVersion(versionId: vid, kind: "todo", topicKey: key, statement: def.kind == .todo ? def.content : key,
                                           reason: nil, status: status, supersededBy: nil, pendingReason: agentWrote ? "agent_claim" : nil,
                                           firstTs: sorted.first!.timestamp, sources: sorted.flatMap { $0.sourceDeliveryIds },
