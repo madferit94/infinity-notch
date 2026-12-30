@@ -30,6 +30,9 @@ then [pair the button once](HERMES-PASEO.md) with `--connect-app` (section 2A). 
 in that sheet asks Hermes to open one new Codex session through Paseo.
 The selected task shows when the session was created, when it read the task and when it acknowledged the evidence.
 An acknowledgement can coexist with a pending approval. Check the actual work in Paseo.
+Leave the review open for a delayed acknowledgement. It rereads the same local receipt without starting another session.
+The same two decisions match in either order, including older receipts. If already paired, review the updated scripts and run `--connect-app` once more.
+For a password-protected local Paseo daemon, supply `INOTCH_PASEO_PASSWORD` for the initial model lookup and [meter probe or watch](HANDOFF-2026-12-30.md#6-paseo-제공자별-실제-감지-확인). Use the secure field in the app.
 Saving, copying, opening the review and cancelling it never start a session.
 For a terminal handoff, [hermes_handoff.py](scripts/hermes_handoff.py) uses the installed Hermes MCP registry in a temporary profile.
 It previews one verified task by default. Only `--dispatch` enables launch there. Pick one route per task.
