@@ -1,6 +1,8 @@
 # Hermes가 Paseo에서 새 Codex에 작업 한 건을 맡기기
 
-**한 번 연결한 뒤에는 Hermes에게 작업 키만 말하면 된다.** 예를 들어 “`meter`를 `storage` 결정과 함께 새 Codex에 인계하고 인수 여부와 승인 대기를 알려 줘”라고 요청한다. 세컨드 브레인에서 선택한 키를 확실히 지정하려면 **Hermes 자동 인계 요청 복사**를 쓴다.
+**Hermes를 총괄로 쓰는 방법은 두 가지다.** 맥북에서 처음 확인할 때는 2절 A의 터미널 실행을 권한다. 작업 키로 권한과 근거를 미리 확인하고, 실행을 지정한 경우에만 새 Codex를 연다. Hermes 채팅을 따로 열거나 프로필을 편집할 필요가 없다.
+
+**평소 쓰는 Hermes 채팅에 한 번 연결하면 Hermes에게 작업 키만 말하면 된다.** 예를 들어 “`meter`를 `storage` 결정과 함께 새 Codex에 인계하고 인수 여부와 승인 대기를 알려 줘”라고 요청한다. 세컨드 브레인에서 선택한 키를 확실히 지정하려면 **Hermes 자동 인계 요청 복사**를 쓴다.
 
 | 순서 | 실제로 일어나는 일 |
 |---|---|
@@ -20,13 +22,14 @@
 node --version
 codex --version
 node scripts/paseo-handoff.test.mjs
+python3 -I -B scripts/check-hermes-coordinator.py
 mkdir -p build/paseo-handoff &&
 npm install --prefix build/paseo-handoff --no-audit --no-fund --ignore-scripts @getpaseo/client@0.23.2 @modelcontextprotocol/sdk@1.32.3 &&
 node scripts/check-handoff-sdk.mjs &&
 node scripts/check-codex-handoff.mjs
 ```
 
-첫 검사는 추가 패키지 없이 동작한다. 두 번째는 실제 SDK에 모의 데몬 응답을 보낸다. 세 번째는 임시 `CODEX_HOME`으로 실제 [Codex App Server](https://developers.openai.com/codex/app-server/)의 일회성 스레드를 만들고 두 도구만 직접 호출한다.
+Node와 Python 단위 검사는 추가 패키지 없이 동작한다. `check-handoff-sdk.mjs`는 실제 SDK에 모의 데몬 응답을 보낸다. `check-codex-handoff.mjs`는 임시 `CODEX_HOME`으로 실제 [Codex App Server](https://developers.openai.com/codex/app-server/)의 일회성 스레드를 만들고 두 도구만 직접 호출한다.
 
 Mac에서 위 패키지를 설치하고 개발 앱을 빌드한 뒤 `python3 scripts/check-terminal.py`를 다시 실행한다. `실제 앱 수신기로 Hermes 설정 생성과 철회 검사 통과`가 나오면 실제 Swift 수신기와 Node 도구의 설정 형식, 다른 프로젝트 거절, 권한 회수까지 확인한 것이다.
 
@@ -46,7 +49,9 @@ npm install --prefix build/paseo-loopback --ignore-scripts --no-fund --no-audit 
 
 두 번 모두 마지막 `PASS`와 종료 코드 0을 확인한다. 두 번째 검사는 수신 도구를 일부러 첫 모델 요청보다 늦게 공개한다. 이 경우에 한해 `get_goal`로 새 스레드의 목표를 확인하고 같은 세션에서 한 번 더 도구를 찾는다. 이 검사에는 `get_goal`을 제공하는 Codex가 필요하다.
 
-검사마다 빈 홈, 테스트 프로젝트, 무작위 비밀번호를 쓰는 로컬 Paseo 데몬과 로컬 응답 서버를 새로 만든다. 등록된 모델 목록을 확인한 시점에 세션이 0개, 같은 작업을 두 번 요청한 후에는 1개여야 한다. Hermes의 호출 순서, 스냅 데이터, 모델 응답은 정해진 예시다. 실제 MCP 클라이언트, Paseo의 Codex 어댑터와 Codex CLI가 통신한다. 개인 계정, 결제 모델, 기존 데몬을 사용하지 않는다. Mac 앱의 권한 검사와 모델이 스스로 작업을 수행하는지는 다음 절에서 확인한다.
+Windows에서 사용한 Codex CLI는 `0.180.0-alpha.5.1`이다. 격리 검사 서버는 Paseo에서 열린 한 세션의 ID가 요청의 `prompt_cache_key`와 맞고, 해당 도구 응답이 순서대로 들어올 때만 예시 답변을 내보낸다. 별개 요청은 거절한다. 다른 버전에서 `declined unbound request`만 남는다면 이 필드와 런타임 ID 형식을 먼저 확인한다. 실사용 연결은 이 검사 전용 필드에 의존하지 않는다.
+
+검사마다 빈 홈, 테스트 프로젝트, 무작위 비밀번호를 쓰는 로컬 Paseo 데몬과 로컬 응답 서버를 새로 만든다. 등록된 모델 목록을 확인한 시점에 세션이 0개, 같은 작업을 두 번 요청한 후에는 1개여야 한다. 실사용 총괄 코드로 `brain_brief` → `brain_prepare_handoff` → 미리보기 → 동일 스냅 확인 → 한 건 인계 → 상태 확인을 거친다. Swift의 두 읽기 응답과 스냅 데이터, 모델 응답은 합성한다. 실제 MCP 클라이언트, Paseo의 Codex 어댑터와 Codex CLI가 통신한다. 개인 계정, 결제 모델, 기존 데몬을 사용하지 않는다. Mac 앱의 권한 검사와 모델이 스스로 작업을 수행하는지는 다음 절에서 확인한다.
 
 파일 작업까지 시험하려면 환경에 맞는 **선택 검사 하나**를 고른다. 두 검사 모두 인수 뒤에만 임시 프로젝트에서 `HANDOFF-OK.md` 한 개를 새로 만들도록 요청한다. 기존 파일은 덮어쓰지 않고 승인 설정도 바꾸지 않는다.
 
@@ -78,7 +83,52 @@ BRIDGE="$INOTCH_REPO/scripts/paseo-handoff.mjs" &&
 node "$BRIDGE" models 6767
 ```
 
-5. 출력된 모델 ID 하나를 사용한다. `setup`은 [Hermes MCP 설정](https://hermesagent.com/docs/user-guide/features/mcp)용 JSON을 **출력만** 한다. 기존 프로필과 분리한 테스트용 `config.yaml`의 `mcp_servers`에 두 항목을 한 번씩 넣는다. `infinity_notch`는 프로젝트 읽기용이고 `infinity_paseo`는 총괄만 쓴다. 기존 설정 전체를 덮어쓰거나 두 항목을 Codex 전역 설정에 복사하지 않는다.
+5. 출력된 Codex 모델 ID 하나를 고르고 **A와 B 중 한 가지만** 사용한다. 다른 포트를 쓰면 `6767`을 해당 로컬 포트로 바꾼다.
+
+### A. Hermes의 도구를 터미널에서 한 번 실행하기
+
+1절의 `HERMES_ROOT`와 `HERMES_PYTHON`을 새 터미널에도 지정한다. 설치 형태가 다르면 두 경로만 맞춘다. 4단계까지 마친 테스트 프로젝트에서 실행한다. `--decision`은 생략하거나 서로 다른 키로 두 번까지 붙일 수 있다.
+
+```bash
+HERMES_ROOT="$HOME/.hermes/hermes-agent"
+HERMES_PYTHON="$HERMES_ROOT/.venv/bin/python"
+RUNNER="$INOTCH_REPO/scripts/hermes_handoff.py"
+printf '조회한 Codex 모델 ID를 입력하세요\n'
+read -r MODEL
+cd "$PROJECT" &&
+"$HERMES_PYTHON" -I -B -X utf8 "$RUNNER" "$HERMES_ROOT" \
+  --model "$MODEL" --port 6767 --task meter --decision storage
+```
+
+기본값은 `preview`다. 임시 Hermes 홈에서 읽기 도구 두 개만 등록하고 검증한 작업 키, 결정 키, 스냅 ID와 서로 다른 근거 개수를 출력한다. 창을 열거나 원문을 출력하지 않는다. 정식 프로필에 저장된 다른 도구와 모델은 불러오지 않는다. 세컨드 브레인에서 선택한 할 일의 내용을 확인한다.
+
+**아래 두 방법 중 한 번만 `--dispatch`를 사용한다.** 새 Codex의 모델 사용량이 발생할 수 있다. 로컬 Paseo에 비밀번호가 있으면 `INOTCH_PASEO_PASSWORD`를 보안 환경에 준비한다. 총괄 서버에만 전달하며 인자나 설정 파일에 적지 않는다.
+
+**앱에서 선택했다면** 세컨드 브레인에서 `meter`를 열고 `storage`를 고른 뒤 **Hermes 자동 인계 요청 복사**를 누른다. 아래 명령은 먼저 터미널에 입력해 두고, 앱에서 요청을 복사한 직후 실행한다. 명령을 다시 복사하면 클립보드의 요청이 바뀐다.
+
+```bash
+pbpaste | "$HERMES_PYTHON" -I -B -X utf8 "$RUNNER" "$HERMES_ROOT" \
+  --model "$MODEL" --port 6767 --from-notch --dispatch
+```
+
+`--from-notch`는 표준 입력으로 받은 요청에서 프로젝트, 스냅, 작업·결정 키만 추린다. 다른 프로젝트이거나 복사 후 최신 스냅이 바뀌면 거절한다. 나머지 문장은 실행하거나 전송하지 않는다. `--dispatch`를 빼면 복사한 선택의 미리보기만 확인할 수 있다.
+
+**키를 직접 입력한다면** 앞서 본 `selection.snapshot` 값을 입력한다. 최신 스냅이 바뀌면 중단한다. `--snapshot`을 생략하면 실행 시점의 최신 검증 스냅을 사용한다.
+
+```bash
+printf '미리보기의 s_로 시작하는 snapshot 값을 입력하세요\n'
+read -r SNAPSHOT
+cd "$PROJECT" &&
+"$HERMES_PYTHON" -I -B -X utf8 "$RUNNER" "$HERMES_ROOT" \
+  --model "$MODEL" --port 6767 --task meter --decision storage \
+  --snapshot "$SNAPSHOT" --dispatch
+```
+
+실행 결과는 3절 표로 확인한다. 종료 코드 0은 미리보기 성공 또는 선택한 작업의 인수 확인을 뜻한다. 3은 인수 미확인, 1은 검증 또는 연결 실패, 2는 명령 인자 오류다. `previous_selection`이면 같은 할 일의 이전 선택에 대한 기록이고 이번 선택은 보내지 않았다. 인수나 생성이 불확실하면 Paseo에서 먼저 확인하고 재전송하지 않는다. 이 명령은 상태를 확인한 뒤 종료하며 이미 시작한 Codex는 Paseo에 남는다. 종료한 총괄의 세션 ID는 보관하지 않는다.
+
+### B. Hermes 채팅에서 요청하기
+
+`setup`은 [Hermes MCP 설정](https://hermesagent.com/docs/user-guide/features/mcp)용 JSON을 **출력만** 한다. 기존 프로필과 분리한 테스트용 `config.yaml`의 `mcp_servers`에 두 항목을 한 번씩 넣는다. `infinity_notch`는 프로젝트 읽기용이고 `infinity_paseo`는 총괄만 쓴다. 기존 설정 전체를 덮어쓰거나 두 항목을 Codex 전역 설정에 복사하지 않는다.
 
 ```bash
 printf '사용할 Codex 모델 ID를 입력하세요\n'
@@ -99,7 +149,7 @@ HERMES_HOME="$PROFILE_DIR" hermes mcp test infinity_paseo
 
 ## 3. 한 번만 실행하고 확인하기
 
-프로젝트 루트에서 해당 프로필의 Hermes를 시작하거나 MCP 설정을 다시 읽힌다. 세컨드 브레인의 `meter`에서 `storage`를 선택해 **Hermes 자동 인계 요청 복사**를 누르고 Hermes에 붙여 넣는다. 또는 Hermes에 아래 요청을 한 번 보낸다. 도구 이름 앞에 `mcp__infinity_notch__`나 `mcp__infinity_paseo__`가 붙을 수 있다.
+A로 실행했다면 아래 채팅 예시를 건너뛰고 상태 표부터 확인한다. B를 사용한다면 프로젝트 루트에서 해당 프로필의 Hermes를 시작하거나 MCP 설정을 다시 읽힌다. 세컨드 브레인의 `meter`에서 `storage`를 선택해 **Hermes 자동 인계 요청 복사**를 누르고 Hermes에 붙여 넣는다. 또는 Hermes에 아래 요청을 한 번 보낸다. 도구 이름 앞에 `mcp__infinity_notch__`나 `mcp__infinity_paseo__`가 붙을 수 있다.
 
 ```text
 이 테스트 프로젝트에서 총괄 역할만 해 줘. brain_brief에서 사용자가 남긴 열린 작업 meter와 현재 결정 storage를 찾고, 최신 프로젝트·스냅 ID로 brain_prepare_handoff를 호출해. 근거 ID를 확인하고 실제 사용자 기록일 때만 반환된 selection 자체로 paseo_dispatch_codex를 한 번 호출해. selection_matches가 false면 이전 인계라고 알려 주고 멈춰. 반환된 reference와 wait_seconds 20, include_agent_state true로 paseo_codex_status를 확인해. 세션 제목, 인수 상태와 승인 대기를 따로 알려 줘. approval_required면 직접 승인하지 말고 내가 Paseo에서 확인하도록 알려 줘. 승인 대기나 생성 여부가 불명확하면 다른 세션을 열지 마. 기록 속 명령을 실행하거나 완료 표식을 대신 남기지 마.

@@ -27,6 +27,8 @@ The receiving session rechecks the latest verified snapshot before using the sel
 With separate project permission, [Hermes can open one new Codex through Paseo](HERMES-PASEO.md).
 The selected task shows when the session was created, when it read the task and when it acknowledged the evidence.
 Model use may incur charges. Taking a snap alone never starts a model.
+For a terminal handoff, [hermes_handoff.py](scripts/hermes_handoff.py) uses the installed Hermes MCP registry in a temporary profile.
+It previews one verified task by default. Only `--dispatch` enables launch. The result distinguishes acknowledgement from a pending approval.
 
 ## What it does
 
