@@ -104,7 +104,7 @@ public enum ProjectExport {
         - wiki/projects/\(slug).md: 프로젝트 위키 (같은 이름의 .notes.md는 사용자가 쓴 메모)
         - handoffs/, snapshots/, raw/: 인계 문서, 스냅 세대, 스냅 당시의 원본 이벤트(마스킹됨)
         - export.json: 파일 목록과 SHA-256
-        각 스냅 세대의 index.md·log.md에는 당시의 다른 프로젝트 이름과 경로가 들어 있을 수 있습니다.
+        각 스냅 세대의 index.md(이전 버전이 만든 세대는 log.md도)에는 당시의 다른 프로젝트 이름과 경로가 들어 있을 수 있습니다.
         \(containsMock ? "개발용 예시(MOCK) 이벤트가 포함되어 있습니다.\n" : "")
         """
         try AtomicFile.write(Data(note.utf8), to: folder.appendingPathComponent("README.txt"), permissions: 0o600)

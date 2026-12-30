@@ -23,6 +23,11 @@ bin="$(scripts/build.sh --show-bin-path)"
 /usr/bin/swiftc -module-cache-path "$PWD/build/module-cache" -I "$bin/Modules" \
   scripts/dev/history-scale.swift "$bin"/InfinityCore.build/*.swift.o -lsqlite3 -o "$run_dir/scale"
 (cd "$run_dir" && /usr/bin/time -l ./scale "$mode")
+# 디스크: 세대 폴더 전체와 마지막 세대 하나의 크기(킬로바이트). 저장 횟수에 따라 세대 하나가 커지는지 본다.
+if [[ $mode == series ]]; then
+    last="$(ls "$INOTCH_BRAIN/snapshots" | tail -1)"
+    echo "disk snapshots_kb $(du -sk "$INOTCH_BRAIN/snapshots" | cut -f1) last_generation_kb $(du -sk "$INOTCH_BRAIN/snapshots/$last" | cut -f1) last_log_bytes $(stat -f %z "$INOTCH_BRAIN/snapshots/$last/log.md")"
+fi
 [[ $mode != split ]] || exit 0
 python3 -I - "$mode" <<'PY'
 import os

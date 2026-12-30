@@ -481,3 +481,66 @@ func anEditRacingTheRecoveredSharedPageIsPreservedAndCanBeResolved(archive: Bool
     try two.sendOther("MOCK-THIRD", session: "MOCK-other-2")
     #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
 }
+
+/// 세대 폴더에는 그 스냅의 로그 줄만 들어간다(전체 로그 사본이 세대마다 쌓이지 않는다). 공개된 로그는 전체다.
+/// 전체 사본을 가진 이전 버전의 세대도 그대로 복구된다.
+@Test func aGenerationKeepsOnlyItsOwnLogLineAndThePublishedLogIsWhole() throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    var sizes: [Int] = []
+    for i in 0..<6 {
+        try lab.send("MOCK-\(i)", sessionId: "MOCK-s\(i)")
+        let saved = try coordinator.snap(projectId: lab.project)
+        #expect(saved.status == .verified)
+        try two.sendOther("MOCK-o\(i)", session: "MOCK-o\(i)")
+        #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+        let own = try two.text(try #require(saved.genDir).appendingPathComponent("log.md"))
+        let id = try #require(saved.snapId)
+        #expect(own.components(separatedBy: "snap |").count == 2 && own.contains(id) && !own.contains("mock-other"))
+        sizes.append(own.utf8.count)
+    }
+    #expect(Set(sizes).count == 1)
+    let log = try two.text(two.log)
+    #expect(log.components(separatedBy: "snap | mock-journal |").count == 7 && log.components(separatedBy: "snap | mock-other |").count == 7)
+    #expect(try lab.store.db.query("SELECT path FROM publications WHERE state != 'done'").isEmpty)
+
+    // 이전 버전의 세대: 전체 로그 사본을 갖고 공개 전에 중단됐다. 다시 켜면 그대로 공개된다.
+    try lab.send("MOCK-OLD", sessionId: "MOCK-old")
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try coordinator.snap(projectId: lab.project) }
+    let row = try #require(lab.store.db.query("SELECT snap_id, gen_dir FROM snapshots WHERE status='committed'").first)
+    let dir = lab.brain.appendingPathComponent("snapshots").appendingPathComponent(try #require(row.str("gen_dir")))
+    let whole = try coordinator.sharedPages(generation: try #require(row.str("snap_id"))).log
+    var manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: dir.appendingPathComponent("manifest.json")))
+    let at = try #require(manifest.files.firstIndex { $0.gen == "log.md" })
+    manifest.files[at] = .init(gen: "log.md", target: "wiki/log.md", sha: Hashing.sha256Hex(whole))
+    try whole.write(to: dir.appendingPathComponent("log.md"))
+    let encoded = try JSONEncoder().encode(manifest)
+    try encoded.write(to: dir.appendingPathComponent("manifest.json"))
+    try lab.store.db.run("UPDATE snapshots SET manifest_sha=? WHERE snap_id=?", [.text(Hashing.sha256Hex(encoded)), .text(row.str("snap_id")!)])
+    let restarted = SnapCoordinator(store: lab.store, brain: lab.brain)
+    try restarted.recover()
+    #expect(try restarted.heldSnapshots(projectId: lab.project) == 0 && restarted.publicationConflicts().isEmpty)
+    #expect(try Data(contentsOf: two.log) == whole)
+}
+
+/// 지우기는 그 프로젝트의 스냅이 공용 문서를 바꾸며 보존해 둔 이전 사본("<스냅>+<해시>" 폴더)도 함께 치운다.
+/// 남겨 두면 지운 프로젝트의 이름이 든 예전 로그가 브레인에 남는다.
+@Test func erasingAlsoGathersTheSharedPageCopiesItsSnapshotsSetAside() throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    for i in 0..<2 {
+        try lab.send("MOCK-\(i)", sessionId: "MOCK-s\(i)")
+        #expect(try coordinator.snap(projectId: lab.project).status == .verified)
+        try two.sendOther("MOCK-o\(i)", session: "MOCK-o\(i)")
+        #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+    }
+    _ = try coordinator.erase(projectId: lab.project)
+    _ = try coordinator.erase(projectId: two.otherID)
+    var left: [String] = []
+    if let walk = FileManager.default.enumerator(at: lab.brain.appendingPathComponent(".inotch/displaced"), includingPropertiesForKeys: nil) {
+        for case let url as URL in walk where !url.hasDirectoryPath { left.append(url.lastPathComponent) }
+    }
+    #expect(left.isEmpty)
+    #expect(try !two.text(two.log).contains("mock-") && !two.text(two.index).contains("mock-"))
+}

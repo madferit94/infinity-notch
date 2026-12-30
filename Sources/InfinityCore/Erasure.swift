@@ -251,10 +251,19 @@ extension SnapCoordinator {
             if let text = try? String(contentsOf: notes, encoding: .utf8) { plan.notesWritten = text != Self.notesTemplate }
             else { plan.notesWritten = fm.fileExists(atPath: notes.path) }
         }
+        // 공용 문서를 원장에서 만들어 공개할 때 이전 파일은 "<스냅>+<해시>" 폴더에 보존된다. 그것도 이 스냅의 것이다.
+        let aside = [".inotch/displaced", ".inotch/kept-edits"].map { folder in
+            (folder, (try? fm.contentsOfDirectory(atPath: brain.appendingPathComponent(folder).path)) ?? [])
+        }
         for row in try store.db.query("SELECT snap_id, gen_dir FROM snapshots WHERE project_id=?", [.text(id)]) {
             guard let snap = row.str("snap_id"), let gen = row.str("gen_dir"),
                   CommonEvent.safeIdentifier(snap), CommonEvent.safeIdentifier(gen) else { continue }
             candidates += ["snapshots/" + gen, ".inotch/displaced/" + snap, ".inotch/kept-edits/" + snap]
+            for (folder, names) in aside {
+                for name in names where name.hasPrefix(snap + "+") && name.dropFirst(snap.count + 1).allSatisfy(\.isHexDigit) {
+                    candidates.append(folder + "/" + name)
+                }
+            }
         }
         for row in try store.db.query("""
             SELECT r.snap_id, s.agent_type, s.session_id FROM snapshot_ranges r JOIN snapshots n ON n.snap_id=r.snap_id

@@ -368,7 +368,10 @@ public final class SnapCoordinator {
         files.append(("handoff.md", handoffRel, Data(Renderer.handoff(view, path: handoffRel, events: visibleEvents).utf8)))
         let pages = try sharedPages(generation: snapId, adding: (slug, proj.root, createdAt, snapId, hasMock))
         files.append(("index.md", "wiki/index.md", pages.index))
-        files.append(("log.md", "wiki/log.md", pages.log))
+        // 세대에는 이 스냅의 로그 줄만 남긴다. 전체 로그 사본을 세대마다 넣으면 디스크 사용이 스냅 수의 제곱으로
+        // 늘어난다(300개에서 16MB). 공개하는 wiki/log.md는 항상 원장에서 만든 전체 로그(pages.log)다.
+        let ownLine = Renderer.log(entries: [(createdAt, slug, snapId, hasMock)], snapId: snapId)
+        files.append(("log.md", "wiki/log.md", Data(ownLine.utf8)))
         for r in ranges {
             guard let chunk = chunks[r.session] else { throw CocoaError(.fileReadCorruptFile) }
             let evs = rangeEvents[chunk.indices]
@@ -519,6 +522,8 @@ public final class SnapCoordinator {
             if let page = target == "wiki/index.md" ? current.index : target == "wiki/log.md" ? current.log : nil {
                 let sha = Hashing.sha256Hex(page)
                 wanted[target] = sha
+                // 로그는 세대 파일(이 스냅의 줄만 있음)이 아니라 항상 원장에서 만든 전체를 공개한다.
+                // 이전 버전이 만든 세대는 전체 사본을 갖고 있고, 내용이 지금의 원장과 같으면 그대로 쓴다.
                 if sha != f.sha { refreshed = page }
                 // 다른 세대나 삭제가 이 경로를 가져갔다. 문서와 기록이 모두 이 내용이면 할 일이 없다. 문서만 같고 기록이
                 // 다르면 바꿔 놓은 직후 기록 전에 중단된 것이므로, 아래에서 기록을 맞춘다(그대로 두면 다음 저장이
