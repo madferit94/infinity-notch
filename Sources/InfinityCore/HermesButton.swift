@@ -31,8 +31,18 @@ public enum HermesButton {
         let version: Int
         let project, root, support, brain, python, node, hermesRoot, scripts: String
         let hashes: [String: String]
+        /// Hermes installs that keep their packages outside the interpreter (no
+        /// venv/bin/python) record that folder at pairing time. Absent otherwise.
+        let site: String?
         public let model: String
         public let port: Int
+
+        /// The only command the button ever runs. Nothing here comes from the task text.
+        var arguments: [String] {
+            ["-I", "-B", "-X", "utf8", scripts + "/hermes_handoff.py", hermesRoot]
+                + (site.map { ["--site", $0] } ?? [])
+                + ["--model", model, "--port", String(port), "--from-notch", "--dispatch"]
+        }
 
         static let files = ["hermes_handoff.py", "paseo-handoff.mjs", "handoff/dispatch.mjs", "handoff/receiver.mjs"]
 
@@ -65,6 +75,12 @@ public enum HermesButton {
                   FileManager.default.isExecutableFile(atPath: link.python),
                   FileManager.default.isExecutableFile(atPath: link.node),
                   FileManager.default.fileExists(atPath: link.hermesRoot + "/tools/mcp/manager.py"),
+                  link.site.map({ site in
+                      var isDir: ObjCBool = false
+                      return site.hasPrefix("/") && site.rangeOfCharacter(from: .controlCharacters) == nil
+                          && URL(fileURLWithPath: site).lastPathComponent == "site-packages"
+                          && FileManager.default.fileExists(atPath: site, isDirectory: &isDir) && isDir.boolValue
+                  }) ?? true,
                   Set(link.hashes.keys) == Set(files) else { throw Failure.invalidLink }
             for name in files {
                 let url = URL(fileURLWithPath: link.scripts).appendingPathComponent(name)
@@ -131,9 +147,7 @@ public enum HermesButton {
                            "PATH": nodeBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
                            "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
         if !password.isEmpty { environment["INOTCH_PASEO_PASSWORD"] = password }
-        let args = ["-I", "-B", "-X", "utf8", link.scripts + "/hermes_handoff.py", link.hermesRoot,
-                    "--model", link.model, "--port", String(link.port), "--from-notch", "--dispatch"]
-        let data = try run(Invocation(executable: link.python, cwd: link.root, args: args,
+        let data = try run(Invocation(executable: link.python, cwd: link.root, args: link.arguments,
                                       environment: environment, input: Data(prompt.utf8)))
         // The local receipt is authoritative. Neither stdout nor a process exit
         // code is enough to claim the selected task reached the worker.

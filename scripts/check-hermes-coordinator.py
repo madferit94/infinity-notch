@@ -120,6 +120,42 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(list(folder.iterdir()), [saved])
             self.assertFalse((support / "paseo-handoffs-v1").exists())
 
+    def test_site_is_an_explicit_checked_folder_and_recorded_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            support = Path(tmp).resolve()
+            reader = {"args": ["mcp", "--expect-project", PROJECT],
+                      "env": {"INOTCH_SUPPORT": str(support), "INOTCH_BRAIN": str(support / "Brain")}}
+            site = support / "env with space" / "site-packages"
+            for bad in (Path("relative/site-packages"), support, site):
+                with self.assertRaises(run.Stop):
+                    run.checked_site(bad)
+            (site / "mcp").mkdir(parents=True)
+            with self.assertRaises(run.Stop):
+                run.checked_site(site)
+            (site / "mcp/__init__.py").write_bytes(b"")
+            self.assertEqual(run.checked_site(site), site)
+            with patch.object(run.shutil, "which", return_value=sys.executable):
+                plain = run.button_link(PROJECT, {"infinity_notch": reader}, support, "example", 6767)
+                linked = run.button_link(PROJECT, {"infinity_notch": reader}, support, "example", 6767, site)
+            self.assertNotIn("site", plain)
+            self.assertEqual(linked, dict(plain, site=str(site)))
+            # An interpreter that already imports the packages needs no probe.
+            with patch.object(run.importlib.util, "find_spec", return_value=object()), \
+                    patch.object(run.subprocess, "run") as probe:
+                self.assertIsNone(run.hermes_site(support))
+                probe.assert_not_called()
+            # Otherwise the launcher's answer must itself pass the folder check.
+            answer = type("Done", (), {"returncode": 0, "stdout": "noise\n" + str(site) + "\n"})()
+            with patch.object(run.importlib.util, "find_spec", return_value=None):
+                with patch.object(run.subprocess, "run", return_value=answer) as probe:
+                    self.assertEqual(run.hermes_site(support), site)
+                    self.assertEqual(probe.call_args.args[0][:3], [sys.executable, "-I", "-B"])
+                for reply in (type("Done", (), {"returncode": 1, "stdout": str(site)})(),
+                              type("Done", (), {"returncode": 0, "stdout": ""})(),
+                              type("Done", (), {"returncode": 0, "stdout": str(support)})()):
+                    with patch.object(run.subprocess, "run", return_value=reply), self.assertRaises(run.Stop):
+                        run.hermes_site(support)
+
     def test_failed_pairing_preserves_previous_link_and_cleans_temporary_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             support = Path(tmp).resolve()

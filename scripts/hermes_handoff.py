@@ -6,6 +6,7 @@ edit, model fallback or retry. Only an explicit dispatch can use Codex tokens.
 import argparse
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -224,7 +225,36 @@ def profile(model, port, dispatch):
     return project, config
 
 
-def button_link(project, config, root, model, port):
+def checked_site(site):
+    """An explicit folder of Hermes packages. Never a search path taken from the environment."""
+    require(site.is_absolute() and site.name == "site-packages" and site.is_dir() and
+            (site / "mcp/__init__.py").is_file(), "Hermes 패키지 폴더(site-packages)를 확인하세요.")
+    return site
+
+
+def hermes_site(root):
+    """Where this Hermes keeps its packages when the interpreter itself has none.
+
+    A venv interpreter already imports them and needs nothing. Newer installs keep
+    one shared interpreter and a separate environment folder that only the Hermes
+    launcher knows, so ask that launcher's own bootstrap once, before isolation.
+    """
+    if importlib.util.find_spec("mcp") is not None:
+        return None
+    probe = ("import os, sys; sys.path.insert(0, sys.argv[1]); sys._hermes_pin_default_home = True; "
+             "import hermes_bootstrap, mcp; "
+             "print(os.path.dirname(os.path.dirname(os.path.abspath(mcp.__file__))))")
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(root)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=root)
+        found = Path(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else None
+    except (OSError, IndexError, subprocess.SubprocessError):
+        found = None
+    require(found is not None, "Hermes 패키지 위치를 찾지 못했습니다. --site로 site-packages 폴더를 지정하세요.")
+    return checked_site(found)
+
+
+def button_link(project, config, root, model, port, site=None):
     """Record the explicitly selected local installation, never a command or a secret."""
     require(valid(PROJECT, project) and set(config) == {"infinity_notch"}, "읽기 전용 연결이 필요합니다.")
     reader = config["infinity_notch"]
@@ -242,10 +272,13 @@ def button_link(project, config, root, model, port):
         hashes[item] = hashlib.sha256(path.read_bytes()).hexdigest()
     # Keep the Python venv entrypoint intact. Resolving that symlink would
     # launch the system interpreter, which cannot import the Hermes packages.
-    return {"version": 1, "project": project, "root": str(Path.cwd().resolve()),
+    link = {"version": 1, "project": project, "root": str(Path.cwd().resolve()),
             "support": env["INOTCH_SUPPORT"], "brain": env["INOTCH_BRAIN"],
             "python": sys.executable, "node": str(Path(node).resolve()), "hermesRoot": str(root),
             "scripts": str(scripts), "hashes": hashes, "model": model.removeprefix("codex/"), "port": port}
+    if site is not None:
+        link["site"] = str(site)
+    return link
 
 
 def save_button_link(link):
@@ -280,6 +313,8 @@ def main():
     parser.add_argument("hermes_root", type=Path, help="trusted Hermes Agent source directory")
     parser.add_argument("--model", required=True, help="exact local Paseo Codex model ID")
     parser.add_argument("--port", type=int, default=6767)
+    parser.add_argument("--site", type=Path,
+                        help="Hermes site-packages folder, when this Python cannot import them by itself")
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--task")
     choice.add_argument("--from-notch", action="store_true", help="read the copied Hermes request from stdin")
@@ -303,13 +338,16 @@ def main():
     require((root / "tools/mcp/manager.py").is_file(), "설치된 Hermes 소스 위치를 확인하세요.")
     project, config = profile(args.model, args.port, args.dispatch)
     require(pasted is None or pasted["project"] == project, "복사한 요청과 현재 프로젝트가 다릅니다.")
-    link = button_link(project, config, root, args.model, args.port) if args.connect_app else None
+    site = checked_site(args.site) if args.site is not None else hermes_site(root)
+    link = button_link(project, config, root, args.model, args.port, site) if args.connect_app else None
     # A separate home prevents Hermes from reading/writing normal profiles
     # or persisting tool content. Each MCP process receives only its own config.
     with tempfile.TemporaryDirectory(prefix="notch-coordinator-") as folder:
         home = Path(folder).resolve()
         (home / ".hermes").mkdir(mode=0o700)
         sys.path.insert(0, str(root))
+        if site is not None:
+            sys.path.insert(1, str(site))
         env = {key: os.environ[key] for key in SAFE_ENV if key in os.environ}
         os.environ.clear()
         os.environ.update(env)

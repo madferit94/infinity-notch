@@ -3075,6 +3075,26 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let earlier = try send(other, mark: false)
     #expect(earlier.duplicate && !earlier.receipt.matchesSelection && earlier.agent == nil)
     #expect(calls == 2)
+
+    // A Hermes install without venv/bin/python records where its packages live.
+    // Only an existing absolute site-packages folder is passed on, as one argument.
+    func pair(site: String) throws -> HermesButton.Link {
+        var withSite = link
+        withSite["site"] = site
+        try fm.removeItem(at: file)
+        let json = try JSONSerialization.data(withJSONObject: withSite)
+        #expect(fm.createFile(atPath: file.path, contents: json, attributes: [.posixPermissions: 0o600]))
+        return try paired()
+    }
+    let site = base.appendingPathComponent("env with space/site-packages")
+    for bad in ["relative/site-packages", base.path, site.path] {
+        #expect(throws: HermesButton.Failure.invalidLink) { try pair(site: bad) }
+    }
+    try fm.createDirectory(at: site, withIntermediateDirectories: true)
+    #expect(try pair(site: site.path).arguments == [
+        "-I", "-B", "-X", "utf8", script.path, base.path, "--site", site.path,
+        "--model", "mock-model", "--port", "6767", "--from-notch", "--dispatch"])
+    #expect(connection.arguments.contains("--site") == false)
 }
 
 @Test func manualHandoffProcessRoundTripsPrivateInputWithoutAShell() throws {
