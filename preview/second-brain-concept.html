@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infinity Notch · 세컨드 브레인 화면 시안</title>
+<!-- Static design study. The six stone assets are the ones used by Infinity Notch.
+     No application data, network requests, model calls, or real launch controls. -->
+<style>
+:root{color-scheme:dark;--paper:#f4f5f6;--sub:#a5afbe;--faint:#8995a6;--line:#ffffff18;--aqua:#80e4dd;--gold:#edce91;--violet:#c6affd}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:#0c0f17}
+body{font:500 17px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans KR","Malgun Gothic",sans-serif;letter-spacing:-.45px;color:var(--paper);overflow:hidden}
+#desktop{position:absolute;inset:0 auto auto 0;width:1680px;height:1050px;transform-origin:0 0;
+background:radial-gradient(ellipse at 12% 0%,#40566b 0%,transparent 48%),radial-gradient(ellipse at 88% 15%,#493958 0,transparent 51%),radial-gradient(ellipse at 70% 120%,#224341 0,transparent 57%),#121b25}
+.flex,.spread,.center{display:flex;align-items:center;gap:10px}
+.spread{justify-content:space-between}
+.center{justify-content:center}
+.ico{width:20px;height:20px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bold,h1,h2,h3{font-weight:680;margin:0;letter-spacing:-.7px}
+h1{font-size:30px}h2{font-size:24px}h3{font-size:18px}
+p{margin:0;color:var(--sub);font-size:16px;line-height:1.6;word-break:keep-all}
+.tiny,small{font-size:14px;letter-spacing:-.28px;color:var(--faint)}
+.aqua{color:var(--aqua)}.gold{color:var(--gold)}.purple{color:var(--violet)}
+#menu{height:42px;padding:0 36px;background:#0d121932;font-size:15px;letter-spacing:-.2px}
+#menu>div{gap:23px}#menu>div:last-child{gap:16px}
+#notch{position:absolute;top:0;left:50%;transform:translateX(-50%);background:#030405;padding:0 22px;width:267px;height:48px;gap:8px;border-radius:0 0 19px 19px;box-shadow:0 1px 0 #ffffff19,0 8px 28px #03060b2b}
+#notch img{width:29px;height:29px;object-fit:contain}
+#app{position:absolute;inset:72px 40px 40px;display:grid;grid-template-rows:77px 1fr;grid-template-columns:260px 920px 1fr;overflow:hidden;
+background:#11151b;box-shadow:0 28px 85px #0009,0 0 0 1px #0007;border:1px solid #ffffff35;border-radius:23px}
+#bar{grid-column:1/4;background:linear-gradient(#22272f,#1b1f26);border-bottom:1px solid var(--line);font-size:16px;padding-right:25px}
+#bar .brand{width:260px;padding-left:22px;gap:8px}
+.light{width:13px;height:13px;border-radius:50%;box-shadow:0 0 0 .5px #0a0c10}
+.brand strong{margin-left:13px;letter-spacing:-.3px;font-size:17px}
+.crumbs{flex:1;margin-left:22px;color:#b9c1ce;gap:14px}
+.crumbs .ico{width:17px;color:var(--faint)}
+.crumbs .ico:first-child{width:22px;color:#c6d0dc;margin-right:13px}
+.btn{height:40px;padding:0 17px;border:1px solid #ffffff1a;border-radius:10px;font-size:16px;font-weight:650;background:#ffffff07;gap:8px}
+.btn .ico{width:18px}.btn.cyan{color:var(--aqua);border-color:#7cd9d746;background:#4aada915}
+.btn.quick{background:linear-gradient(150deg,#f6d89f,#dfbd83);color:#241c10;border-color:#ffe6b5}
+.btn.quick .ico{fill:currentColor}#nav{padding:26px 17px 21px;border-right:1px solid var(--line);background:linear-gradient(140deg,#1d222b,#181c23 65%);display:flex;flex-direction:column}
+.project{height:56px;padding:0 12px;border:1px solid #ffffff14;background:#ffffff07;border-radius:12px;font-size:16px;font-weight:620}
+.logo{color:#eac789;width:33px;height:33px;background:linear-gradient(145deg,#3e372a,#211e1d);border:1px solid #ecc98b50;border-radius:10px}
+.logo .ico{width:26px;height:26px}
+.section{margin:29px 11px 10px;font-weight:600;font-size:14px;letter-spacing:-.3px;color:#98a2b2}
+.navrow{height:46px;padding:0 12px;font-size:17px;color:#d6dce4;border-radius:10px;gap:12px;margin:2px 0}
+.navrow small{margin-left:auto;font-size:14px;font-variant-numeric:tabular-nums;color:#9daab9}
+.navrow .ico{color:#abb8c8}
+.navrow.selected{background:#71dcd51c;color:#96e9e2;border:1px solid #76e5df21;font-weight:680}
+.navrow.selected .ico{color:var(--aqua)}
+.rule{height:1px;background:var(--line);margin:19px 10px 0}
+.recent{padding:9px 9px 9px 11px;gap:12px;color:#d3dbe6;font-size:15.5px;line-height:1.6}
+.recent img{width:24px;height:24px;object-fit:contain}
+.recent small{display:block}
+#status{margin-top:auto;padding:18px 10px 2px;border-top:1px solid var(--line);font-size:15px;color:#bdc7d2}
+.dot{width:7px;height:7px;flex:none;background:currentColor;border-radius:50%;box-shadow:0 0 10px currentColor}
+#canvas{position:relative;padding:28px 36px 32px;background:radial-gradient(ellipse at 48% 37%,#1b2532 0%,transparent 70%),#10141b}
+#canvas .heading p{margin-top:4px}
+.viewmode{background:#0c1117;padding:4px;gap:2px;border:1px solid #ffffff15;border-radius:11px;color:var(--sub);font-size:15px}
+.viewmode>span{border-radius:7px;padding:6px 13px;gap:7px}
+.viewmode .ico{width:16px}
+.viewmode .on{background:#343e4c;color:#f1f4fa;box-shadow:0 1px 4px #0004}
+#graph{position:absolute;top:112px;left:36px;width:848px;height:525px;isolation:isolate}
+#graph::before{content:"";position:absolute;inset:-15px -25px;background:radial-gradient(#a1bdd729 .93px,transparent 1.1px);background-size:22px 22px;mask-image:radial-gradient(ellipse,#000 15%,#0009 64%,transparent 83%);z-index:-2}
+.links{position:absolute;width:100%;height:100%;overflow:visible;z-index:-1}
+.wire{fill:none;stroke:#667990;stroke-width:1.55;stroke-opacity:.9;marker-end:url(#arrow)}
+.wire.focus{stroke:var(--aqua);stroke-width:2;marker-end:url(#selected)}
+.edge{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);background:#18212c;border-radius:8px;border:1px solid #6d85942c;padding:2px 9px;color:#acbcd3;font-size:14px;line-height:1.55}
+.edge.focus{color:#8ae4de;border-color:#80ddcc46;background:#14292e}
+.node{--color:#acbfd6;position:absolute;width:246px;text-align:center;left:var(--x);top:var(--y);transform:translate(-50%,-37px);pointer-events:none;line-height:1.47}
+.node .orb{display:grid;place-items:center;width:74px;height:74px;margin:0 auto 8px;border-radius:50%;position:relative;background:radial-gradient(color-mix(in srgb,var(--color) 16%,#151b24),#121820 85%);border:1px solid color-mix(in srgb,var(--color) 38%,#18202e);box-shadow:0 0 40px color-mix(in srgb,var(--color) 12%,transparent),inset 0 0 8px #ffffff07}
+.orb img{width:58px;height:58px;object-fit:contain;filter:drop-shadow(0 4px 8px #04091050)}
+.node .orb .ico{width:34px;height:34px;color:var(--color)}
+.node .type{font-size:14px;font-weight:650;color:var(--color);letter-spacing:-.2px}
+.node strong{display:block;font-size:17.5px;font-weight:620;text-shadow:0 1px 8px #0a0e14}
+.node.focus .orb::before{content:"";position:absolute;inset:-7px;border:1.6px solid var(--aqua);border-radius:50%;box-shadow:0 0 25px #79e5df20}
+.node.focus .orb::after{content:"✓";position:absolute;right:-8px;top:-7px;border-radius:50%;width:22px;height:22px;font:bold 16px/22px "Segoe UI";color:#102427;background:var(--aqua);box-shadow:0 0 0 3px #17212c}
+.node.anchor .orb{transform:scale(1.14);margin-bottom:13px}
+.node.minor .orb{width:62px;height:62px;margin-top:6px}
+.node.minor img{width:47px;height:47px}
+#suggest{position:absolute;bottom:30px;left:36px;right:36px;padding:20px 23px 21px;border:1px solid #b596fa3b;border-radius:18px;
+background:radial-gradient(ellipse at 4% 0%,#9471ff17,transparent 80%),linear-gradient(105deg,#1e1f30,#191c28)}
+#suggest h3{gap:9px;font-size:17px}
+#suggest .question{font-size:20px;letter-spacing:-.7px;font-weight:600;margin:12px 0 4px}
+#suggest p{font-size:15px}
+.chip{font-size:13px;font-weight:600;line-height:1.6;padding:2px 9px;border:1px solid #bf9bf746;background:#b394ee17;border-radius:7px;letter-spacing:-.2px}
+#suggest .btn{padding:0 11px;height:33px;font-size:14px;font-weight:550;color:#d2c1fd}
+
+#review{padding:30px 27px 26px;border-left:1px solid var(--line);background:linear-gradient(154deg,#1c232c,#181d24 80%);display:flex;flex-direction:column}
+#review h2{line-height:1.7}
+#review .muted{color:var(--sub)}
+#review .tagline{color:var(--faint);font-size:15px}
+#review .hlabel{font-size:15px;color:#bac6d6;font-weight:600;margin:26px 0 10px}
+#review .box{border:1px solid #ffffff16;border-radius:12px;background:#10161d85;gap:12px;padding:15px 14px}
+#review .box img{width:28px;height:30px;object-fit:contain}
+#review .box small{display:block;margin-top:4px;font-size:14px;color:var(--sub)}
+#review .box .title{font-size:17px;font-weight:610}
+#review .box .ico{margin-left:auto;width:17px}
+#review .route{background:linear-gradient(115deg,#25434656,#203f4140);border:1px solid #79d6cd29;border-radius:13px;gap:9px;padding:17px 14px;margin-top:21px}
+#review .route .ico{color:#71c4be;width:20px}
+#review .route>div{flex:1;text-align:center;font-size:17px;font-weight:620;letter-spacing:0}
+#review .route small{display:block;padding-top:5px;font-size:14px;color:#a3bfc3;font-weight:450}
+#review .limit{font-size:14px;font-weight:500}
+#review .check{width:21px;height:21px;align-self:flex-start;color:#123634;border-radius:6px;background:var(--aqua);margin-top:3px;flex:none}
+#review .check .ico{margin:0;width:16px;stroke-width:2.8}
+#review hr{border:0;border-top:1px solid var(--line);width:100%;margin:22px 0 18px}
+#review .ref{font-size:15px;color:#b4c3d3}
+#review .ref .ico{width:17px}
+#review .unlock{color:#9eacbf;gap:8px;margin-top:13px;font-size:14px}
+#review .unlock .ico{width:16px}
+#review .detail{margin:15px 0 0;line-height:1.65;font-size:15px}
+#review .commit{margin-top:auto}
+#review .action{padding:0;height:50px;border-radius:11px;background:linear-gradient(138deg,#95ebe0,#72d5d5);color:#102b30;box-shadow:0 3px 20px #78e4d312;font-size:18px}
+#review .action .ico{width:21px}
+#review .cancel{padding:0 18px;height:50px;color:#a7b4c3;background:transparent}
+#review .commit .btn.action{flex:1}
+#review .commit p{font-size:14.5px;line-height:1.65;margin-bottom:17px}
+</style>
+<main id="desktop" aria-label="기능을 설명하기 위한 정적 화면 시안">
+<div id="menu" class="spread">
+  <div class="flex"><i data-icon="infinity"></i><b>Infinity Notch</b> <span>파일</span><span>편집</span><span>보기</span><span>윈도우</span></div>
+  <div class="flex"><span>화면 시안</span><i data-icon="wifi"></i><i data-icon="battery"></i><span>12월 30일 수요일</span><span>오후 4:12</span></div>
+</div>
+<div id="notch" class="center" aria-label="여섯 스톤">
+  <img data-stone="connection"><img data-stone="knowledge"><img data-stone="verification">
+  <img data-stone="execution"><img data-stone="time"><img data-stone="intent">
+</div>
+<div id="app">
+  <header class="flex" id="bar">
+    <div class="brand flex"><span class="light" style="background:#fc635d"></span><span class="light" style="background:#fdbc40"></span><span class="light" style="background:#34c949"></span><strong>Infinity Wiki</strong></div>
+    <div class="crumbs flex"><i data-icon="sidebar"></i>세컨드 브레인<i data-icon="right"></i>Infinity Notch<i data-icon="right"></i><b style="color:#f8f9fb">온톨로지</b></div>
+    <div class="btn cyan flex"><i data-icon="launch"></i>Codex 인계</div>
+    <div class="btn quick flex"><i data-icon="bolt"></i>Quick Snap</div>
+  </header>
+  <aside id="nav">
+    <div class="project spread"><span class="flex"><i class="logo center"><i data-icon="infinity"></i></i>Infinity Notch</span><i class="tiny" data-icon="down"></i></div>
+    <div class="section">세컨드 브레인</div>
+    <div class="navrow flex"><i data-icon="book"></i>모든 기록<small>28</small></div>
+    <div class="navrow flex"><i data-icon="todo"></i>할 일<small>6</small></div>
+    <div class="navrow flex"><i data-icon="diamond"></i>결정<small>9</small></div>
+    <div class="navrow flex"><i data-icon="message"></i>검토 대기<small class="gold">2</small></div>
+    <div class="navrow selected flex"><i data-icon="network"></i>온톨로지</div>
+    <div class="rule"></div>
+    <div class="section">최근 스냅</div>
+    <div class="recent flex"><img data-stone="intent"><div>인계 버튼 테스트<small>오늘 · 오후 4:10</small></div></div>
+    <div class="recent flex"><img data-stone="knowledge"><div>저장과 인계 분리<small>오늘 · 오후 3:48</small></div></div>
+    <div class="recent flex"><img data-stone="connection"><div>Paseo 연결 확인<small>어제 · 오후 9:23</small></div></div>
+    <div class="spread" id="status"><span class="flex"><i class="dot aqua"></i>Mac에 저장됨</span><i data-icon="terminal"></i></div>
+  </aside>
+  <section id="canvas">
+    <div class="heading spread">
+      <div><h1>온톨로지</h1><p>어떤 요청에서 이 할 일과 결정이 나왔는지 확인하세요.</p></div>
+      <div class="viewmode flex"><span class="on flex"><i data-icon="network"></i>그래프</span><span class="flex"><i data-icon="list"></i>목록</span></div>
+    </div>
+    <div id="graph">
+      <svg class="links" viewBox="0 0 848 525" aria-hidden="true">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" orient="auto" markerWidth="6" markerHeight="6">
+            <path d="M1 1 9 5 1 9" fill="none" stroke="#8fa7c2" stroke-width="1.6"/>
+          </marker>
+          <marker id="selected" viewBox="0 0 10 10" refX="8" refY="5" orient="auto" markerWidth="6" markerHeight="6">
+            <path d="M1 1 9 5 1 9" fill="none" stroke="#92f2e8" stroke-width="1.7"/>
+          </marker>
+        </defs>
+        <path class="wire" d="M155 126 Q244 36 379 52"/>
+        <path class="wire" d="M693 126 Q604 36 469 52"/>
+        <path class="wire focus" d="M167 176 C242 218 290 245 374 253"/>
+        <path class="wire focus" d="M681 176 C606 218 558 245 474 253"/>
+        <path class="wire" d="M424 359 V395"/>
+        <path class="wire" d="M163 435 H384"/>
+        <path class="wire" d="M464 435 H685"/>
+      </svg>
+      <div class="edge" style="--x:255px;--y:66px">속한다</div>
+      <div class="edge" style="--x:593px;--y:66px">속한다</div>
+      <div class="edge focus" style="--x:268px;--y:226px">근거로 든다</div>
+      <div class="edge focus" style="--x:580px;--y:226px">근거로 든다</div>
+      <div class="edge" style="--x:473px;--y:375px">속한다</div>
+      <div class="edge" style="--x:270px;--y:435px">수행했다</div>
+      <div class="edge" style="--x:578px;--y:435px">변경했다</div>
+      <div class="node" style="--x:424px;--y:55px;--color:#87bfff">
+        <div class="orb"><img data-stone="connection"></div><div class="type">프로젝트</div><strong>Infinity Notch</strong>
+      </div>
+      <div class="node focus" style="--x:122px;--y:157px;--color:#ffb377">
+        <div class="orb"><img data-stone="intent"></div><div class="type">할 일</div><strong>인계 버튼 테스트</strong>
+      </div>
+      <div class="node focus" style="--x:726px;--y:157px;--color:#ffda89">
+        <div class="orb"><img data-stone="knowledge"></div><div class="type">결정</div><strong>저장과 인계 분리</strong>
+      </div>
+      <div class="node anchor" style="--x:424px;--y:255px;--color:#ff8e9e">
+        <div class="orb"><img data-stone="verification"></div><div class="type">근거</div><strong>사용자 요청 원문</strong>
+      </div>
+      <div class="node minor" style="--x:122px;--y:435px;--color:#c2a0ff">
+        <div class="orb"><img data-stone="execution"></div><div class="type">에이전트</div><strong>Codex</strong>
+      </div>
+      <div class="node minor" style="--x:424px;--y:435px;--color:#82e7bb">
+        <div class="orb"><img data-stone="time"></div><div class="type">기존 세션</div><strong>노치 UI 작업</strong>
+      </div>
+      <div class="node minor" style="--x:726px;--y:435px;--color:#a6bad9">
+        <div class="orb"><i data-icon="code"></i></div><div class="type">파일</div><strong>Panel.swift</strong>
+      </div>
+    </div>
+    <div id="suggest">
+      <div class="spread">
+        <h3 class="flex purple"><i data-icon="spark"></i>로컬 LLM 제안<span class="chip">구상</span></h3>
+        <div class="btn flex">근거 보기<i data-icon="right"></i></div>
+      </div>
+      <div class="question">“Quick Snap을 눌러도 새 세션이 열리지 않는지 확인해 보세요.”</div>
+      <p>같은 사용자 요청에 연결된 할 일과 결정을 바탕으로 만든 검토 예시입니다.</p>
+    </div>
+  </section>
+  <aside id="review">
+    <div class="spread"><h2>새 Codex에 인계</h2><i class="muted" data-icon="close"></i></div>
+    <span class="tagline">인계를 확정하면 새 세션이 열립니다.</span>
+    <div class="route center">
+      <div>Hermes<small>총괄</small></div><i data-icon="arrow"></i>
+      <div>Paseo<small>세션 생성</small></div><i data-icon="arrow"></i>
+      <div class="aqua">Codex<small>작업 인수</small></div>
+    </div>
+    <div class="hlabel spread">맡길 할 일<span class="tiny">1건 선택</span></div>
+    <div class="box flex">
+      <img data-stone="intent"><div><div class="title">인계 버튼 테스트</div><small>저장된 사용자 할 일</small></div><i data-icon="down"></i>
+    </div>
+    <div class="hlabel spread">관련 결정<span class="limit aqua">1 / 2</span></div>
+    <div class="box flex">
+      <span class="check center"><i data-icon="check"></i></span>
+      <div><div class="title">저장과 인계 분리</div><small>Quick Snap은 위키에만 저장하고<br>인계는 직접 요청할 때만 실행</small></div>
+    </div>
+    <div class="ref flex" style="margin-top:18px"><i data-icon="link"></i>공통 근거 1건<span style="margin-left:auto" class="aqua">원문 확인</span><i data-icon="right" class="aqua"></i></div>
+    <hr>
+    <div class="ref spread">연결 대상 <span class="flex" style="color:#dce3eb">로컬 Paseo · 6767</span></div>
+    <div class="unlock flex"><i data-icon="lock"></i>필요할 때만 비밀번호 입력</div>
+    <div class="commit">
+      <p>선택한 작업과 결정, 근거 ID를 보냅니다.<br>새 세션에서 토큰이 소모될 수 있습니다.</p>
+      <div class="flex"><div class="btn cancel center">취소</div><div class="btn action center"><i data-icon="send"></i>Hermes로 인계</div></div>
+    </div>
+  </aside>
+</div>
+</main>
+<script>
+const icons = {
+  infinity:'M12 12C9 8 7 6 5 6a5 5 0 0 0 0 12c5 0 9-12 14-12a5 5 0 0 1 0 12c-2 0-4-2-7-6',
+  wifi:'M2 8q10-8 20 0 M5 12q7-6 14 0 M8.5 15.5q3.5-3 7 0 M12 19h.1',
+  battery:'M3 6h15q2 0 2 2v8q0 2-2 2H3q-2 0-2-2V8q0-2 2-2M23 10v4M5 10h10M5 13h10',
+  sidebar:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M9 4v16M5 8h1M5 12h1',
+  right:'m9 6 6 6-6 6', down:'m6 9 6 6 6-6', close:'m5 5 14 14M5 19 19 5',
+  launch:'M13 4H5q-2 0-2 2v13q0 2 2 2h13q2 0 2-2v-8M14 3h7v7M21 3 10 14',
+  bolt:'M13 2 4 14h7l-1 8 10-13h-8z',
+  book:'M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5Q17 3 12 6v15',
+  todo:'M10 4H5Q3 4 3 6v13q0 2 2 2h13q2 0 2-2v-8M7 11l4 4L21 4',
+  diamond:'M10 4 3 11a2 2 0 0 0 0 2l8 8a2 2 0 0 0 2 0l8-8a2 2 0 0 0 0-2l-8-8q-1-1-3 1Z',
+  message:'M4 4h16q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 1-2M7 9h10M7 13h6',
+  network:'M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M11 8l-5 7m7-7 5 7M8 18h8',
+  terminal:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M6 9l3 3-3 3M12 15h5',
+  list:'M4 6h.2M4 12h.2M4 18h.2M9 6h12M9 12h12M9 18h12',
+  code:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M10 12l-2 2.5 2 2.5M14 12l2 2.5-2 2.5',
+  spark:'M10 4Q10 13 2 13q8 0 8 9 0-9 8-9-8 0-8-9ZM19 2q0 4-4 4 4 0 4 4 0-4 4-4-4 0-4-4Z',
+  arrow:'M3 12h18m-6-6 6 6-6 6',check:'m4 12 5 5 11-11',
+  link:'m10 14 4-4m-5 1 2-3 4-4a4 4 0 0 1 6 6l-3 3m-3 0-2 3-4 4a4 4 0 0 1-6-6l3-3',
+  lock:'M6 10h12q2 0 2 2v8q0 2-2 2H6q-2 0-2-2v-8q0-2 2-2M7 10V7a5 5 0 1 1 10 0v3M12 15v2',
+  send:'m21 3-7 18-4-8-8-4zM10 13 21 3'
+};
+for (const item of document.querySelectorAll('[data-icon]')) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('class','ico '+item.className);
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',icons[item.dataset.icon]);
+  svg.append(path);
+  item.replaceWith(svg);
+}
+for (const gem of document.querySelectorAll('[data-stone]')) {
+  gem.src = '../assets/graphics/stones/'+gem.dataset.stone+'.png';
+  gem.alt = '';
+}
+function fit() {
+  const scale = Math.min(innerWidth/1680, innerHeight/1050);
+  const desktop = document.getElementById('desktop');
+  desktop.style.transform='scale('+scale+')';
+  desktop.style.left=(innerWidth-1680*scale)/2+'px';
+  desktop.style.top=(innerHeight-1050*scale)/2+'px';
+}
+window.addEventListener('resize', fit);
+fit();
+</script>
+</html>
