@@ -343,3 +343,42 @@ private struct MeterFixture {
     meter.invalidate(event(.sessionEnded, 1807))
     #expect(meter.partingReading(for: ended, now: time(1827))?.measuredForSnap == nil)
 }
+
+/// 같은 프로젝트에서 Claude와 Codex가 같은 공급자 세션 ID로 동시에 일할 때: 사용량은 에이전트별로 따로이고,
+/// 한쪽의 압축·종료가 다른 쪽 값을 지우지 않으며, Codex의 추정치는 다른 쪽의 실제값이 되지 않는다.
+@Test func twoAgentsWithTheSameSessionIdInOneProjectKeepSeparateReadings() throws {
+    let f = MeterFixture()
+    func time(_ offset: Double) -> Date { f.now.addingTimeInterval(offset) }
+    var codex = f.session
+    codex.agentType = .codex
+    codex.sessionKey = "codex:abc"
+    let estimate = Data(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"abc","tokenUsage":{"last":{"totalTokens":40},"modelContextWindow":100}}}"#.utf8)
+    func event(_ agent: AgentType, _ type: EventType, _ offset: Double) -> CommonEvent {
+        CommonEvent(agentType: agent, sessionId: "abc", projectId: "p_test", projectRoot: f.root,
+                    eventType: type, timestamp: time(offset), origin: .hook, sourceName: "MOCK")
+    }
+    var meter = ContextMeter()
+    meter.receive([try #require(f.claude("90")),
+                   try #require(ContextSample.parse(estimate, agent: .codex, cwd: f.root, policy: f.policy, now: f.now))], now: f.now)
+    #expect(meter.reading(for: f.session, now: time(1))?.measuredForSnap == 90)
+    let guess = try #require(meter.reading(for: codex, now: time(1)))
+    #expect(guess.percent == 40 && guess.measuredForSnap == nil)
+
+    // Codex가 압축해도 Claude의 실제값은 그대로다.
+    var afterCompaction = meter
+    afterCompaction.invalidate(event(.codex, .compactCompleted, 2))
+    #expect(afterCompaction.reading(for: codex, now: time(3)) == nil)
+    #expect(afterCompaction.reading(for: f.session, now: time(3))?.measuredForSnap == 90)
+
+    // Claude가 끝나도 Codex의 추정치는 실제값으로 바뀌지 않고, 끝난 Claude의 값이 Codex에 붙지 않는다.
+    meter.invalidate(event(.claude, .sessionEnded, 2))
+    var ended = f.session
+    ended.status = .completed
+    #expect(meter.reading(for: ended, now: time(3)) == nil)
+    #expect(meter.partingReading(for: ended, now: time(3))?.measuredForSnap == 90)
+    var endedCodex = codex
+    endedCodex.status = .completed
+    #expect(meter.partingReading(for: endedCodex, now: time(3)) == nil)
+    let still = try #require(meter.reading(for: codex, now: time(3)))
+    #expect(still.percent == 40 && still.measuredForSnap == nil)
+}
