@@ -120,7 +120,22 @@ public struct Policy: Codable, Equatable, Sendable {
     /// last request text must not reappear because the policy file is damaged or has wrong permissions.
     public static func visibleSessions(_ sessions: [SessionInfo], policy: Policy?) -> [SessionInfo] {
         guard let policy else { return [] }
-        return sessions.filter { policy.showsSession(agent: $0.agentType, sessionId: $0.sessionId, projectRoot: $0.projectRoot) }
+        return sessions.compactMap { stored in
+            guard policy.showsSession(agent: stored.agentType, sessionId: stored.sessionId, projectRoot: stored.projectRoot)
+            else { return nil }
+            var row = stored
+            if !policy.allowsPanelText(agent: row.agentType, sessionId: row.sessionId, root: row.projectRoot) {
+                row.lastPrompt = nil
+            }
+            return row
+        }
+    }
+
+    /// 이미 수신한 본문도 현재 프로젝트와 세션의 허용 범위 안에서만 다시 보여 준다.
+    public func allowsPanelText(agent: AgentType, sessionId: String, root: String) -> Bool {
+        guard let scope = project(containing: root), scope.root == root,
+              scope.wikiEnabled, scope.textMode == .scanned else { return false }
+        return showsSession(agent: agent, sessionId: sessionId, projectRoot: root)
     }
 
     public enum ProjectError: Error, Equatable { case notADirectory, tooBroad }

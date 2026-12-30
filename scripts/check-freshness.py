@@ -44,13 +44,19 @@ def main():
             else:
                 send("PreToolUse", tool_name="Bash")
         assert process.wait(timeout=45) == 0, (root / "errors.log").read_text()
+    errors = (root / "errors.log").read_text()
+    assert "freshnessCheckFailed=" not in errors, errors
     log = (root / "app.log").read_text()
-    for marker in ["freshnessLive=작업 중", "freshnessQuiet=확인 불가", "freshnessAgain=도구 실행"]:
+    for marker in ["freshnessLive=작업 중", "freshnessQuiet=확인 불가", "freshnessAgain=도구 실행", "policyChangedWithoutEvent=true privateTextHidden=true staleSnapBlocked=true"]:
         assert marker in log, log
     with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT status FROM sessions").fetchall() == [("tool_executing",)]
+        assert db.execute("SELECT status,last_snapped_seq FROM sessions").fetchall() == [("running", 0)]
+        assert db.execute("SELECT count(*) FROM snapshots").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM events WHERE origin='dev_mock'").fetchone() == (1,)
+    assert (root / "policy-status-only.png").stat().st_size > 1000
     assert (root / "freshness-quiet.png").stat().st_size > 1000
     print("개발용 예시(MOCK) · 소식 없는 세션: 작업 중 → 6초 뒤 확인 불가(저장된 상태는 그대로) → 새 이벤트로 다시 확인됨")
+    print("위키 저장 해제 직후 스냅 0건, 기존 본문 숨김, 세션 제외 시 새 이벤트 없이 화면 갱신")
 
 
 if __name__ == "__main__":

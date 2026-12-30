@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Paseo status link (off by default). Reads the local Paseo CLI and turns each agent into a status-only
 /// observation through the same IngestGate as hooks. Never reads conversations.
@@ -72,10 +73,10 @@ public enum PaseoLink {
     /// taken from permission rows; tool names and descriptions are never kept.
     public static func evaluate(list: Data, permits: Data?, policy: Policy?, mock: Bool, now: Date = Date(),
                                 home: String = FileManager.default.homeDirectoryForCurrentUser.path) throws -> Result {
-        var pending: [String: Int] = [:]
+        var pending = Set<String>()
         if let permits {
             for row in try agents(from: permits) {
-                if let agent = row["agentId"] as? String { pending[agent, default: 0] += 1 }
+                if let agent = row["agentId"] as? String { pending.insert(agent) }
             }
         }
         var result = Result()
@@ -90,7 +91,12 @@ public enum PaseoLink {
             var snapshot: [String: Any] = ["id": id]
             for key in ["provider", "status"] { snapshot[key] = row[key] }
             if let cwd = row["cwd"] as? String { snapshot["cwd"] = expandHome(cwd, home: home) }
-            if let count = pending[id], count > 0 { snapshot["pendingPermissions"] = Array(repeating: ["counted": true], count: count) }
+            // 승인 도구명과 설명은 전달하지 않고, 대기 유무만 유지한다.
+            if let attention = row["requiresAttention"] as? NSNumber,
+               CFGetTypeID(attention) == CFBooleanGetTypeID() { snapshot["requiresAttention"] = attention.boolValue }
+            if pending.contains(id) || (row["pendingPermissions"] as? [Any])?.isEmpty == false {
+                snapshot["pendingPermissions"] = [true]
+            }
             let wire = try JSONSerialization.data(withJSONObject: snapshot)
             switch gate.evaluate(agent: .paseo, stdin: wire, now: now) {
             case .success(var event):

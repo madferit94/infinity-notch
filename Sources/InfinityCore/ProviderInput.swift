@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Reads only the documented stdin fields. Paths to provider transcripts are never opened.
 struct ProviderInput {
@@ -110,13 +111,24 @@ struct ProviderInput {
 /// Values that are not recognized become `.unknown`; a snapshot without any status field stays a link only.
 public enum PaseoStatus {
     public static func map(_ snapshot: [String: Any]) -> SessionStatus? {
-        if let pending = snapshot["pendingPermissions"] as? [Any], !pending.isEmpty { return .waitingApproval }
-        guard let raw = snapshot["status"] as? String else { return nil }
-        switch raw.lowercased() {
-        case "running": return .running
-        case "idle": return snapshot["requiresAttention"] as? Bool == true ? .waitingInput : .idle
+        let raw = (snapshot["status"] as? String)?.lowercased()
+        // 목록과 승인 조회 시점이 다르더라도 종료된 세션을 승인 대기로 되돌리지 않는다.
+        switch raw {
         case "error", "failed": return .error
-        case "closed", "archived", "stopped", "exited": return .completed
+        case "closed", "archived", "stopped", "exited", "completed": return .completed
+        case "disconnected": return .disconnected
+        default: break
+        }
+        if let pending = snapshot["pendingPermissions"] as? [Any], !pending.isEmpty { return .waitingApproval }
+        switch raw {
+        case "running": return .running
+        case "waiting_input": return .waitingInput
+        case "waiting_approval": return .waitingApproval
+        case "idle":
+            if let flag = snapshot["requiresAttention"] as? NSNumber,
+               CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue { return .waitingInput }
+            return .idle
+        case nil: return nil
         default: return .unknown
         }
     }

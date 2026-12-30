@@ -103,6 +103,10 @@ public final class Store {
           dup_group_id TEXT, dup_status TEXT NOT NULL DEFAULT 'none');
         CREATE TABLE IF NOT EXISTS event_stones(seq INTEGER REFERENCES events(seq), stone TEXT NOT NULL, PRIMARY KEY(seq,stone));
         CREATE INDEX IF NOT EXISTS events_session_seq ON events(session_key, seq);
+        CREATE INDEX IF NOT EXISTS events_latest_prompt ON events(session_key, ts DESC, seq DESC)
+          WHERE event_type='prompt.submitted';
+        CREATE INDEX IF NOT EXISTS events_mock_session ON events(session_key) WHERE origin='dev_mock';
+        CREATE INDEX IF NOT EXISTS paseo_agent_sessions ON paseo_links(paseo_id, session_key);
         CREATE TABLE IF NOT EXISTS knowledge_items (
           item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, stone TEXT NOT NULL,
           content TEXT NOT NULL, attrs_json TEXT, verification TEXT NOT NULL,
@@ -393,9 +397,9 @@ public final class Store {
                   (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.seq > s.last_snapped_seq) AS unsnapped,
                   (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.seq > s.last_snapped_seq
                      AND e.event_type IN ('prompt.submitted','tool.completed','tool.failed','turn.stopped')) AS unsnapped_content,
-                  (SELECT count(*) FROM events e WHERE e.session_key = s.session_key AND e.origin = 'dev_mock') AS mocks,
+                  EXISTS (SELECT 1 FROM events e WHERE e.session_key = s.session_key AND e.origin = 'dev_mock') AS mocks,
                   (SELECT event_json FROM events e WHERE e.session_key = s.session_key AND e.event_type = 'prompt.submitted'
-                     ORDER BY e.ts DESC LIMIT 1) AS last_prompt_json
+                     ORDER BY e.ts DESC, e.seq DESC LIMIT 1) AS last_prompt_json
                 FROM sessions s JOIN projects p ON p.project_id = s.project_id
                 WHERE NOT (s.hidden_seq IS NOT NULL AND (s.hidden_status IS s.status OR s.status='unknown') AND s.hidden_seq >=
                     (SELECT coalesce(max(seq),0) FROM events e WHERE e.session_key=s.session_key))

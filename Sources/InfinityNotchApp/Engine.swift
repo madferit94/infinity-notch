@@ -115,6 +115,12 @@ final class Engine {
         let source: String
         let states: [Stone: StoneState]
     }
+    private(set) var panelPolicy: Policy?
+
+    func panelPolicyChanged() -> Bool {
+        (try? Policy.current(at: paths.policy)) != panelPolicy
+    }
+
     func refresh(received: (CommonEvent) -> Void) throws -> [Card] {
         guard let store = coordinator?.store else { throw CocoaError(.fileReadUnknown) }
         _ = readMeter()
@@ -123,7 +129,9 @@ final class Engine {
             received(event)
         }
         // Revoked or excluded sessions disappear from the list at the next refresh, without deleting the ledger.
-        return try Policy.visibleSessions(store.sessions(), policy: try? homePolicy().policy).map { row in
+        let disk = try? Policy.current(at: paths.policy)
+        let effective = try disk.map { try homePolicy(from: $0).policy }
+        let visible = try Policy.visibleSessions(store.sessions(), policy: effective).map { row in
             var s = row
             let reading = meter.reading(for: s, now: Date(), allowListing: true)
             s.contextUsage = reading?.percent
@@ -133,6 +141,8 @@ final class Engine {
             let e = try store.events(session: s.id, after: seq - 1).last?.event
             return Card(session: s, source: [e?.sourceName, e?.deliveryId].compactMap { $0 }.joined(separator: " · "), states: states)
         }
+        panelPolicy = disk
+        return visible
     }
 }
 
@@ -332,7 +342,7 @@ final class PanelModel: ObservableObject {
                     arrived.append(event)
                 }
                 // The policy on disk decides whether these records schedule an auto snap, not the panel's copy.
-                let disk = arrived.isEmpty ? nil : try? Policy.current(at: engine.paths.policy)
+                let disk = engine.panelPolicy
                 let newRecords = arrived.map { event in
                     (event, disk?.paused == false && disk?.project(containing: event.projectRoot)?.autoSnapEnabled == true)
                 }
@@ -365,6 +375,11 @@ final class PanelModel: ObservableObject {
                             }
                         }
                         if !active.isEmpty { self.stonesActivated?(active) }
+                    }
+                    let currentPolicy = disk ?? Policy()
+                    if self.policy != currentPolicy { self.policy = currentPolicy }
+                    if let detail = self.detail, !cards.contains(where: { $0.id == detail.session }) {
+                        self.detail = nil
                     }
                     self.cards = cards
                     let now = Date()
@@ -430,6 +445,9 @@ final class PanelModel: ObservableObject {
         try await withCheckedThrowingContinuation { continuation in
             withStorage { engine in
                 do {
+                    let event = source.event
+                    guard try engine.homePolicy().policy.allowsPanelText(agent: event.agentType,
+                            sessionId: event.sessionId, root: event.projectRoot) else { throw ContextError.denied }
                     continuation.resume(returning: try engine.coordinator?.verifiedSource(source))
                 } catch {
                     continuation.resume(throwing: error)
@@ -496,7 +514,8 @@ final class PanelModel: ObservableObject {
         }
         polling = true
         withStorage { [self] engine in
-            let pending = !engine.paths.spool.pending().isEmpty || engine.readMeter()
+            // 외부에서 범위를 줄여도 새 이벤트가 도착하기 전에 노치를 갱신한다.
+            let pending = engine.panelPolicyChanged() || !engine.paths.spool.pending().isEmpty || engine.readMeter()
             DispatchQueue.main.async {
                 self.polling = false
                 if pending {
@@ -850,6 +869,16 @@ final class PanelModel: ObservableObject {
             var snapshot: String?
             do {
                 guard let ledger = engine.coordinator else { throw CocoaError(.fileReadUnknown) }
+                // 화면에 남은 허용 상태를 신뢰하지 않는다. 저장 큐에서 대상 전체를 다시 확인한다.
+                guard let policy = try? engine.homePolicy().policy,
+                      let scope = policy.project(containing: card.session.projectRoot),
+                      scope.root == card.session.projectRoot, scope.wikiEnabled,
+                      !auto || (!policy.paused && scope.autoSnapEnabled),
+                      cards.allSatisfy({ target in
+                          let s = target.session
+                          return s.projectRoot == scope.root && s.projectId == card.session.projectId &&
+                            policy.showsSession(agent: s.agentType, sessionId: s.sessionId, projectRoot: s.projectRoot)
+                      }) else { throw ContextError.denied }
                 let result = try ledger.snap(projectId: card.session.projectId, sessionKeys: Array(sessionKeys))
                 snapshot = result.snapId
                 playback.finish(result, ledger: ledger, at: ProcessInfo.processInfo.systemUptime)
@@ -871,6 +900,9 @@ final class PanelModel: ObservableObject {
                     summary = result.conflicts.isEmpty ? "저장 검증 기록을 확인하세요." : "공개 보류 · " + result.conflicts.joined(separator: ", ")
                 default: summary = "저장 실패 · " + (result.error ?? "원장을 확인하세요.")
                 }
+            } catch ContextError.denied {
+                playback.fail(at: ProcessInfo.processInfo.systemUptime)
+                summary = "수집 권한이 바뀌어 저장하지 않았습니다. 프로젝트와 세션 설정을 확인하세요."
             } catch {
                 playback.fail(at: ProcessInfo.processInfo.systemUptime)
                 summary = "저장 실패 · " + error.localizedDescription
@@ -952,6 +984,12 @@ extension Engine {
 
     func sourceDetail(for card: Card) throws -> PanelModel.Detail {
         guard let snap = coordinator else { throw CocoaError(.fileReadUnknown) }
+        let s = card.session
+        guard (try? homePolicy().policy.allowsPanelText(agent: s.agentType, sessionId: s.sessionId,
+                                                        root: s.projectRoot)) == true else {
+            return PanelModel.Detail(session: card.id, sources: [], handoff: nil,
+                                     handoffNote: "현재 설정에서는 이전 요청과 출처 본문을 표시하지 않습니다.")
+        }
         let sources = try snap.store.recentSources(session: card.id)
         let handoff: VerifiedHandoff?
         let note: String?
