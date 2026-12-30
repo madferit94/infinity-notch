@@ -20,6 +20,9 @@ const home = join(top, "EmptyHome"), support = join(top, "Support"), brain = joi
 for (const dir of [home, support, brain]) assert.equal(realpathSync(dir), dir);
 const sdkFile = join(support, "sdk.txt");
 const late = existsSync(join(support, "late"));
+const work = existsSync(join(support, "work"));
+const approval = existsSync(join(support, "approval"));
+const artifact = join(root, "HANDOFF-OK.md");
 const report = step => appendFileSync(join(support, "steps"), Date.now() + " " + step + "\n");
 const ctx = {
   root, support, brain, project: selection.project, node: process.execPath,
@@ -52,9 +55,29 @@ function response(body, index) {
       ...(namespace ? { namespace } : {}), status: "completed", arguments: "{}" };
   }
   if (late) index--;
-  assert.ok([read, ack].every(name => tools.some(t => t?.endsWith(name))));
-  if (index === 3) {
-    assert.equal(toolResult(body).state, "acknowledged");
+  if (index <= 3) assert.ok([read, ack].every(name => tools.some(t => t?.endsWith(name))));
+  if (index <= 3) assert.ok(!existsSync(artifact));
+  if (index === 3) assert.equal(toolResult(body).state, "acknowledged");
+  if (index === 3 && work) {
+    // The CLI executes one fixed, no-clobber command in our new temporary
+    // project. Neither the command nor its working directory comes from a tool.
+    assert.ok(tools.includes("exec_command"));
+    assert.equal(realpathSync(process.cwd()), root);
+    const cmd = process.platform === "win32"
+      ? 'New-Item -ItemType File -Path ./HANDOFF-OK.md -Value ("OK" + [char]10)'
+      : "set -C && printf 'OK\\n' > ./HANDOFF-OK.md";
+    return { type: "function_call", id: "fc_work", call_id: "call_work", name: "exec_command",
+      status: "completed", arguments: JSON.stringify({ cmd, workdir: root, login: false }) };
+  }
+  if (index === (work ? 4 : 3)) {
+    if (work) {
+      const result = body.input.find(x => x.type === "function_call_output" && x.call_id === "call_work");
+      assert.ok(result);
+      if (!existsSync(artifact)) report("command not completed " +
+        (JSON.stringify(result.output).match(/denied|sandbox|permission|not recognized|approval|not found/i)?.[0] ?? "unknown"));
+      assert.equal(realpathSync(artifact), artifact);
+      assert.equal(readFileSync(artifact, "utf8").replace("\r\n", "\n"), "OK\n");
+    }
     return { type: "message", id: "msg_3", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: "Fixture received.", annotations: [] }] };
   }
@@ -84,8 +107,15 @@ async function responses() {
       let text = "";
       req.setEncoding("utf8");
       for await (const chunk of req) { text += chunk; assert.ok(text.length <= 2000000); }
+      const body = JSON.parse(text);
+      if (work && count === 3 + Number(late) &&
+          !body.input?.some(x => x.type === "function_call_output" && x.call_id === "call_work")) {
+        // This scripted provider must never answer unrelated requests, including approvals.
+        report("declined non-worker request");
+        return res.writeHead(422).end();
+      }
       report("turn " + (count + 1));
-      const item = response(JSON.parse(text), ++count);
+      const item = response(body, ++count);
       report(item.name ?? "final");
       if (item.name === "get_goal") {
         // Let the worker start while this simulated first model response streams.
@@ -114,7 +144,7 @@ async function responses() {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { server, done: () => valid && count === (late ? 4 : 3) };
+  return { server, done: () => valid && count === 3 + Number(late) + Number(work && !approval) };
 }
 
 async function serve(sdk) {
@@ -168,12 +198,17 @@ async function serve(sdk) {
       await delay(100);
       if (i % 50 === 49) {
         const rows = (await observer.agents.list()).entries;
-        report("workers " + rows.length + " " + (rows[0]?.agent?.status ?? "unknown"));
+        report("workers " + rows.length + " " + (rows[0]?.agent?.status ?? "unknown") +
+          " pending " + (rows[0]?.agent?.pendingPermissions?.length ?? 0) + " artifact " + existsSync(artifact));
       }
     }
     assert.ok(model.done(), "missing complete local Codex turn");
     const { entries } = await observer.agents.list();
     assert.equal(entries.length, 1);
+    if (approval) {
+      assert.ok(entries[0].agent.pendingPermissions.length > 0);
+      assert.ok(!existsSync(artifact));
+    }
   } finally {
     await observer?.close();
     await daemon.stop();

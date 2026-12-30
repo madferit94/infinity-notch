@@ -236,6 +236,58 @@ test("status waits locally for ACK, never launches or reports a revoked receipt"
   assert.equal(ctx.calls.length, 1);
 });
 
+test("approval is separate from ACK and only this coordinator's one session can be inspected", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const receiver = recipient(ctx, reference, selection);
+  receiver.acknowledge(receiver.read({}).acknowledgement);
+  let reads = 0, closed = 0;
+  const agent = { id: "MOCK-agent", cwd: ctx.root, provider: "codex", status: "running",
+    pendingPermissions: [{ details: "PRIVATE-COMMAND" }] };
+  ctx.client = async () => ({
+    async connect() {}, async close() { closed++; },
+    agents: { ref(id) {
+      assert.equal(id, "MOCK-agent");
+      return { async refresh() { reads++; return { agent }; } };
+    } }
+  });
+  const args = { reference, include_agent_state: true };
+  assert.equal((await waitForReceipt(ctx, { reference })).agent_state, undefined);
+  await assert.rejects(waitForReceipt(ctx, { ...args, agent_id: "other" }), /invalid_arguments/);
+  await assert.rejects(waitForReceipt(ctx, { ...args, include_agent_state: "yes" }), /invalid_arguments/);
+  assert.equal((await waitForReceipt({ ...ctx }, args)).agent_state, "unknown");
+  assert.equal(reads, 0);
+  const pending = await waitForReceipt(ctx, args);
+  assert.equal(pending.state, "acknowledged");
+  assert.equal(pending.agent_state, "approval_required");
+  assert.doesNotMatch(JSON.stringify(pending), /PRIVATE|MOCK-agent/);
+  agent.pendingPermissions = [];
+  assert.equal((await waitForReceipt(ctx, args)).agent_state, "running");
+  agent.status = "idle";
+  assert.equal((await waitForReceipt(ctx, args)).agent_state, "idle");
+  agent.status = "closed";
+  assert.equal((await waitForReceipt(ctx, args)).agent_state, "closed");
+  agent.cwd = ctx.brain;
+  assert.equal((await waitForReceipt(ctx, args)).agent_state, "unknown");
+  assert.equal(reads, 5);
+  assert.equal(closed, 5);
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("permission changes while checking a worker prevent the metadata lookup", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const args = { reference, include_agent_state: true };
+  let closed = false;
+  ctx.client = async () => ({
+    async connect() { ctx.deny(); },
+    async close() { closed = true; },
+    agents: { ref() { throw new Error("must never run"); } }
+  });
+  await assert.rejects(waitForReceipt(ctx, args), /denied/);
+  assert.equal(closed, true);
+});
+
 test("model discovery uses only the project Codex catalog and closes the connection", async t => {
   assert.equal(options(["models"]).port, 6767);
   assert.equal(options(["models", "7777"]).port, 7777);

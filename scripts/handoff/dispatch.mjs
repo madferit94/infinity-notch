@@ -130,24 +130,67 @@ export function dispatchStatus(ctx, args) {
   return row.status();
 }
 
-// Wait on local metadata only. Never hold a Paseo connection open to poll a
-// model and never return a state after the user has revoked the capability.
-export async function waitForReceipt(ctx, args, signal) {
-  requireValue(exact(args, ["reference", "wait_seconds"]));
-  const { reference, wait_seconds: seconds = 0 } = args;
-  requireValue(Number.isInteger(seconds) && seconds >= 0 && seconds <= 25);
-  requireValue(!signal?.aborted, "cancelled");
-  const first = dispatchStatus(ctx, { reference });
-  if (!seconds || first.state === "acknowledged") return first;
-  const until = performance.now() + seconds * 1000;
-  do {
-    try { await pause(Math.min(250, until - performance.now()), undefined, { signal }); }
-    catch { throw new HandoffError("cancelled"); }
+// Only the coordinator that created a worker can refresh its state. Do not
+// persist agent IDs, search by title, or allow callers to choose arbitrary IDs.
+const active = new WeakMap();
+function remember(ctx, ref, id) {
+  const ids = active.get(ctx) ?? new Map();
+  if (ids.size >= 64) ids.delete(ids.keys().next().value);
+  ids.set(ref, id);
+  active.set(ctx, ids);
+}
+
+function sameWorker(agent, ctx, id) {
+  return agent && agent.id === id && typeof id === "string" && id.length > 0 &&
+    agent.provider === "codex" && agent.cwd === ctx.root && agent.archivedAt == null &&
+    !agent.providerUnavailable && !agent.internal && !agent.background;
+}
+
+async function observeWorker(ctx, reference, signal) {
+  const id = active.get(ctx)?.get(reference);
+  if (!id) return "unknown";
+  let client;
+  try {
+    client = await ctx.client();
+    await bounded(() => client.connect(), ctx.connectTimeout ?? 8000);
+    ctx.scope();
     requireValue(!signal?.aborted, "cancelled");
-    const row = receipt(ctx, reference);
-    if (!row || row.has("acknowledged")) break;
-  } while (performance.now() < until);
-  return dispatchStatus(ctx, { reference });
+    const result = await bounded(() => client.agents.ref(id).refresh(), 7000);
+    const a = result?.agent;
+    if (!sameWorker(a, ctx, id)) return "unknown";
+    if (Array.isArray(a.pendingPermissions) && a.pendingPermissions.length) return "approval_required";
+    return ["initializing", "running", "idle", "error", "closed"].includes(a.status) ? a.status : "unknown";
+  } catch (error) {
+    if (error instanceof HandoffError && ["denied", "project_mismatch", "cancelled"].includes(error.message)) throw error;
+    return "unavailable";
+  } finally {
+    if (client) await bounded(() => client.close(), 1500).catch(() => {});
+  }
+}
+
+// Wait on the local record, then optionally take a single read-only Paseo
+// reading. Do not report a state if permission was revoked during the wait.
+export async function waitForReceipt(ctx, args, signal) {
+  requireValue(exact(args, ["reference", "wait_seconds", "include_agent_state"]));
+  const { reference, wait_seconds: seconds = 0, include_agent_state: live = false } = args;
+  requireValue(Number.isInteger(seconds) && seconds >= 0 && seconds <= 25 && typeof live === "boolean");
+  requireValue(!signal?.aborted, "cancelled");
+  let status = dispatchStatus(ctx, { reference });
+  const until = performance.now() + seconds * 1000;
+  if (seconds && status.state !== "acknowledged") {
+    while (performance.now() < until) {
+      try { await pause(Math.min(250, until - performance.now()), undefined, { signal }); }
+      catch { throw new HandoffError("cancelled"); }
+      requireValue(!signal?.aborted, "cancelled");
+      const row = receipt(ctx, reference);
+      if (!row || row.has("acknowledged")) break;
+    }
+    status = dispatchStatus(ctx, { reference });
+  }
+  if (!live) return status;
+  const agent_state = await observeWorker(ctx, reference, signal);
+  requireValue(!signal?.aborted, "cancelled");
+  return { ...dispatchStatus(ctx, { reference }), agent_state };
 }
 
 export async function dispatch(ctx, args, signal) {
@@ -174,10 +217,9 @@ export async function dispatch(ctx, args, signal) {
       // retry after an ambiguous response, including on hosts ignoring the key.
       const handle = await bounded(() => client.agents.create(options(ctx, selection, ref)), ctx.createTimeout ?? 30000);
       const agent = handle?.current();
-      requireValue(agent && agent.id === handle.id && typeof agent.id === "string" && agent.id.length > 0 &&
-        agent.provider === "codex" && agent.cwd === ctx.root && agent.archivedAt == null &&
-        !agent.providerUnavailable && !agent.internal && !agent.background, "unconfirmed_agent");
+      requireValue(sameWorker(agent, ctx, handle?.id), "unconfirmed_agent");
       row.mark("created");
+      remember(ctx, ref, agent.id);
     } catch {
       row.mark("uncertain");
     }

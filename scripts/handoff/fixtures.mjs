@@ -11,7 +11,7 @@ export function example(input = selection) {
   // model or network is called. Real devMock packets must be refused.
   return { project: input.project, selection: input, state: "verified", mock: false,
     task: { id: "t_0123456789abcdef1234", topic: input.task_key, kind: "todo", state: "open", mock: false,
-            src: ["d_111"], title: "PRIVATE-TASK · 표시기 확인" },
+            src: ["d_111"], title: "PRIVATE-TASK · 비어 있는 테스트 프로젝트에 HANDOFF-OK.md 파일 한 개를 새로 만들고 OK 한 줄을 적기" },
     decisions: input.decision_keys.map((topic, i) => ({ id: "v_" + i, kind: "decision", topic, state: "current",
       mock: false, src: ["d_decision" + i], title: "PRIVATE-DECISION", reason: "PRIVATE-REASON" })) };
 }

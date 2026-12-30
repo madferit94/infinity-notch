@@ -72,6 +72,9 @@ function loopback(ctx, modern, incoming) {
         reply({ type: "agent.create.response", payload: { requestId: message.requestId, agent, error: null } });
       } else if (message.type === "create_agent_request") {
         reply({ type: "status", payload: { status: "agent_created", requestId: message.requestId, agentId: agent.id, agent } });
+      } else if (message.type === "fetch_agent_request") {
+        assert.equal(message.agentId, agent.id);
+        reply({ type: "fetch_agent_response", payload: { requestId: message.requestId, agent, error: null } });
       } else { throw new Error("Unexpected RPC: " + message.type); }
     }
   };
@@ -121,8 +124,14 @@ for (const [index, dir] of dirs.entries()) {
       assert.equal((await hermes.call("paseo_codex_status", { reference })).state, "acknowledged");
       assert.equal((await hermes.call("paseo_dispatch_codex", selection)).duplicate, true);
       assert.equal(sent.length, 1);
+      const live = await hermes.call("paseo_codex_status", { reference, include_agent_state: true });
+      assert.equal(live.state, "acknowledged");
+      assert.equal(live.agent_state, "running");
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1].type, "fetch_agent_request");
       ctx.deny();
-      assert.equal(await hermes.call("paseo_codex_status", { reference }, true), "denied");
+      assert.equal(await hermes.call("paseo_codex_status", { reference, include_agent_state: true }, true), "denied");
+      assert.equal(sent.length, 2);
     });
   }
 }

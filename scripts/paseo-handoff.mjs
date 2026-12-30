@@ -16,7 +16,8 @@ const knownErrors = new Set(["denied", "invalid_arguments", "integrity_error", "
 const instructions = {
   coordinator: "총괄 Hermes 전용입니다. 사용자가 인계를 요청하면 brain_brief와 brain_prepare_handoff로 검증하고 " +
     "원하는 작업 하나의 selection만 paseo_dispatch_codex에 전달하세요. 이 작업은 새 모델 세션을 열고 토큰을 사용합니다. " +
-    "응답의 reference와 wait_seconds 20으로 paseo_codex_status를 확인하세요. acknowledged는 인수 확인이며 작업 완료를 의미하지 않습니다. " +
+    "reference, wait_seconds 20, include_agent_state true로 paseo_codex_status를 확인하세요. acknowledged는 인수 확인입니다. " +
+    "approval_required면 Paseo에 승인 요청이 있다고 알리세요. 직접 승인하거나 작업 완료로 간주하지 마세요. " +
     "selection_matches가 false라면 이전 인계의 결과로, 이번 선택은 전달되지 않았습니다. " +
     "선택이 다르거나 uncertain 또는 reserved라면 재실행하지 말고 Paseo에서 session_title을 확인하세요.",
   receiver: "notch_receive_handoff로 배정된 작업 한 건을 조회하세요. 근거를 대조한 뒤 반환된 acknowledgement를 " +
@@ -40,9 +41,11 @@ const catalog = {
       object({ project: { type: "string", pattern: "^p_[a-f0-9]{8}$" }, snapshot, task_key: key,
         decision_keys: { type: "array", items: key, maxItems: 2, uniqueItems: true } }, ["project", "snapshot", "task_key"]), false, true),
     tool("paseo_codex_status",
-      "인계 상태를 읽습니다. wait_seconds로 최대 25초까지 인수 확인을 기다립니다. 확인 전에는 작업을 다시 보내지 마세요.",
+      "인수 확인을 최대 25초 기다립니다. include_agent_state로 이번 총괄이 연 세션의 승인 대기 여부만 추가 조회할 수 있습니다. " +
+      "approval_required는 사용자 승인이 필요한 상태입니다. idle이나 acknowledged는 작업 완료를 보증하지 않습니다.",
       object({ reference: { type: "string", pattern: "^[0-9a-f]{64}$" },
-        wait_seconds: { type: "integer", minimum: 0, maximum: 25 } }, ["reference"]), true)
+        wait_seconds: { type: "integer", minimum: 0, maximum: 25 },
+        include_agent_state: { type: "boolean" } }, ["reference"]), true)
   ],
   receiver: [
     tool("notch_receive_handoff", "배정된 사용자 작업과 결정만 다시 검증하고 읽은 사실을 기록합니다.", object({}), false),

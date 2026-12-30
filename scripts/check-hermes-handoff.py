@@ -1,5 +1,5 @@
 """Opt-in integration test. Run with the Hermes Python interpreter in isolated mode (-I).
-No user profiles, servers or models. See HERMES-PASEO.md for the fixture dependencies.
+Isolated profile, temporary daemon and local model responses. See HERMES-PASEO.md for dependencies.
 """
 import argparse
 from contextlib import contextmanager
@@ -84,19 +84,42 @@ def exercise(source, site, sdk):
         assert not launch["duplicate"] and launch["selection_matches"]
         assert launch["state"] in {"created", "read", "acknowledged"}, launch["state"]
         print("Paseo created a new Codex session", flush=True)
-        ref = {"reference": launch["reference"], "wait_seconds": 25}
-        state = call("paseo_codex_status", ref)["state"]
+        ref = {"reference": launch["reference"], "wait_seconds": 25, "include_agent_state": True}
+        status = call("paseo_codex_status", ref)
+        state = status["state"]
         if state != "acknowledged":
             steps = (root.parent / "Support" / "steps").read_text(encoding="utf-8")
             raise AssertionError("No receipt, last state " + state + "\n" + steps)
         again = call("paseo_dispatch_codex", profile["selection"])
         assert again["duplicate"] and again["reference"] == launch["reference"]
         print("Codex verified evidence and acknowledged. Repeat launch deduplicated.", flush=True)
-        (root.parent / "Support" / "finished").touch(exist_ok=False)
+        support = root.parent / "Support"
+        expect_approval = (support / "approval").is_file()
+        if (support / "work").is_file():
+            # The approval can arrive just after ACK. Inspect this worker only,
+            # never grant a request or change the approval policy for a test.
+            for _ in range(12):
+                if status["agent_state"] == "approval_required":
+                    if not expect_approval:
+                        raise AssertionError("File task needs Paseo approval. No grant sent. "
+                                             "Use --expect-approval to test that boundary.")
+                    break
+                if (root / "HANDOFF-OK.md").exists():
+                    break
+                time.sleep(0.5)
+                status = call("paseo_codex_status", ref)
+        if expect_approval:
+            assert status["agent_state"] == "approval_required", status["agent_state"]
+            assert status["state"] == "acknowledged"
+            print("Hermes detected the pending approval. No grant sent.", flush=True)
+        (support / "finished").touch(exist_ok=False)
         for _ in range(150):
-            if (root.parent / "Support" / "passed").is_file():
+            if (support / "passed").is_file():
                 break
             time.sleep(0.1)
+        else:
+            steps = (support / "steps").read_text(encoding="utf-8")
+            raise AssertionError("Daemon did not finish\n" + steps)
     finally:
         shutdown_mcp_servers(timeout=12)
 
@@ -107,6 +130,9 @@ def main():
     parser.add_argument("--site", type=Path, help="optional isolated Hermes Python dependencies")
     parser.add_argument("--sdk", type=Path, default=Path("build/paseo-loopback"))
     parser.add_argument("--late", action="store_true", help="delay MCP startup until the first Codex request")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--work", action="store_true", help="require one OK file in the empty fixture after ACK")
+    action.add_argument("--expect-approval", action="store_true", help="require approval pending and no file after ACK")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not sys.flags.isolated or not __debug__:
@@ -124,6 +150,10 @@ def main():
             directory.mkdir(mode=0o700)
         if args.late:
             (top / "Support" / "late").touch(exist_ok=False)
+        if args.work or args.expect_approval:
+            (top / "Support" / "work").touch(exist_ok=False)
+        if args.expect_approval:
+            (top / "Support" / "approval").touch(exist_ok=False)
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "PATHEXT")
                if k in os.environ}
         env.update({k: str(home) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
@@ -131,8 +161,16 @@ def main():
         env["HERMES_HOME"] = str(home / ".hermes")
         command = [sys.executable, "-I", "-B", "-X", "utf8", Path(__file__).resolve(), *paths, "--child"]
         subprocess.run(command, check=True, cwd=root, env=env, timeout=120)
-        # The daemon also verifies the three local responses and exactly one visible agent.
+        # The daemon also verifies the ordered local responses and exactly one visible agent.
         assert (top / "Support" / "passed").is_file(), "Local Paseo verification or shutdown failed"
+        if args.work:
+            out = root / "HANDOFF-OK.md"
+            assert list(root.iterdir()) == [out] and not out.is_symlink()
+            assert out.read_text(encoding="utf-8") == "OK\n"
+            print("Codex created only HANDOFF-OK.md after ACK. Verified one OK line.")
+        elif args.expect_approval:
+            assert not list(root.iterdir()), "The workspace must stay empty before approval"
+            print("Verified the workspace is still empty at approval.")
     print("PASS · isolated Hermes → authenticated local Paseo → Codex CLI → evidence receipt")
 
 
