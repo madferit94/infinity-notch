@@ -24,8 +24,7 @@ struct PublicationScope {
         guard let policy, let scope else { return true }
         let event = stored.event
         guard event.projectRoot == scope.root, policy.permits(session: event.sessionKey, in: scope) else { return false }
-        if scope.textMode == .scanned { return true }
-        return event.payload["text"] == nil && event.payload["last_assistant_message"] == nil && event.payload["command"] == nil
+        return scope.textMode == .scanned || !event.includesPublicationText
     }
 
     func limit(_ view: inout ProjectSnapshotView, events: [StoredEvent], generations: [String: Int64]) -> [StoredEvent] {
@@ -47,5 +46,71 @@ struct PublicationScope {
             view.decisions.removeAll { hidden.contains([$0.kind, $0.topicKey]) }
         }
         return visible
+    }
+}
+
+/// 위키·인계·원본 파일에 반영된 세션 범위. 세션 원문이나 이름을 매니페스트에 추가하지 않는다.
+struct PublicationAccess: Codable {
+    private let sessionHashes: [String]
+    private let includesText: Bool
+
+    init(events: [StoredEvent]) {
+        let keys = Set(events.map { $0.event.sessionKey })
+        sessionHashes = keys.map { Hashing.sha256Hex($0) }.sorted()
+        includesText = events.contains { $0.event.includesPublicationText }
+    }
+
+    func allowed(by policy: Policy, root: String) -> Bool {
+        guard let project = policy.project(containing: root), project.root == root,
+              project.wikiEnabled, project.excluded != true, !sessionHashes.isEmpty,
+              !includesText || project.textMode == .scanned else { return false }
+        if !policy.sessionsDeny.isEmpty {
+            let denied = Set(policy.sessionsDeny.map { Hashing.sha256Hex($0) })
+            guard denied.isDisjoint(with: sessionHashes) else { return false }
+        }
+        if project.mode == .listedSessions {
+            let allowed = Set((project.allowedSessions ?? policy.sessionsAllow).map { Hashing.sha256Hex($0) })
+            guard sessionHashes.allSatisfy(allowed.contains) else { return false }
+        }
+        return true
+    }
+}
+
+private extension CommonEvent {
+    var includesPublicationText: Bool {
+        payload["text"] != nil || payload["last_assistant_message"] != nil || payload["command"] != nil
+    }
+}
+
+extension SnapCoordinator {
+    public static let publicationDenied = "현재 권한으로 이전 기록을 공개할 수 없습니다. 원본은 유지되며 권한 복원 후 다시 시도할 수 있습니다."
+
+    /// 앱에서는 매번 디스크를 다시 읽는다. 설정을 읽을 수 없는 경우에도 복구를 허용하지 않는다.
+    func currentPublicationPolicy(fallback: Policy?) throws -> Policy? {
+        guard let read = publicationPolicyReader else { return fallback }
+        do { return try read() }
+        catch { throw ContextError.denied }
+    }
+
+    func checkPublication(_ access: PublicationAccess, root: String, fallback: Policy?) throws {
+        guard let current = try currentPublicationPolicy(fallback: fallback) else { return }
+        guard access.allowed(by: current, root: root) else { throw ContextError.denied }
+    }
+
+    /// 구버전은 공개 범위를 기록하지 않았다. 뒤에 쌓인 미저장 이벤트는 제외하고
+    /// 해당 세대까지 커밋된 세션의 근거를 보수적으로 확인한다.
+    func previousAccess(_ manifest: Manifest) throws -> PublicationAccess {
+        if let access = manifest.access { return access }
+        let rows = try store.db.query("""
+            SELECT e.seq, e.session_key, e.delivery_id, e.project_id, e.event_json
+            FROM snapshots n JOIN snapshot_ranges r ON n.snap_id = r.snap_id
+            JOIN events e ON e.session_key = r.session_key AND e.seq > r.from_seq AND e.seq <= r.to_seq
+            WHERE n.project_id = ? AND n.rowid <= (SELECT rowid FROM snapshots WHERE snap_id = ?)
+            """, [.text(manifest.projectId), .text(manifest.snapId)])
+        let events = try store.decodeEvents(rows)
+        guard !events.isEmpty, events.allSatisfy({ $0.event.projectId == manifest.projectId }) else {
+            throw ContextError.denied
+        }
+        return PublicationAccess(events: events)
     }
 }

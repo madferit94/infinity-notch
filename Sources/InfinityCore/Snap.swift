@@ -48,7 +48,7 @@ public struct Publisher {
 
     static func sha(_ url: URL) -> String? { (try? Data(contentsOf: url)).map(Hashing.sha256Hex) }
 
-    public func publish(rel: String, data: Data, expected: String?, snapId: String, beforeSwap: ((URL) -> Void)? = nil) throws -> Outcome {
+    public func publish(rel: String, data: Data, expected: String?, snapId: String, beforeSwap: ((URL) throws -> Void)? = nil) throws -> Outcome {
         let target = brain.appendingPathComponent(rel)
         let fm = FileManager.default
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -72,7 +72,7 @@ public struct Publisher {
         } else {
             try AtomicFile.write(data, to: tmp)
         }
-        beforeSwap?(target)
+        try beforeSwap?(target)
         if cur == nil {
             if renamex_np(tmp.path, target.path, UInt32(RENAME_EXCL)) != 0 {
                 let e = errno; try? fm.removeItem(at: tmp)
@@ -107,6 +107,7 @@ struct Manifest: Codable {
     var snapId: String
     var projectId: String
     var files: [File]
+    var access: PublicationAccess?
 }
 
 /// Prepare → single DB commit → conditional publish → verified (DATA_MODEL v2 §6).
@@ -114,6 +115,8 @@ public final class SnapCoordinator {
     public let store: Store
     public let brain: URL
     public var hooks: SnapHooks
+    /// 실제 앱은 원장 복구 전부터 이 조회 함수를 지정한다.
+    public var publicationPolicyReader: (() throws -> Policy)?
     public var semanticProvider: SemanticDecisionProvider? = LocalDecisionProvider()
     public var extractors: [KnowledgeExtractor]
     public var now: () -> Date
@@ -161,6 +164,7 @@ public final class SnapCoordinator {
                 let id = r.str("snap_id")!
                 do { _ = try publishAndVerify(snapId: id) }
                 catch let crash as SimulatedCrash { throw crash }
+                catch ContextError.denied { recoveryNotes.append(Self.publicationDenied) }
                 catch { recoveryNotes.append(try setAside(id, after: error)) }
             }
         }
@@ -213,6 +217,8 @@ public final class SnapCoordinator {
             return try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind, policy: publicationPolicy) }
         } catch let e as SimulatedCrash {
             throw e
+        } catch ContextError.denied {
+            return SnapResult(status: .failed, error: Self.publicationDenied)
         } catch {
             return SnapResult(status: .failed, error: String(describing: error))
         }
@@ -228,7 +234,7 @@ public final class SnapCoordinator {
         }
         let store = self.store
         guard let proj = try store.project(projectId) else { return SnapResult(status: .failed, error: "unknown project") }
-        let publication = try PublicationScope(policy: policy, root: proj.root)
+        let publication = try PublicationScope(policy: currentPublicationPolicy(fallback: policy), root: proj.root)
         var ranges: [(session: String, from: Int64, to: Int64)] = []
         for s in try store.sessionKeys(project: projectId) where only == nil || only!.contains(s) {
             let from = try store.watermark(session: s), to = try store.maxSeq(session: s)
@@ -242,9 +248,9 @@ public final class SnapCoordinator {
             guard let pending = row.str("snap_id"), let owner = row.str("project_id"),
                   let root = row.str("root_path") else { throw CocoaError(.fileReadCorruptFile) }
             if owner == projectId {
-                let result = try publishAndVerify(snapId: pending)
+                let result = try publishAndVerify(snapId: pending, policy: policy)
                 if result.status != .verified { return result }
-            } else if !ranges.isEmpty, (try? publishAndVerify(snapId: pending).status) != .verified {
+            } else if !ranges.isEmpty, (try? publishAndVerify(snapId: pending, policy: policy).status) != .verified {
                 return SnapResult(status: .waiting, waitingForProject: root)
             }
         }
@@ -252,7 +258,7 @@ public final class SnapCoordinator {
         let snapId = "s_" + String(Hashing.sha256Hex(ranges.map { "\($0.session):\($0.from):\($0.to)" }.joined(separator: "|")).prefix(16))
         if let existing = try store.db.query("SELECT status FROM snapshots WHERE snap_id = ?", [.text(snapId)]).first {
             if existing.str("status") == "verified" { return SnapResult(status: .noop, snapId: snapId) }
-            return try publishAndVerify(snapId: snapId)
+            return try publishAndVerify(snapId: snapId, policy: policy)
         }
 
         // 2. plan (memory only)
@@ -370,7 +376,8 @@ public final class SnapCoordinator {
         do {
             try? fm.removeItem(at: tmpDir)
             try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-            var manifest = Manifest(snapId: snapId, projectId: projectId, files: [])
+            let access = PublicationAccess(events: visibleEvents)
+            var manifest = Manifest(snapId: snapId, projectId: projectId, files: [], access: access)
             for (i, f) in files.enumerated() {
                 let url = tmpDir.appendingPathComponent(f.gen)
                 try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -386,6 +393,7 @@ public final class SnapCoordinator {
             try fm.moveItem(at: tmpDir, to: genDir)
             stage("prepare")
             try hooks.fault?(.afterPrepareBeforeCommit)
+            try checkPublication(access, root: proj.root, fallback: policy)
 
             // 4. single DB commit point
             let counts = "{\"events\":\(rangeEvents.count),\"new_items\":\(newItemCount),\"mock\":\(hasMock)}"
@@ -449,11 +457,12 @@ public final class SnapCoordinator {
             if try store.db.query("SELECT 1 FROM snapshots WHERE snap_id = ?", [.text(snapId)]).isEmpty {
                 try? fm.removeItem(at: genDir)
             }
+            if error as? ContextError == .denied { throw ContextError.denied }
             return SnapResult(status: .failed, snapId: snapId, eventCount: rangeEvents.count, error: String(describing: error), hasMock: hasMock)
         }
         stage("commit")
         try hooks.fault?(.afterCommitBeforePublish)
-        var r = try publishAndVerify(snapId: snapId)
+        var r = try publishAndVerify(snapId: snapId, policy: policy)
         stage("publish")
         r.eventCount = rangeEvents.count; r.newItems = newItemCount; r.hasMock = hasMock
         return r
@@ -461,13 +470,22 @@ public final class SnapCoordinator {
 
     // MARK: publish + verify (idempotent; also used by recovery)
 
-    func publishAndVerify(snapId: String) throws -> SnapResult {
+    /// 충돌 처리도 편집 파일을 옮기거나 처리 방식을 기록하기 전에 같은 검사를 거친다.
+    func authorizedGeneration(_ snapId: String, policy: Policy? = nil) throws
+        -> (directory: URL, manifest: Manifest, access: PublicationAccess, root: String) {
         guard let row = try store.db.query("SELECT * FROM snapshots WHERE snap_id = ?", [.text(snapId)]).first,
-              let genName = row.str("gen_dir") else { return SnapResult(status: .failed, error: "unknown snapshot") }
+              let genName = row.str("gen_dir"), CommonEvent.safeIdentifier(genName), genName != ".", genName != "..",
+              let project = row.str("project_id"), let root = try store.project(project)?.root
+        else { throw CocoaError(.fileReadCorruptFile) }
         let genDir = snapshotsDir.appendingPathComponent(genName)
-        let manifestData = try Data(contentsOf: genDir.appendingPathComponent("manifest.json"))
-        guard Hashing.sha256Hex(manifestData) == row.str("manifest_sha") else { throw CocoaError(.fileReadCorruptFile) }
-        let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
+        let manifest = try verifiedManifest(at: genDir.appendingPathComponent("manifest.json"), row: row, project: project)
+        let access = try previousAccess(manifest)
+        try checkPublication(access, root: root, fallback: policy)
+        return (genDir, manifest, access, root)
+    }
+
+    func publishAndVerify(snapId: String, policy: Policy? = nil) throws -> SnapResult {
+        let (genDir, manifest, access, root) = try authorizedGeneration(snapId, policy: policy)
         try finishEditRepairs(manifest: manifest, generation: genDir)
         let publisher = Publisher(brain: brain)
         var conflicts: [String] = []
@@ -481,8 +499,10 @@ public final class SnapCoordinator {
             let data = try Data(contentsOf: genDir.appendingPathComponent(f.gen))
             guard Hashing.sha256Hex(data) == f.sha else { throw CocoaError(.fileReadCorruptFile) }
             // A prior crash may have happened after rename but before recording: target == pending → done.
-            let outcome = try publisher.publish(rel: target, data: data, expected: pub.str("published_sha"), snapId: snapId,
-                                                beforeSwap: hooks.beforeSwap)
+            let outcome = try publisher.publish(rel: target, data: data, expected: pub.str("published_sha"), snapId: snapId) { [self] url in
+                hooks.beforeSwap?(url)
+                try checkPublication(access, root: root, fallback: policy)
+            }
             try hooks.fault?(.afterPublishRenameBeforeRecord)
             switch outcome {
             case .done(let sha):
@@ -527,6 +547,7 @@ public final class SnapCoordinator {
             allGood = false; conflicts.append("generation:\(f.gen): verify_mismatch")
         }
         try hooks.fault?(.beforeVerified)
+        try checkPublication(access, root: root, fallback: policy)
         let status: SnapStatus = allGood ? .verified : .needsAttention
         try store.db.run("UPDATE snapshots SET status = ?, verified_at = ?, error = ? WHERE snap_id = ?",
                          [.text(status.rawValue), allGood ? .text(ISOTime.string(now())) : .null,

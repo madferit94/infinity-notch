@@ -71,6 +71,10 @@ final class Engine {
         let store = try Store(path: paths.brain.appendingPathComponent("memory.db").path)
         let snap = SnapCoordinator(store: store, brain: paths.brain)
         if let trash = paths.trash { snap.disposeErased = ErasedFiles.move(into: trash) }
+        snap.publicationPolicyReader = { [weak self] in
+            guard let self else { throw ContextError.denied }
+            return try self.homePolicy(from: Policy.current(at: self.paths.policy), using: store).policy
+        }
         try snap.recover()
         startNotes = snap.recoveryNotes
         try? FileManager.default.createDirectory(at: paths.support, withIntermediateDirectories: true,
@@ -407,7 +411,8 @@ final class PanelModel: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.message = "처리 실패 · \(error.localizedDescription)"
+                    self.message = error as? ContextError == .denied
+                        ? SnapCoordinator.publicationDenied : "처리 실패 · \(error.localizedDescription)"
                     self.busy = false
                     self.processing = false
                     self.collecting = [:]
@@ -954,11 +959,11 @@ extension Engine {
         try homePolicy(from: Policy.current(at: paths.policy))
     }
 
-    func homePolicy(from diskPolicy: Policy) throws -> (policy: Policy, localExample: String?) {
+    func homePolicy(from diskPolicy: Policy, using startingStore: Store? = nil) throws -> (policy: Policy, localExample: String?) {
         var policy = diskPolicy
         let root = paths.support.appendingPathComponent("MOCK_Project").path
         let id = ProjectIdentity.projectId(root: root)
-        guard policy.project(containing: root) == nil, let store = coordinator?.store,
+        guard policy.project(containing: root) == nil, let store = startingStore ?? coordinator?.store,
               try store.project(id)?.root == root,
               try store.db.query("SELECT 1 FROM events WHERE project_id=? AND origin!=? LIMIT 1",
                                  [.text(id), .text(EventOrigin.devMock.rawValue)]).isEmpty else { return (policy, nil) }

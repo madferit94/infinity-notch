@@ -91,6 +91,30 @@ def main():
         assert "위키 저장 완료" in tool(old, "snap", "--wait", "30")
     first = check(1)
     assert "MOCK SQLite 사용" in page.read_text() and "MOCK 백업 검사" in page.read_text()
+    # 이전 앱이 원장에 커밋한 직후 프로젝트 문서를 공개하기 전에 중단된 상태를 합성한다.
+    # 이 스크립트가 만든 임시 폴더의 공개본만 옮기고, 불변 세대 파일은 건드리지 않는다.
+    prior = root / "previous-publication.md"
+    page.rename(prior)
+    with sqlite3.connect(brain / "memory.db") as db:
+        assert db.execute("UPDATE snapshots SET status='committed', verified_at=NULL").rowcount == 1
+        assert db.execute("""UPDATE publications SET pending_snap=published_snap, pending_sha=published_sha,
+                            published_snap=NULL, published_sha=NULL, state='pending'
+                            WHERE path='wiki/projects/mock-upgrade.md'""").rowcount == 1
+    denied = json.loads(original)
+    denied["sessionsDeny"] = ["claude:MOCK-upgrade"]
+    policy.write_text(json.dumps(denied))
+    with running(new, "revoked"):
+        reply = tool(new, "snap", "--wait", "30", expected=1)
+    assert not page.exists(), "제외한 세션의 보류 문서가 재시작 중 공개됨"
+    assert "권한" in reply
+    with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT status FROM snapshots").fetchone()[0] in ("committed", "needs_attention")
+    policy.write_bytes(original)
+    with running(new, "permitted"):
+        tool(new, "snap", "--wait", "30")
+    assert page.read_bytes() == prior.read_bytes() and check(1) == first
+    print("재시작·터미널 재시도에서 제외한 본문 공개 0건, 권한 복원 시 동일 세대 복구")
+
     # 앱이 종료된 사이 구버전 도구가 기록한 요청까지 새 버전에서 딱 한 번 처리한다.
     send("[완료 backup]\n[할일 next] MOCK 재시작 검사")
     with running(new, "upgrade"):

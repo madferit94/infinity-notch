@@ -25,6 +25,7 @@ public extension SnapCoordinator {
     func keepUserFile(_ conflict: PublicationConflict) throws -> SnapResult {
         try store.locked {
             guard try publicationConflicts().contains(conflict) else { throw CocoaError(.fileReadUnknown) }
+            _ = try authorizedGeneration(conflict.snap)
             try retainDisplaced(conflict)
             try store.db.run("""
                 UPDATE publications SET state='local_only',detail='user_kept_fixed_path',pending_snap=NULL,pending_sha=NULL
@@ -56,6 +57,7 @@ public extension SnapCoordinator {
     func archiveEditAndRepublish(_ conflict: PublicationConflict) throws -> SnapResult {
         try store.locked {
             guard try publicationConflicts().contains(conflict) else { throw CocoaError(.fileReadUnknown) }
+            _ = try authorizedGeneration(conflict.snap)
             let target = brain.appendingPathComponent(conflict.path)
             let archive = target.deletingPathExtension().lastPathComponent + ".edited-" + UUID().uuidString + "." + target.pathExtension
             try retainDisplaced(conflict)
