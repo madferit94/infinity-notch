@@ -7,6 +7,29 @@ final class Engine {
     var coordinator: SnapCoordinator?
     var writer: Int32 = -1
     var spoolFailures = 0
+    private var contextPipe: ContextPipe?
+    private var meter = ContextMeter()
+
+    /// Only the storage queue touches the pipe. Recheck collection policy even for already queued samples.
+    func readMeter() -> Bool {
+        let samples = contextPipe?.drain() ?? []
+        guard !samples.isEmpty || !meter.isEmpty else { return false }
+        guard let policy = try? Policy.load(from: paths.policy).get(), !policy.paused else {
+            let changed = !meter.isEmpty
+            meter = ContextMeter()
+            return changed
+        }
+        return meter.receive(samples, now: Date(), paseoEnabled: PaseoLink.Setting.load(from: paths.support).enabled)
+    }
+
+    func usage(_ session: SessionInfo) -> Double? {
+        meter.percent(for: session, now: Date())
+    }
+
+    func clearMeter() {
+        _ = contextPipe?.drain()
+        meter = ContextMeter()
+    }
     /// Shown once after the start: what recovery finished or could not finish.
     var startNotes: [String] = []
     deinit { if writer >= 0 { close(writer) } }
@@ -26,6 +49,10 @@ final class Engine {
         if let trash = paths.trash { snap.disposeErased = ErasedFiles.move(into: trash) }
         try snap.recover()
         startNotes = snap.recoveryNotes
+        try? FileManager.default.createDirectory(at: paths.support, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        contextPipe = ContextPipe(support: paths.support)
+        if contextPipe == nil { startNotes.append("컨텍스트 사용량 수신을 시작하지 못했습니다.") }
         writer = fd
         acquired = true
         coordinator = snap
@@ -66,9 +93,15 @@ final class Engine {
     }
     func refresh(received: (CommonEvent) -> Void) throws -> [Card] {
         guard let store = coordinator?.store else { throw CocoaError(.fileReadUnknown) }
-        spoolFailures = paths.spool.drain(into: store, received: received)
+        _ = readMeter()
+        spoolFailures = paths.spool.drain(into: store) { event in
+            self.meter.invalidate(event)
+            received(event)
+        }
         // Revoked or excluded sessions disappear from the list at the next refresh, without deleting the ledger.
-        return try Policy.visibleSessions(store.sessions(), policy: try? homePolicy().policy).map { s in
+        return try Policy.visibleSessions(store.sessions(), policy: try? homePolicy().policy).map { row in
+            var s = row
+            s.contextUsage = usage(s)
             let states = try store.stoneStates(session: s.id)
             let seq = try store.maxSeq(session: s.id)
             let e = try store.events(session: s.id, after: seq - 1).last?.event
@@ -426,17 +459,26 @@ final class PanelModel: ObservableObject {
         serveSnapRequests()
         serveAutoSnap()
         guard ready, !busy, !polling, Date() >= retrySpoolAfter else { return }
+        if meterRefreshPending {
+            meterRefreshPending = false
+            run { _ in nil }
+            return
+        }
         polling = true
         withStorage { [self] engine in
-            let pending = !engine.paths.spool.pending().isEmpty
+            let pending = !engine.paths.spool.pending().isEmpty || engine.readMeter()
             DispatchQueue.main.async {
                 self.polling = false
-                if pending && !self.busy { self.run { _ in nil } }
+                if pending {
+                    if self.busy { self.meterRefreshPending = true }
+                    else { self.run { _ in nil } }
+                }
             }
         }
     }
 
     // MARK: auto snap (per project, off by default)
+    private var meterRefreshPending = false
     private var autoSnap = AutoSnapSchedule()
     /// The screen is locked or asleep (set by the app delegate). Auto snaps then save without any animation.
     var screenHidden = false
@@ -461,22 +503,29 @@ final class PanelModel: ObservableObject {
     private func serveAutoSnap() {
         guard ready, !busy, !processing, sequence == nil, !autoSnap.isEmpty, !checkingAutoSnap else { return }
         guard let session = autoSnap.next(now: Date()) else { return }
+        let match = { (card: Engine.Card) in
+            AutoSnapSchedule.key(project: card.session.projectId,
+                                 session: card.session.agentType.rawValue + ":" + card.session.sessionId) == session
+        }
+        guard let scheduled = cards.first(where: match) else { return }
         checkingAutoSnap = true
         withStorage { [weak self] engine in
             let disk = try? Policy.current(at: engine.paths.policy)
+            let changed = engine.readMeter()
+            let pending = !engine.paths.spool.pending().isEmpty
+            let percent = engine.usage(scheduled.session)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingAutoSnap = false
+                if changed { self.meterRefreshPending = true }
                 // The setting may have been turned off, the session excluded or saved by hand, while it waited.
-                let match = { (card: Engine.Card) in
-                    AutoSnapSchedule.key(project: card.session.projectId,
-                                         session: card.session.agentType.rawValue + ":" + card.session.sessionId) == session
-                }
                 guard let disk, !disk.paused, let card = self.cards.first(where: match), card.session.unsnappedContent > 0,
-                      disk.project(containing: card.session.projectRoot)?.autoSnapEnabled == true,
+                      let project = disk.project(containing: card.session.projectRoot),
+                      project.allowsQuietSnap(percent: percent),
+                      project.highContextOnly != true || self.displayCards.first(where: match)?.session.unconfirmed == false,
                       disk.showsSession(agent: card.session.agentType, sessionId: card.session.sessionId,
                                         projectRoot: card.session.projectRoot) else { return }
-                guard self.ready, !self.busy, !self.processing, self.sequence == nil else {
+                guard !pending, self.ready, !self.busy, !self.processing, self.sequence == nil else {
                     self.autoSnap.postpone(session, until: Date().addingTimeInterval(2)); return
                 }
                 self.snap(cards: [card], anchor: card, projectWide: false, auto: true)
@@ -685,6 +734,7 @@ final class PanelModel: ObservableObject {
                 _ = engine.paths.spool.drain(into: ledger.store) { _ in }
                 guard let id = try roots.lazy.compactMap({ try ledger.store.projectId(root: $0) }).first else { throw EraseError.unknownProject }
                 let result = try ledger.erase(projectId: id)
+                engine.clearMeter()
                 (status, text) = (SnapRequest.Reply.erased, result.summary)
                 // Nothing of the project stays on screen. Its sessions leave with the refresh that follows.
                 DispatchQueue.main.async {

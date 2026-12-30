@@ -278,6 +278,12 @@ struct ProjectSettingsRow: View {
                     .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
                 Button(excluded ? "허용" : "제외") { update { $0.excluded = !excluded } }
             }
+            if project.autoSnapEnabled {
+                Toggle("컨텍스트 90% 이상일 때만 자동 스냅", isOn: Binding(
+                    get: { project.highContextOnly == true },
+                    set: { on in update { $0.highContextOnly = on ? true : nil } }))
+                    .help("응답 후 20초 동안 새 작업이 없고 최근 사용량이 90% 이상일 때 저장합니다. Unknown이면 건너뜁니다.")
+            }
             Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: project.root) }
                 .help("이 프로젝트에 대해 저장한 위키·메모·인계 문서·스냅·원본 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다. 연결(허용·훅)은 그대로입니다.")
                 .accessibilityIdentifier("erase-project")

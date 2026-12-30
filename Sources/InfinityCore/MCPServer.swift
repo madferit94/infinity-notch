@@ -127,6 +127,8 @@ public enum BrainMCP {
     static let tools: [MCPServer.Tool] = [
         .init(name: "brain_status", description: "이 프로젝트에 검증된 스냅이 있는지와 최신 스냅 아이디를 알려 줍니다. 다른 도구를 쓰기 전에 확인용으로 부르세요.",
               inputSchema: object([:]), readOnly: true),
+        .init(name: "brain_brief", description: "인계 시작용 짧은 목록입니다. 현재 결정·열린 작업·확인 대기 항목을 3개씩 보여 줍니다. agent_claim과 done_claimed는 확정이 아닙니다. 원문은 snapshot과 src로 brain_source에서 확인하세요.",
+              inputSchema: object([:]), readOnly: true),
         .init(name: "brain_search", description: "이전 세션에서 내린 결정(이유 포함)과 할 일을 찾습니다. query를 비우면 전부, 넣으면 그 낱말이 들어간 항목만 돌려줍니다. 각 항목에는 상태(current, superseded, pending 등)와 출처(src 아이디, 세션, 줄 번호)가 붙습니다. pending은 사용자가 아직 확정하지 않은 후보입니다.",
               inputSchema: object(["query": ["type": "string", "description": "찾을 낱말. 비우면 전체."]]), readOnly: true),
         .init(name: "brain_source", description: "brain_search 결과의 출처 한 건을 원문 그대로 확인합니다. 결정이 실제로 그렇게 말해졌는지 검증할 때 씁니다.",
@@ -162,6 +164,33 @@ public enum BrainMCP {
         var info = stat()
         if lstat(database.path, &info) != 0 && errno == ENOENT { return OntologyGraph() }
         return try SnapCoordinator(store: Store(path: database.path, readOnly: true), brain: paths.brain).ontology(project: scope, policy: policy)
+    }
+
+    /// Small working set for a coordinator or a fresh agent. Keep the snapshot id and source
+    /// pointers, never raw request text or tool bodies. Input is the normal policy-filtered result.
+    static func brief(_ result: ContextResult) throws -> String {
+        var groups: [String: Any] = ["project": result.project, "state": result.state]
+        groups["snapshot"] = result.snapshot
+        var omitted = 0
+        for (name, states) in [("tasks", ["open"]), ("decisions", ["current"]), ("review", ["pending", "done_claimed"])] {
+            let items = result.entries.filter { states.contains($0.state) }
+            omitted += max(0, items.count - 3)
+            groups[name] = items.prefix(3).map { item -> [String: Any] in
+                var row: [String: Any] = [
+                    "state": item.state, "kind": item.kind,
+                    "title": SecretScanner.truncate(item.title, maxBytes: 240),
+                    "src": Array(item.citations.prefix(2).map(\.id)),
+                    "mock": item.citations.contains(where: { $0.mock })
+                ]
+                row["topic"] = item.topic
+                row["pendingReason"] = item.pendingReason
+                if !item.reason.isEmpty { row["reason"] = SecretScanner.truncate(item.reason, maxBytes: 160) }
+                return row
+            }
+        }
+        groups["omitted"] = omitted
+        let bytes = try JSONSerialization.data(withJSONObject: groups, options: [.sortedKeys, .withoutEscapingSlashes])
+        return notice + "\n" + String(decoding: bytes, as: UTF8.self)
     }
 
     static let relatedLimit = 8
@@ -246,6 +275,9 @@ public enum BrainMCP {
         switch tool {
         case "brain_status":
             return try json(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy, statusOnly: true))
+        case "brain_brief":
+            guard arguments.isEmpty else { throw ContextError.invalid }
+            return try brief(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy))
         case "brain_search":
             let query = try text("query") ?? ""
             return try json(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy, query: query))

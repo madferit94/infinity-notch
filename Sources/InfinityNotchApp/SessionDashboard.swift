@@ -153,6 +153,11 @@ struct ProjectSessions: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
                                     Text("\(s.agentType.title) \(s.number)").fontWeight(.semibold)
+                                    if let percent = s.contextUsage, !s.unconfirmed {
+                                        Text("\(Int(percent))%").font(.caption2).monospacedDigit()
+                                            .foregroundStyle(percent >= ContextSample.warning ? Color.orange : Color.secondary)
+                                            .accessibilityLabel(ContextSample.label(percent))
+                                    }
                                     if s.viaPaseo { Text("Paseo 경유").font(.caption2).foregroundStyle(.secondary) }
                                     if s.hasMockEvents { Text("개발용 예시(MOCK)").font(.caption2).foregroundStyle(.secondary) }
                                 }

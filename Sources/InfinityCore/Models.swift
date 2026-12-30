@@ -198,7 +198,7 @@ public struct SessionInfo: Sendable, Equatable, Identifiable {
     public var hasMockEvents: Bool
     /// Display only: the live status cannot be confirmed right now (e.g. Paseo link off or failing). Set by the app.
     public var unconfirmed: Bool = false
-    /// Always nil in this increment: context usage is not measured (shown as "Unknown").
+    /// Display-only percentage (0...100). Absent or expired measurements are unknown, never zero.
     public var contextUsage: Double?
 }
 

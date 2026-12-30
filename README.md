@@ -6,13 +6,20 @@ context to the next agent.
 
 [한국어 README](README.ko.md)
 
-> **Status: prototype.** Everything below runs on a real Mac and is covered by tests, mostly with synthetic development
+> **Status: prototype.** The original features were tested on a real Mac, mostly with synthetic development
 > events (marked `MOCK` in the UI). With real sessions, one Mac has been tried so far: Claude Code prompts, Bash
 > commands, turn and session ends were received and saved with Quick Snap and auto snap, and a newly started Claude
 > Code and a newly started Codex each read that handoff document and carried the work on, once each (with one
 > paragraph in the project's `CLAUDE.md` and `AGENTS.md` telling them to read the handoff first). From a Codex session
 > itself only a session start has been received; it has not been tried with all twelve hooks trusted.
-> Context-window usage is not measured (shown as *Unknown*), and compacting an agent's context is not supported.
+> This branch adds optional context reporting and a short MCP handoff. Mac verification is pending.
+> Missing or expired usage stays *Unknown*. A snap never compacts an agent's context.
+
+See [Mac verification and handoff](HANDOFF-2026-12-30.md) for setup. The new `inotch meter` command accepts one
+Claude status line, Codex app-server usage notification or projected Paseo reading. A live reading belongs to the
+exact project, provider and native session. After 120 seconds without a report it expires. At 80% the panel can
+recommend a snap. The optional 90% setting narrows existing auto snaps after quiet turns. No settings are installed
+automatically. Only the optional Node companion connects to a local Paseo daemon.
 
 ## What it does
 
@@ -149,7 +156,7 @@ names the topic (lower-case letters, digits and `.` `_` `-`, up to 64 characters
 2. Run once the command from **MCP 연결 명령 복사** on that screen (or `inotch mcp setup` in the project folder).
    Claude Code registers it for that project only; Codex registers it in the user configuration and it reads only the
    project of the folder it is started in.
-3. The agent gets six tools: `brain_status`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`,
+3. The agent gets seven tools: `brain_status`, `brain_brief`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`,
    `brain_related`. `brain_activity` returns what each session did and the change history of each file;
    `brain_related` returns what is related to what (the ontology). All are read-only, and turning reading off makes an
    already running server refuse from the next call. What an agent reads may become part of the conversation of the

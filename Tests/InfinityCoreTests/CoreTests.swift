@@ -2631,7 +2631,8 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(MarkerParser.parse("[완료 help]").first?.kind == .todoDone)        // the form the instructions name is the one that parses
     let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
     let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-    #expect(catalog.count == 6 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(catalog.count == 7 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(try body(call(server, "brain_brief").text)["state"] as? String == "no_snapshot")
     #expect(try body(call(server, "brain_status").text)["state"] as? String == "no_snapshot")
     #expect(try call(server, "brain_handoff").text.hasPrefix("snapshot_not_found"))
 
@@ -2648,6 +2649,12 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(entry["reason"] as? String == "외부 의존성 없음" && (entry["title"] as? String)?.contains("JSON") == true)
     let citation = try #require((entry["citations"] as? [[String: Any]])?.first?["id"] as? String)
     #expect(citation == decision.deliveryId)
+    let brief = try body(call(server, "brain_brief").text)
+    let first = try #require((brief["decisions"] as? [[String: Any]])?.first)
+    #expect(brief["snapshot"] as? String == saved.snapId)
+    #expect(first["src"] as? [String] == [citation])
+    #expect(first["mock"] as? Bool == true && first["citations"] == nil)
+    #expect(try call(server, "brain_brief", ["extra": 1]).failed)
     #expect(try (body(call(server, "brain_search").text)["entries"] as? [[String: Any]])?.count == 1)
     #expect(try (body(call(server, "brain_search", ["query": "없는낱말MOCK"]).text)["entries"] as? [[String: Any]])?.isEmpty == true)
     let source = try call(server, "brain_source", ["snapshot": saved.snapId, "id": citation])
@@ -2702,7 +2709,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // Revoking read permission takes effect on the next call of an already running server.
     scope.terminalReadAllowed = false
     try Policy(projects: [scope]).save(to: paths.policy)
-    for tool in ["brain_status", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
+    for tool in ["brain_status", "brain_brief", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
         let refused = try call(server, tool)
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
     }

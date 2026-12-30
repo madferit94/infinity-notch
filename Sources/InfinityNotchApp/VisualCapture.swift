@@ -307,6 +307,12 @@ struct VisualCapture {
         model.ready = true
         model.cards = [initial]
         try panel(model, expanded: true, to: output.appendingPathComponent("panel.png"))
+        // Presentation fixture only. Never inject simulated telemetry into the live meter.
+        var high = initial.session
+        high.contextUsage = 91
+        model.cards = [Engine.Card(session: high, source: initial.source, states: initial.states)]
+        try panel(model, expanded: true, to: output.appendingPathComponent("panel-context-high.png"))
+        model.cards = [initial]
         try panel(model, expanded: false, to: output.appendingPathComponent("notch.png"))
 
         try panel(model, expanded: false, notched: false, to: output.appendingPathComponent("virtual-notch.png"))

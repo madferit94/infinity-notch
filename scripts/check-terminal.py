@@ -56,6 +56,21 @@ def main():
             time.sleep(0.05)
         assert (brain / "memory.db").exists(), "the app did not start"
 
+        # The meter receives a percentage only. It neither creates a session nor adds a wiki record.
+        for _ in range(200):
+            if (support / "context-v1.fifo").is_fifo():
+                break
+            time.sleep(0.05)
+        assert (support / "context-v1.fifo").is_fifo()
+        sample = {"cwd": real, "session_id": "MOCK-meter", "context_window": {"used_percentage": 91},
+                  "prompt": "DO-NOT-COPY-MOCK"}
+        sent = tool("meter", "claude", stdin=json.dumps(sample))
+        assert sent.returncode == 0 and sent.stdout.strip() == "Claude Code · 컨텍스트 91%", sent
+        denied = tool("meter", "claude", stdin=json.dumps({**sample, "cwd": str(other)}))
+        assert denied.stdout.strip() == "Claude Code · 컨텍스트 Unknown", denied
+        assert "90% 이상만" in tool("project", "auto-snap", "high", real).stdout
+        assert tool("project", "auto-snap", "off", real).returncode == 0
+
         hook("SessionStart", source="startup")
         hook("UserPromptSubmit", prompt="[결정 store] 개발용 예시(MOCK) JSON 파일에 저장 이유: 의존성 없음\n[할일 sort] 정렬 옵션 추가\n할 일 관리 도구를 만들어 줘")
         hook("PostToolUse", tool_name="Write", tool_input={"file_path": real + "/todo.py"}, tool_response={"type": "create"})
@@ -93,16 +108,21 @@ def main():
                                                                                "clientInfo": {"name": "check", "version": "0"}}},
                  {"jsonrpc": "2.0", "method": "notifications/initialized"},
                  {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "brain_related", "arguments": {"about": "todo.py"}}},
-                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brain_activity", "arguments": {}}}]
+                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brain_activity", "arguments": {}}},
+                 {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "brain_brief", "arguments": {}}}]
         served = tool("mcp", stdin="".join(json.dumps(line) + "\n" for line in lines))
         replies = {r["id"]: r for r in map(json.loads, served.stdout.splitlines())}
-        assert served.returncode == 0 and set(replies) == {1, 2, 3}, served
+        assert served.returncode == 0 and set(replies) == {1, 2, 3, 4}, served
 
         def body(reply):
             assert reply["result"]["isError"] is False, reply
             return json.loads(reply["result"]["content"][0]["text"].split("\n", 1)[1])
 
         match = body(replies[2])["matches"][0]
+        brief = body(replies[4])
+        assert brief["snapshot"] and brief["decisions"][0]["src"] and brief["decisions"][0]["mock"]
+        assert brief["review"][0]["state"] == "done_claimed" and not brief["tasks"]
+        assert "DO-NOT-COPY-MOCK" not in served.stdout and "MOCK-meter" not in served.stdout
         assert match["type"] == "artifact" and match["label"] == "todo.py", match
         made = [r for r in match["relations"] if r["relation"] == "produces"]
         assert len(made) == 1 and made[0]["direction"] == "from" and made[0]["status"] == "recorded" and made[0]["evidence"], made

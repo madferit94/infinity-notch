@@ -21,7 +21,15 @@ public struct Policy: Codable, Equatable, Sendable {
         public var wikiEnabled: Bool { wiki != false }
         /// `true`: a session is snapped by itself a quiet moment after its agent stops a turn or ends. Off by default.
         public var autoSnap: Bool?
+        /// A restriction on the existing quiet-turn trigger, never permission to save by itself.
+        public var highContextOnly: Bool?
         public var autoSnapEnabled: Bool { autoSnap == true && wikiEnabled && excluded != true }
+        public func allowsQuietSnap(percent: Double?) -> Bool {
+            guard autoSnapEnabled else { return false }
+            guard highContextOnly == true else { return true }
+            guard let percent else { return false }
+            return (90...100).contains(percent)
+        }
         public init(root: String, mode: SessionMode = .allSessions, textMode: TextMode = .scanned) {
             self.root = root; self.mode = mode; self.textMode = textMode
         }

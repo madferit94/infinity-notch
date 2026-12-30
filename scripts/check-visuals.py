@@ -238,6 +238,8 @@ def render(fallback=False):
         else:
             assert status == "noop"
     expected = {item["file"] for item in report["frames"]}
+    expected.add("panel-context-high.png")
+    assert (frames / "panel-context-high.png").read_bytes() != (frames / "panel.png").read_bytes()
     expected.update(["stones.png", "stones-later.png", "reduced-stones.png", "reduced-stones-later.png",
                      "panel.png", "gauntlet-four.png", "gauntlet-six.png", "gauntlet-contact.png", "sources-pending.png", "sources-verified.png", "notch.png", "virtual-notch.png", "micro-states.png", "snap-sequence.png", "settings-project-row.png", "settings-unlisted-row.png", "settings-presentation.png"])
     assert {p.name for p in frames.glob("*.png")} == expected

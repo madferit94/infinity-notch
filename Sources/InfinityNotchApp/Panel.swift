@@ -94,7 +94,15 @@ struct PanelView: View {
                             ProjectSessions(model: model)
                             if let card = model.current {
                                 Text(String((card.session.lastPrompt ?? "—").prefix(80))).font(.callout).lineLimit(2)
-                                Text(PanelModel.unsnappedLabel(card.session) + "  ·  컨텍스트 Unknown").font(.caption)
+                                let percent = model.displayCards.first(where: { $0.id == card.id && !$0.session.unconfirmed })?.session.contextUsage
+                                Text(PanelModel.unsnappedLabel(card.session) + "  ·  " + ContextSample.label(percent))
+                                    .font(.caption).monospacedDigit()
+                                    .accessibilityIdentifier("context-meter")
+                                if let percent, percent >= ContextSample.warning, card.session.unsnappedContent > 0,
+                                   model.wikiEnabled(card) {
+                                    Label("사용량이 높아요 · Quick Snap 권장", systemImage: "bolt.fill")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
                                 Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
                             }
                             if let notice = model.awayNotice {

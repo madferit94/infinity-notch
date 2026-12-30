@@ -18,9 +18,10 @@ extension Delegate {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let root = folder.resolvingSymlinksInPath().path
             let project = ProjectIdentity.projectId(root: root)
-            func setPolicy(auto: Bool?, paused: Bool = false) {
+            func setPolicy(auto: Bool?, paused: Bool = false, highOnly: Bool = false) {
                 var scope = Policy.Project(root: root)
                 scope.autoSnap = auto
+                scope.highContextOnly = highOnly
                 do { try Policy(paused: paused, projects: [scope]).save(to: paths.policy) } catch { fputs("autoSnap: policy \(error)\n", stderr); exit(1) }
             }
             var counter = 0.0
@@ -178,6 +179,11 @@ extension Delegate {
                 self.refreshScreenVisibility(); self.model.reportSnapsWhileAway()
                 guard self.model.awayNotice == nil else { fputs("autoSnap: reported twice\n", stderr); exit(1) }
                 print("savesQuietlyWhileAwayAndSaysSo=true")
+                setPolicy(auto: true, highOnly: true)
+                turn("개발용 예시(MOCK) 사용량을 알 수 없는 응답")
+                await wait("receive without context") { unsnapped() == 3 }
+                await stays("saved without context in high-only mode", seconds: settle + 2) { unsnapped() == 3 }
+                print("skipsUnknownContext=true")
                 print("autoSnap=true")
                 exit(0)
             }

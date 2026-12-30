@@ -33,11 +33,35 @@ func ingest() {
     } catch { drop(.internalError) }
 }
 
+/// Reads one provider report. Never mirror stdin, write a hook record or read conversation files.
+func meter(_ agent: AgentType) {
+    signal(SIGPIPE, SIG_IGN)
+    let prefix = agent.title
+    if agent == .paseo && !PaseoLink.Setting.load(from: paths.support).enabled {
+        print("Paseo 상태 연결 꺼짐")
+        return
+    }
+    var bytes = Data()
+    do {
+        while let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
+            guard bytes.count + chunk.count <= IngestGate.maxInputBytes else { throw CLIError.usage }
+            bytes.append(chunk)
+        }
+        let sample = ContextSample.parse(bytes, agent: agent, cwd: FileManager.default.currentDirectoryPath,
+                                         policy: try? Policy.load(from: paths.policy).get())
+        guard let sample else { throw CLIError.usage }
+        let delivered = ContextPipe.send(sample, support: paths.support)
+        print(prefix + " · " + ContextSample.label(sample.percent) + (delivered ? "" : " · 노치 미연결"))
+    } catch {
+        print(prefix + " · " + ContextSample.label(nil))
+    }
+}
+
 func describe(_ p: Policy.Project) -> String {
     p.root + " · " + (p.excluded == true ? "수집 제외" : "수집 허용") + " · "
         + (p.textMode == .metadataOnly ? "메타데이터만" : "마스킹한 텍스트 포함") + " · "
         + (p.wikiEnabled ? "위키 저장" : "상태 보기만")
-        + (p.autoSnapEnabled ? " · 자동 스냅" : "")
+        + (p.autoSnapEnabled ? (p.highContextOnly == true ? " · 자동 스냅(90% 이상만)" : " · 자동 스냅") : "")
         + (p.terminalReadAllowed == true ? " · 브레인 읽기 허용" : "")
 }
 
@@ -85,7 +109,7 @@ let usage = """
       inotch project add <폴더> [--metadata-only] [--wiki-off]
                                             프로젝트를 허용합니다 (--metadata-only: 요청·응답 문장을 저장하지 않음)
       inotch project remove <폴더>          허용을 거둡니다 (저장된 기록은 지우지 않음)
-      inotch project auto-snap on|off <폴더>
+      inotch project auto-snap on|high|off <폴더>   high는 컨텍스트 90% 이상인 경우만 자동 저장
                                             에이전트가 답을 마치면 스스로 스냅할지 정합니다 (기본 꺼짐)
       inotch hooks plan|install|remove|status --agent codex|claude --project <폴더>
                                             그 프로젝트에만 훅을 설치합니다 (plan은 미리보기)
@@ -101,11 +125,17 @@ let usage = """
 
     에이전트가 부르는 명령 (직접 쓸 일은 없습니다)
       inotch ingest --agent <이름>          훅이 보낸 입력을 받습니다
+      inotch meter claude|codex|paseo      상태 줄 또는 사용량 알림 JSON 하나를 받아 노치에 전달합니다
       inotch mcp [--expect-project <id>]    읽기 전용 MCP 서버로 동작합니다
     """
 
 switch args.first {
 case "ingest", "ingest-mock": ingest()
+case "meter":
+    guard args.count == 2, let agent = AgentType(rawValue: args[1]), [.claude, .codex, .paseo].contains(agent) else {
+        fputs("inotch meter claude|codex|paseo\n", stderr); exit(64)
+    }
+    meter(agent)
 case "project":
     // inotch project list | add <path> [--metadata-only] [--wiki-off] | remove <path>
     do {
@@ -133,21 +163,22 @@ case "project":
             case .removed: print("허용 목록에서 제거 · " + args[2])
             case .keptExcluded(let inside): print(keptExcludedNote(inside: inside))
             }
-        case ("auto-snap", 4) where ["on", "off"].contains(args[2]):
+        case ("auto-snap", 4) where ["on", "high", "off"].contains(args[2]):
             // Only for a project that is already allowed: this never widens what is collected.
-            let on = args[2] == "on"
+            let on = args[2] != "off"
             var found: Policy.Project?
             try Policy.update(at: paths.policy) { policy in
                 let real = URL(fileURLWithPath: args[3]).standardizedFileURL.resolvingSymlinksInPath().path
                 guard let i = policy.projects.firstIndex(where: { $0.root == real || $0.root == args[3] }) else { return }
                 policy.projects[i].autoSnap = on ? true : nil
+                policy.projects[i].highContextOnly = args[2] == "high" ? true : nil
                 found = policy.projects[i]
             }
             guard let project = found else { fputs("허용 목록에 없는 경로입니다. inotch project list로 확인하세요.\n", stderr); exit(1) }
             print(describe(project))
             if on, !project.autoSnapEnabled { print("주의: 이 프로젝트는 수집 제외이거나 위키 저장이 꺼져 있어 자동 스냅이 동작하지 않습니다.") }
         default:
-            fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path | auto-snap on|off /absolute/path\n", stderr); exit(64)
+            fputs("inotch project list | add /absolute/path [--metadata-only] [--wiki-off] | remove /absolute/path | auto-snap on|high|off /absolute/path\n", stderr); exit(64)
         }
     } catch Policy.ProjectError.notADirectory {
         fputs("폴더가 없거나 절대 경로가 아닙니다. /로 시작하는 기존 폴더 경로를 지정하세요.\n", stderr); exit(1)
