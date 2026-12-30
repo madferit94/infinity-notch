@@ -23,6 +23,30 @@ extension Delegate {
         throw NSError(domain: "PanelControlNotPressed/" + id, code: 1)
     }
 
+    /// 프로젝트가 하나도 없는 첫 실행의 설정 화면: 수집 안내의 모든 줄이 있고, 화면 사본을 남긴다.
+    func checkFirstRun() {
+        afterStorage { [self] in
+            guard model.ready, model.policy.projects.isEmpty, model.cards.isEmpty else {
+                fputs("firstRunFixtureFailed ready=\(model.ready) projects=\(model.policy.projects.count)\n", stderr)
+                exit(1)
+            }
+            layout(true)
+            Task { @MainActor in
+                do {
+                    try await press("panel-settings")
+                    _ = try await control("collection-notice")
+                    try await Task.sleep(for: .milliseconds(250))
+                    captureVisiblePanel(as: "first-run-notice.png")
+                    print("firstRunNotice=\(CollectionNotice.lines.count)")
+                    exit(0)
+                } catch {
+                    fputs("firstRunCheckFailed=\(error)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+    }
+
     func checkCompactSupport() {
         afterStorage { [self] in
             guard model.ready, model.cards.count > 1, model.cards.allSatisfy({ $0.session.hasMockEvents }),

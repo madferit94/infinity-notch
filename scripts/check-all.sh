@@ -33,7 +33,7 @@ if command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versi
 else
     echo "선택 기능 · Node 22 이상이 없어 Hermes 인계 모듈 검사는 생략합니다."
 fi
-for check in app sounds window-keys auto-snap graph-files; do run "check-$check" "scripts/check-$check.sh"; done
+for check in app first-run sounds window-keys auto-snap graph-files; do run "check-$check" "scripts/check-$check.sh"; done
 for check in workflow sessions erase paseo-status paseo-link hook-install freshness terminal visuals graph brain-home snap-visible; do
     run "check-$check" python3 "scripts/check-$check.py"
 done
