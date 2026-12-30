@@ -126,6 +126,60 @@ public struct ContextSample: Codable, Equatable, Sendable {
     }
 }
 
+/// When each source last delivered a usage report, for `inotch doctor`. The gauge itself lives
+/// only in the app's memory; without this note nobody can tell "never connected" from "connected,
+/// but the provider sent no number". Holds no session, project, text or percentage.
+public struct MeterReceipts: Codable, Equatable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable {
+        public var at: Date
+        /// The report carried a usable percentage (otherwise the gauge shows Unknown).
+        public var measured: Bool
+    }
+    public private(set) var sources: [String: Entry] = [:]
+    public init() {}
+
+    private static func file(_ support: URL) -> URL { support.appendingPathComponent("meter-receipts.json") }
+
+    /// Returns whether anything a reader would notice changed (a new source, or measured ↔ Unknown).
+    @discardableResult
+    public mutating func note(_ samples: [ContextSample]) -> Bool {
+        var noticed = false
+        for sample in samples {
+            let entry = Entry(at: sample.measuredAt, measured: sample.percent != nil)
+            let old = sources[sample.source.rawValue]
+            if let old, old.at > entry.at { continue }
+            if old?.measured != entry.measured { noticed = true }
+            sources[sample.source.rawValue] = entry
+        }
+        return noticed
+    }
+
+    public static func load(from support: URL) -> MeterReceipts {
+        guard let data = try? Data(contentsOf: file(support)), data.count <= 4096,
+              let value = try? JSONDecoder().decode(MeterReceipts.self, from: data) else { return MeterReceipts() }
+        return value
+    }
+
+    public func save(to support: URL) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        let url = Self.file(support)
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// One line per source that has ever reported, newest first.
+    public func lines(now: Date = Date()) -> [String] {
+        sources.sorted { ($0.value.at, $0.key) > ($1.value.at, $1.key) }.compactMap { name, entry in
+            guard let agent = AgentType(rawValue: name) else { return nil }
+            let label = ContextSample.originLabel(agent)
+            guard !label.isEmpty else { return nil }
+            let seconds = max(0, Int(now.timeIntervalSince(entry.at)))
+            let ago = seconds < 120 ? "\(seconds)초 전" : seconds < 7200 ? "\(seconds / 60)분 전" : "\(seconds / 3600)시간 전"
+            return label + " · " + ago + " · " + (entry.measured ? "수치 있음" : "수치 없음(Unknown)")
+        }
+    }
+}
+
 /// A bounded, in-memory mailbox. A status update must not create a session, mark it live,
 /// contribute to the wiki, or reset the quiet-turn timer.
 public struct ContextMeter {

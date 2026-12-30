@@ -103,6 +103,32 @@ private struct MeterFixture {
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(203)) == nil)
 }
 
+@Test func doctorCanTellNeverConnectedFromConnectedWithoutANumber() throws {
+    let f = MeterFixture()
+    let support = FileManager.default.temporaryDirectory.appendingPathComponent("MOCK-meter-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: support) }
+    #expect(MeterReceipts.load(from: support).lines().isEmpty)
+    var receipts = MeterReceipts()
+    #expect(receipts.note([try #require(f.claude())]))
+    #expect(!receipts.note([try #require(f.claude("91", after: 1))]))       // same state: no rewrite needed
+    #expect(!receipts.note([try #require(f.claude("null", after: -5))]))    // an older report never wins
+    receipts.save(to: support)
+    let file = support.appendingPathComponent("meter-receipts.json")
+    let text = try String(contentsOf: file, encoding: .utf8)
+    // Which source and when. No session, project, percentage or text.
+    let object = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let sources = try #require(object["sources"] as? [String: [String: Any]])
+    #expect(Set(object.keys) == ["sources"] && Set(sources.keys) == ["claude"])
+    #expect(Set(try #require(sources["claude"]).keys) == ["at", "measured"])
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    let loaded = MeterReceipts.load(from: support)
+    #expect(loaded == receipts)
+    #expect(loaded.lines(now: f.now.addingTimeInterval(31)) == ["Claude 상태 줄 · 30초 전 · 수치 있음"])
+    #expect(receipts.note([try #require(f.claude("null", after: 200))]))
+    #expect(receipts.lines(now: f.now.addingTimeInterval(500)) == ["Claude 상태 줄 · 5분 전 · 수치 없음(Unknown)"])
+}
+
 @Test func meterSessionIsolationExpirationAndReset() throws {
     let f = MeterFixture()
     var meter = ContextMeter()

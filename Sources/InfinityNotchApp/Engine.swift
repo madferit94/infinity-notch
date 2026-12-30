@@ -10,6 +10,8 @@ final class Engine {
     private var contextPipe: ContextPipe?
     private var meter = ContextMeter()
     private var meterPolicy: Policy?
+    private lazy var meterReceipts = MeterReceipts.load(from: paths.support)
+    private var meterReceiptsSaved = Date.distantPast
 
     /// Only the storage queue touches the pipe. Recheck collection policy even for already queued samples.
     func readMeter() -> Bool {
@@ -28,6 +30,14 @@ final class Engine {
         if reset {
             meter = ContextMeter()
             return true
+        }
+        if !samples.isEmpty {
+            // For `inotch doctor`: which source reported, and whether it carried a number. Nothing else.
+            let noticed = meterReceipts.note(samples), now = Date()
+            if noticed || now.timeIntervalSince(meterReceiptsSaved) >= 15 {
+                meterReceipts.save(to: paths.support)
+                meterReceiptsSaved = now
+            }
         }
         return meter.receive(samples, now: Date(), paseoEnabled: PaseoLink.Setting.load(from: paths.support).enabled)
     }

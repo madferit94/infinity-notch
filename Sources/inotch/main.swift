@@ -678,6 +678,9 @@ case "doctor":
     if report.ledgerUnavailable { print("수신 원장 조회 실패 · Brain 경로를 확인하세요.") }
     let live = Set(report.receipts.filter { $0.origin != .devMock }.map(\.provider.title)).sorted()
     print("대기 이벤트 \(report.pending)개 · " + (live.isEmpty ? "실제 입력 수신 기록 없음" : "실제 입력 수신 확인 · " + live.joined(separator: ", ")))
+    let usage = MeterReceipts.load(from: paths.support).lines()
+    print("컨텍스트 사용량 수신" + (usage.isEmpty ? " 기록 없음 · 수치를 받기 전에는 Unknown으로 표시합니다" : ""))
+    for line in usage { print("  " + line) }
     print("전체 거절 사유 · 보관 중인 로그")
     for line in report.drops { print("  " + line) }
     let kept = ErasedFiles.kept(brain: paths.brain)
