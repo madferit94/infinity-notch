@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -262,6 +263,17 @@ def main():
         saved = policy.read_bytes()
         permit = json.loads(saved)
         next(p for p in permit["projects"] if p["root"] == real)["paseoHandoffAllowed"] = True
+        node = shutil.which("node")
+        bridge = build.parent / "scripts" / "paseo-handoff.mjs"
+        modules = build / "paseo-handoff" / "node_modules"
+        with_bridge = (node and all((modules / name / "package.json").is_file()
+                                    for name in ("@getpaseo/client", "@modelcontextprotocol/sdk")))
+
+        def profile(cwd=project):
+            # setup validates the installed helper. It cannot contact a daemon.
+            return subprocess.run([node, bridge, "setup", "codex/mock-model", "6767"], env=env,
+                                  cwd=cwd, capture_output=True, text=True, timeout=25)
+
         policy.write_text(json.dumps(permit))
         try:
             assert gate("dispatch-scope") == {"root": real, "project": current["project"]}
@@ -269,9 +281,25 @@ def main():
             gate("dispatch-check", "invalid_arguments", value="[]")
             gate("dispatch-check", "invalid_arguments", value=" " * 4097)
             gate("dispatch-check", "mock_not_allowed", value=json.dumps(packet["selection"]))
+            if with_bridge:
+                result = profile()
+                assert result.returncode == 0, result.stderr
+                servers = json.loads(result.stdout)["mcp_servers"]
+                assert set(servers) == {"infinity_notch", "infinity_paseo"}
+                assert servers["infinity_notch"] == hermes
+                coordinator = servers["infinity_paseo"]
+                assert Path(coordinator["command"]).samefile(node)
+                assert coordinator["args"] == [str(bridge), "serve", "mock-model", "6767"]
+                assert coordinator["env"] == {**hermes["env"], "INOTCH_EXPECT_PROJECT": current["project"]}
+                assert coordinator["tools"]["include"] == ["paseo_dispatch_codex", "paseo_codex_status"]
+                assert profile(other).returncode != 0
         finally:
             policy.write_bytes(saved)
         gate("dispatch-check", "denied", value=json.dumps(packet["selection"]))
+        if with_bridge:
+            revoked = profile()
+            assert revoked.returncode != 0 and not revoked.stdout and "denied" in revoked.stderr
+            print("MOCK · 실제 앱 수신기로 Hermes 설정 생성과 철회 검사 통과")
         print("MOCK · 프로젝트별 별도 권한, 예시 거부, 인계 권한 회수 통과")
         source = body(mcp("brain_source", {"snapshot": args["snapshot"], "id": packet["task"]["src"][0]}))
         assert "문서 쓰기" in source["entries"][0]["citations"][0]["storedText"]

@@ -22,7 +22,11 @@ and a quiet turn. A matched Paseo listing without a native hook can display the 
 
 In the second brain, open a user-authored task and choose **인계 요청 복사** to copy lookup keys for Hermes or a new
 session. You can include up to two current decisions. Both clients must have read access to the same project.
-The receiving session rechecks the latest verified snapshot before using the selection. No agent is started.
+The receiving session rechecks the latest verified snapshot before using the selection. Copying only prepares the request.
+
+With separate project permission, [Hermes can open one new Codex through Paseo](HERMES-PASEO.md).
+The selected task shows when the session was created, when it read the task and when it acknowledged the evidence.
+Model use may incur charges. Taking a snap alone never starts a model.
 
 ## What it does
 
