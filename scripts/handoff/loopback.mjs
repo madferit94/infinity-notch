@@ -1,0 +1,171 @@
+// Only invoked by check-hermes-handoff.py. There is no way to select an existing
+// daemon here. The ephemeral server, Codex profile and Responses fixture are local.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { example, selection } from "./fixtures.mjs";
+import { hermesSettings, loadMCP, loadModule, mcpServer, options, paseoClient } from "../paseo-handoff.mjs";
+
+const root = realpathSync(process.cwd()), top = dirname(root);
+assert.equal(dirname(top), realpathSync(tmpdir()));
+assert.ok(basename(top).startsWith("notch-handoff-"));
+assert.equal(root, join(top, "MOCK's Project"));
+const home = join(top, "EmptyHome"), support = join(top, "Support"), brain = join(top, "Brain");
+for (const dir of [home, support, brain]) assert.equal(realpathSync(dir), dir);
+const sdkFile = join(support, "sdk.txt");
+const ctx = {
+  root, support, brain, project: selection.project, node: process.execPath,
+  script: fileURLToPath(import.meta.url), model: "mock-model", port: 0,
+  scope() {}, check: example,
+  brainSettings() {
+    return { mcp_servers: { infinity_notch: { command: join(support, "bin/inotch"), args: ["mcp", "--expect-project", selection.project] } } };
+  }
+};
+
+function toolResult(body) {
+  const output = body.input.filter(x => x.type === "function_call_output").at(-1)?.output;
+  const text = typeof output === "string" ? output : output?.at(-1)?.text;
+  assert.ok(text, "Codex did not send the expected MCP result");
+  return JSON.parse(text);
+}
+
+// A deterministic stand-in for inference. Only these two tool calls can be
+// emitted. The second is built from the proof actually returned by the first.
+function response(body, index) {
+  assert.equal(body.model, ctx.model);
+  const tools = body.tools.flatMap(t => t.tools ?? [t]).map(t => t.name);
+  const read = "notch_receive_handoff", ack = "notch_acknowledge_handoff";
+  assert.ok([read, ack].every(name => tools.some(t => t?.endsWith(name))));
+  assert.ok(!JSON.stringify(body.tools).includes("paseo_dispatch_codex"));
+  if (index === 3) {
+    assert.equal(toolResult(body).state, "acknowledged");
+    return { type: "message", id: "msg_3", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "Fixture received.", annotations: [] }] };
+  }
+  const name = index === 1 ? read : ack;
+  let args = {};
+  if (index === 1) {
+    assert.ok(JSON.stringify(body.input).includes(read));
+    assert.ok(!JSON.stringify(body.input).includes("PRIVATE-TASK"));
+  } else {
+    assert.equal(index, 2);
+    const packet = toolResult(body);
+    assert.deepEqual(packet.task, example().task);
+    assert.deepEqual(packet.decisions, example().decisions);
+    args = packet.acknowledgement;
+  }
+  const namespace = body.tools.find(t => t.tools?.some(x => x.name === name))?.name;
+  return { type: "function_call", ...(namespace ? { namespace } : {}),
+    name: namespace ? name : tools.find(t => t?.endsWith(name)), id: "fc_" + index,
+    call_id: "call_" + index, arguments: JSON.stringify(args), status: "completed" };
+}
+
+async function responses() {
+  let count = 0, valid = true;
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/v1/responses") return res.writeHead(404).end();
+    try {
+      let text = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) { text += chunk; assert.ok(text.length <= 2000000); }
+      const item = response(JSON.parse(text), ++count);
+      const info = { id: "resp_test_" + count, object: "response", created_at: Math.floor(Date.now() / 1000),
+        model: ctx.model, status: "in_progress", output: [] };
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const emit = (type, data) => res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n");
+      emit("response.created", { response: info });
+      if (item.type === "function_call") {
+        emit("response.output_item.added", { output_index: 0, item: { ...item, arguments: "", status: "in_progress" } });
+        emit("response.function_call_arguments.delta", { item_id: item.id, output_index: 0, delta: item.arguments });
+        emit("response.function_call_arguments.done", { item_id: item.id, output_index: 0, arguments: item.arguments });
+      }
+      emit("response.output_item.done", { output_index: 0, item });
+      emit("response.completed", { response: { ...info, status: "completed", output: [item] } });
+      res.end();
+    } catch {
+      valid = false;
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, done: () => valid && count === 3 };
+}
+
+async function serve(sdk) {
+  // Environment is rebuilt even when a Hermes installation forwards extra variables.
+  for (const name of Object.keys(process.env)) {
+    if (!["PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR", "PATHEXT", "COMSPEC"].includes(name.toUpperCase()))
+      delete process.env[name];
+  }
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, XDG_CACHE_HOME: home,
+    CODEX_HOME: join(home, ".codex"), PASEO_HOME: join(home, ".paseo") });
+  for (const dir of [process.env.CODEX_HOME, process.env.PASEO_HOME]) mkdirSync(dir, { mode: 0o700 });
+  const { loadConfig, createPaseoDaemon, BUILTIN_PROVIDER_IDS } = await loadModule("@getpaseo/server", sdk);
+  const { default: pino } = await loadModule("pino", sdk);
+  const api = await loadMCP(sdk);
+  const model = await responses();
+  writeFileSync(join(process.env.CODEX_HOME, "config.toml"), [
+    'model_provider = "notch_test"', 'model = "mock-model"', '[model_providers.notch_test]',
+    'name = "notch_test"', 'base_url = "http://127.0.0.1:' + model.server.address().port + '/v1"',
+    'wire_api = "responses"', '[analytics]', 'enabled = false'
+  ].join("\n"), { flag: "wx", mode: 0o600 });
+  const password = randomUUID();
+  const config = loadConfig(process.env.PASEO_HOME, {
+    env: { ...process.env, PASEO_PASSWORD: password },
+    cli: { listen: "127.0.0.1:0", relayEnabled: false, toolsEnabled: false, mcpEnabled: false,
+      mcpInjectIntoAgents: false, webUiEnabled: false }
+  });
+  Object.assign(config, { usageEnabled: false, pluginsEnabled: false, browserToolsEnabled: false,
+    enableTerminalAgentHooks: false, defaultSystemPrompt: false, resumeOnStartup: false,
+    metadataGeneration: { providers: [] }, providerCatalogRefreshTimeoutMs: 15000,
+    providerOverrides: Object.fromEntries(BUILTIN_PROVIDER_IDS.filter(id => id !== "codex").map(id => [id, { enabled: false }])) });
+  assert.ok(config.auth?.password && !config.relayEnabled && config.listen === "127.0.0.1:0");
+  const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), { lazyTerminalWorker: true });
+  let observer;
+  try {
+    await daemon.start();
+    const target = daemon.getListenTarget();
+    assert.equal(target.host, "127.0.0.1");
+    ctx.client = () => paseoClient(target.port, { INOTCH_PASEO_PASSWORD: password }, sdk);
+    observer = await ctx.client();
+    await observer.connect();
+    const mcp = mcpServer(api, ctx, options(["serve", ctx.model]));
+    let closed = false;
+    mcp.onclose = () => { closed = true; };
+    await mcp.connect(new api.StdioServerTransport());
+    const finished = () => existsSync(join(support, "finished")) && model.done();
+    for (let i = 0; i < 600 && !finished() && !closed; i++) await delay(100);
+    assert.ok(model.done(), "missing complete local Codex turn");
+    const { entries } = await observer.agents.list();
+    assert.equal(entries.length, 1);
+  } finally {
+    await observer?.close();
+    await daemon.stop();
+    model.server.close();
+  }
+  writeFileSync(join(support, "passed"), "", { flag: "wx" });
+}
+
+if (process.argv[2] === "settings") {
+  writeFileSync(sdkFile, realpathSync(process.argv[3]), { flag: "wx", mode: 0o600 });
+  const server = hermesSettings(ctx).mcp_servers.infinity_paseo;
+  server.connect_timeout = 45;
+  console.log(JSON.stringify({ server, selection }));
+} else if (process.argv[2] === "serve") {
+  await serve(readFileSync(sdkFile, "utf8"));
+  process.exit(0);
+} else if (process.argv[2] === "receive") {
+  process.env.NOTCH_TEST_SDK = readFileSync(sdkFile, "utf8");
+  await import("../check-codex-handoff.mjs");
+} else {
+  throw new Error("Use scripts/check-hermes-handoff.py");
+}

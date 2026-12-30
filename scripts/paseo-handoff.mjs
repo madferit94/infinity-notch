@@ -77,6 +77,18 @@ export async function loadMCP(base = dependencies) {
            ListTools: types.ListToolsRequestSchema, CallTool: types.CallToolRequestSchema };
 }
 
+export async function paseoClient(port, env = process.env, base = dependencies) {
+  requireValue(Number.isInteger(port) && port >= 1 && port <= 65535);
+  const { createPaseoClient } = await loadModule("@getpaseo/client", base);
+  // Only the coordinator talks to Paseo. Do not put a password in arguments,
+  // the generated profile, the Swift environment, or the receiver's settings.
+  const password = env.INOTCH_PASEO_PASSWORD;
+  return createPaseoClient({
+    url: "ws://127.0.0.1:" + port + "/ws", ...(password ? { password } : {}),
+    connectTimeoutMs: 6500, reconnect: { enabled: false }
+  });
+}
+
 // The local Swift helper is the sole authority for project identity, current
 // permissions, task authorship and evidence integrity. No transcripts or DB access.
 export function localContext(config, env = process.env, cwd = process.cwd(), invoke = spawnSync) {
@@ -109,11 +121,7 @@ export function localContext(config, env = process.env, cwd = process.cwd(), inv
     node: process.execPath, script, support, brain, root, project: pinned, check, scope,
     model: config.model, port: config.port,
     brainSettings: () => read("hermes"),
-    async client() {
-      const { createPaseoClient } = await loadModule("@getpaseo/client");
-      return createPaseoClient({ url: "ws://127.0.0.1:" + config.port + "/ws",
-        connectTimeoutMs: 6500, reconnect: { enabled: false } });
-    }
+    client: () => paseoClient(config.port, env)
   };
 }
 

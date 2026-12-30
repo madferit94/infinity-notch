@@ -174,11 +174,13 @@ test("wrong daemon response cannot be presented as a confirmed Codex creation", 
 
 test("profile generation pins one root, model and local port without invoking the daemon", t => {
   const ctx = fixture(t);
-  const env = { INOTCH_SUPPORT: ctx.support, INOTCH_BRAIN: ctx.brain, PRIVATE_KEY: "private" };
+  const env = { INOTCH_SUPPORT: ctx.support, INOTCH_BRAIN: ctx.brain, PRIVATE_KEY: "private",
+    INOTCH_PASEO_PASSWORD: "never-in-setup" };
   const helper = join(ctx.support, "bin/inotch");
   const invoke = (executable, args, options) => {
     assert.equal(executable, helper);
     assert.equal(options.env.PRIVATE_KEY, undefined);
+    assert.equal(options.env.INOTCH_PASEO_PASSWORD, undefined);
     assert.ok([ctx.root, ctx.brain].includes(options.cwd));
     const body = args[1] === "hermes" ? { mcp_servers: { infinity_notch: {
       command: helper, args: ["mcp", "--expect-project", ctx.project] } } } :
@@ -188,6 +190,7 @@ test("profile generation pins one root, model and local port without invoking th
   const config = options(["setup", "codex/mock-model", "7777"]);
   const actual = localContext(config, env, ctx.root, invoke);
   const profile = hermesSettings(actual).mcp_servers;
+  assert.doesNotMatch(JSON.stringify(profile), /never-in-setup/);
   assert.deepEqual(Object.keys(profile), ["infinity_notch", "infinity_paseo"]);
   assert.deepEqual(profile.infinity_paseo.args.slice(1), ["serve", "mock-model", "7777"]);
   assert.deepEqual(profile.infinity_paseo.tools.include, ["paseo_dispatch_codex", "paseo_codex_status"]);
