@@ -246,21 +246,26 @@ public final class SnapCoordinator {
 
         // 2. plan (memory only)
         var rangeEvents: [StoredEvent] = []
+        var chunks: [String: (from: Int64, indices: Range<Int>)] = [:]
         var rangeInfo: [(session: String, from: Int64, to: Int64, count: Int)] = []
         for r in ranges {
             let evs = try store.events(session: r.session, after: r.from, upTo: r.to)
             guard !evs.isEmpty, evs.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
+            let start = rangeEvents.endIndex
             rangeEvents += evs
+            chunks[r.session] = (r.from, start..<rangeEvents.endIndex)
             rangeInfo.append((r.session, r.from, r.to, evs.count))
         }
         let newCandidates = extractors.flatMap { $0.extract(rangeEvents) }
         // Decisions are a pure function of ALL committed + this range's events of the project.
         var decisionEvents: [StoredEvent] = []
         for s in try store.sessionKeys(project: projectId) {
-            let upTo = try ranges.first { $0.session == s }?.to ?? store.watermark(session: s)
-            let history = try store.events(session: s, after: 0, upTo: upTo)
+            let chunk = chunks[s]
+            let watermark = try chunk?.from ?? store.watermark(session: s)
+            let history = try store.events(session: s, after: 0, upTo: watermark)
             guard history.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
             decisionEvents += history
+            if let chunk { decisionEvents += rangeEvents[chunk.indices] }
         }
         let proposals = try semanticCandidates(for: rangeEvents)
         let previous = try store.db.query("SELECT candidates FROM semantic_batches WHERE project_id=? ORDER BY rowid", [.text(projectId)])
@@ -278,15 +283,20 @@ public final class SnapCoordinator {
         for row in groups { generations[row.str("delivery_id")!] = row.int("generation") }
         let decisions = DecisionResolver.resolve(projectId: projectId, allCandidates, generations: generations)
         var items = try loadItems(projectId: projectId)
+        // The Markdown view still needs all items. Persist only items and
+        // source links contributed by this range in the commit below.
+        var itemChanges: [String: [String]] = [:]
         var newItemCount = 0
         for c in newCandidates where ![.decision, .todo, .todoDone].contains(c.kind) {
-            if var it = items[c.itemId(project: projectId)] {
+            let itemID = c.itemId(project: projectId)
+            itemChanges[itemID, default: []] += c.sourceDeliveryIds
+            if var it = items[itemID] {
                 it.sources = Array(Set(it.sources + c.sourceDeliveryIds)).sorted()
                 it.lastTs = max(it.lastTs, c.timestamp); it.isMock = it.isMock || c.isMock
-                items[c.itemId(project: projectId)] = it
+                items[itemID] = it
             } else {
                 newItemCount += 1
-                items[c.itemId(project: projectId)] = KnowledgeItem(itemId: c.itemId(project: projectId), kind: c.kind, stone: c.stone, content: c.content, attrs: c.attrs,
+                items[itemID] = KnowledgeItem(itemId: itemID, kind: c.kind, stone: c.stone, content: c.content, attrs: c.attrs,
                                                 verification: c.verification, firstTs: c.timestamp, lastTs: c.timestamp,
                                                 sources: c.sourceDeliveryIds, isMock: c.isMock)
             }
@@ -310,8 +320,9 @@ public final class SnapCoordinator {
         files.append(("index.md", "wiki/index.md", pages.index))
         files.append(("log.md", "wiki/log.md", pages.log))
         for r in ranges {
-            let evs = rangeEvents.filter { $0.sessionKey == r.session }
-            guard let first = evs.first else { continue }
+            guard let chunk = chunks[r.session] else { throw CocoaError(.fileReadCorruptFile) }
+            let evs = rangeEvents[chunk.indices]
+            guard let first = evs.first else { throw CocoaError(.fileReadCorruptFile) }
             let lines = try evs.map { String(decoding: try Spool.encoder.encode($0.event), as: UTF8.self) }.joined(separator: "\n") + "\n"
             let agent = first.event.agentType.rawValue, sid = first.event.sessionId
             files.append(("raw/\(agent)/\(sid).jsonl", "raw/\(agent)/\(sid)/\(snapId).jsonl", Data(lines.utf8)))
@@ -359,7 +370,8 @@ public final class SnapCoordinator {
                         try store.db.run("INSERT INTO semantic_batches VALUES (?,?,?)", [.text(snapId), .text(projectId), .text(encoded)])
                     }
                     try store.db.run("UPDATE projects SET slug = ? WHERE project_id = ? AND slug IS NULL", [.text(slug), .text(projectId)])
-                    for it in items.values {
+                    for (itemID, sources) in itemChanges {
+                        guard let it = items[itemID] else { throw CocoaError(.fileReadCorruptFile) }
                         try store.db.run("""
                             INSERT INTO knowledge_items(item_id, project_id, kind, stone, content, attrs_json, verification, first_ts, last_ts, first_snap)
                             VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -367,7 +379,7 @@ public final class SnapCoordinator {
                             """, [.text(it.itemId), .text(projectId), .text(it.kind.rawValue), .text(it.stone.rawValue), .text(it.content),
                                   .text(String(decoding: try JSONEncoder().encode(it.attrs), as: UTF8.self)), .text(it.verification.rawValue),
                                   .text(ISOTime.string(it.firstTs)), .text(ISOTime.string(it.lastTs)), .text(snapId)])
-                        for d in it.sources {
+                        for d in sources {
                             try store.db.run("INSERT OR IGNORE INTO item_sources(item_id, delivery_id) VALUES (?,?)", [.text(it.itemId), .text(d)])
                         }
                     }
@@ -522,11 +534,21 @@ public final class SnapCoordinator {
 
     func loadItems(projectId: String) throws -> [String: KnowledgeItem] {
         var out: [String: KnowledgeItem] = [:]
+        // Read source links once per project, preserving ordering and the MOCK flag.
+        var links: [String: [String]] = [:]
+        var examples = Set<String>()
+        for row in try store.db.query("""
+            SELECT s.item_id, s.delivery_id, e.origin, e.project_id
+            FROM knowledge_items k JOIN item_sources s ON s.item_id = k.item_id
+            LEFT JOIN events e ON e.delivery_id = s.delivery_id WHERE k.project_id = ?
+            """, [.text(projectId)]) {
+            guard let id = row.str("item_id"), let source = row.str("delivery_id"),
+                  row.str("project_id") == projectId else { throw CocoaError(.fileReadCorruptFile) }
+            links[id, default: []].append(source)
+            if row.str("origin") == "dev_mock" { examples.insert(id) }
+        }
         for r in try store.db.query("SELECT * FROM knowledge_items WHERE project_id = ?", [.text(projectId)]) {
             let id = r.str("item_id")!
-            let sources = try store.db.query("""
-                SELECT s.delivery_id, e.origin FROM item_sources s LEFT JOIN events e ON e.delivery_id = s.delivery_id WHERE s.item_id = ?
-                """, [.text(id)])
             let attrs = (try? JSONDecoder().decode([String: String].self, from: Data((r.str("attrs_json") ?? "{}").utf8))) ?? [:]
             if let kind = r.str("kind"), ["command","error"].contains(kind),
                let content = r.str("content"), EditCapture.excludesCommand(tool: attrs["tool"], command: content) {
@@ -536,8 +558,8 @@ public final class SnapCoordinator {
                                     stone: Stone(rawValue: r.str("stone")!) ?? .mind, content: r.str("content")!, attrs: attrs,
                                     verification: VerificationStatus(rawValue: r.str("verification")!) ?? .unknown,
                                     firstTs: ISOTime.date(r.str("first_ts")!) ?? .distantPast, lastTs: ISOTime.date(r.str("last_ts")!) ?? .distantPast,
-                                    sources: sources.compactMap { $0.str("delivery_id") }.sorted(),
-                                    isMock: sources.contains { $0.str("origin") == "dev_mock" })
+                                    sources: (links.removeValue(forKey: id) ?? []).sorted(),
+                                    isMock: examples.contains(id))
         }
         return out
     }
