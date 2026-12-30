@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, renameSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { dispatch, dispatchStatus, HandoffError, recipient, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
@@ -247,6 +247,25 @@ test("profile generation pins one root, model and local port without invoking th
   assert.equal(profile.infinity_paseo.env.INOTCH_EXPECT_PROJECT, ctx.project);
   assert.deepEqual(actual.check(selection), example());
   assert.throws(() => localContext(config, env, ctx.brain, invoke), /project_mismatch/);
+  // The app may name the same folder with another spelling (/tmp for /private/tmp, a
+  // Korean name composed or decomposed). The receipts then use the app's spelling.
+  const korean = join(ctx.root, "한글 폴더".normalize("NFD"));
+  mkdirSync(korean);
+  const alias = join(ctx.root, "한글 폴더".normalize("NFC"));
+  const spelled = (executable, args, options) => {
+    const reply = JSON.parse(invoke(executable, args, { ...options, cwd: ctx.root }).stdout);
+    return { status: 0, stdout: JSON.stringify(args[1] === "hermes" ? reply : { ...reply, root: alias }) };
+  };
+  let listed = true;
+  try { listed = realpathSync(alias).normalize("NFC") === realpathSync(korean).normalize("NFC"); } catch { listed = false; }
+  if (listed) {
+    const other = localContext(config, env, korean, spelled);
+    assert.equal(other.root, alias);
+    assert.deepEqual(other.check(selection), example());
+  }
+  const elsewhere = (executable, args, options) =>
+    ({ status: 0, stdout: JSON.stringify({ root: ctx.brain, project: ctx.project }) });
+  assert.throws(() => localContext(config, env, korean, elsewhere), /project_mismatch/);
   assert.throws(() => localContext(options(["serve", "mock"]), { ...env, INOTCH_EXPECT_PROJECT: "p_00000000" },
     ctx.root, invoke), /project_mismatch/);
 });

@@ -146,10 +146,12 @@ class CoordinatorTests(unittest.TestCase):
                 probe.assert_not_called()
             # Otherwise the launcher's answer must itself pass the folder check.
             answer = type("Done", (), {"returncode": 0, "stdout": "noise\n" + str(site) + "\n"})()
-            with patch.object(run.importlib.util, "find_spec", return_value=None):
+            with patch.object(run.importlib.util, "find_spec", return_value=None), \
+                    patch.dict(run.os.environ, {"INOTCH_PASEO_PASSWORD": "PRIVATE"}):
                 with patch.object(run.subprocess, "run", return_value=answer) as probe:
                     self.assertEqual(run.hermes_site(support), site)
                     self.assertEqual(probe.call_args.args[0][:3], [sys.executable, "-I", "-B"])
+                    self.assertNotIn("INOTCH_PASEO_PASSWORD", probe.call_args.kwargs["env"])
                 for reply in (type("Done", (), {"returncode": 1, "stdout": str(site)})(),
                               type("Done", (), {"returncode": 0, "stdout": ""})(),
                               type("Done", (), {"returncode": 0, "stdout": str(support)})()):

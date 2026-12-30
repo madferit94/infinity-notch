@@ -1,11 +1,20 @@
 // A capability split: Hermes can start one visible Codex for a verified task.
 // The recipient can only read that selection and acknowledge its source IDs.
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
 export class HandoffError extends Error {}
+// The app and this tool may spell one folder differently: macOS keeps a Korean name
+// composed or decomposed as it was created, and /tmp is also /private/tmp. Both must
+// name the same existing folder; byte equality is not required.
+export function sameFolder(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a.startsWith("/") || !b.startsWith("/")) return false;
+  if (a === b) return true;
+  try { return realpathSync(a).normalize("NFC") === realpathSync(b).normalize("NFC"); } catch { return false; }
+}
+
 export function requireValue(ok, code = "invalid_arguments") {
   if (!ok) throw new HandoffError(code);
 }
@@ -150,7 +159,7 @@ function remember(ctx, ref, id) {
 
 function sameWorker(agent, ctx, id) {
   return agent && agent.id === id && typeof id === "string" && id.length > 0 &&
-    agent.provider === "codex" && agent.cwd === ctx.root && agent.archivedAt == null &&
+    agent.provider === "codex" && sameFolder(agent.cwd, ctx.root) && agent.archivedAt == null &&
     !agent.providerUnavailable && !agent.internal && !agent.background;
 }
 

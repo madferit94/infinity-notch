@@ -6,7 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
-import { bounded, dispatch, dispatchStatus, HandoffError, requireValue, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
+import { bounded, dispatch, dispatchStatus, HandoffError, requireValue, sameFolder, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
 import { receiverProtocol, serveLines } from "./handoff/receiver.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -131,12 +131,15 @@ export async function codexModels(ctx) {
 export function localContext(config, env = process.env, cwd = process.cwd(), invoke = spawnSync) {
   const support = env.INOTCH_SUPPORT || join(homedir(), "Library/Application Support/InfinityNotch");
   const brain = env.INOTCH_BRAIN || join(homedir(), "InfinityBrain");
-  const root = realpathSync(cwd);
+  const here = realpathSync(cwd);
+  // The helper's spelling of the project root is the one the app hashes its receipts
+  // with, so it is the one used from here on (set by the first scope check below).
+  let root = here;
   requireValue(isAbsolute(support) && isAbsolute(brain) && !/[\0\r\n]/.test(support + brain + root), "invalid_path");
   const helper = join(support, "bin/inotch");
   function read(subcommand, selection) {
     const proc = invoke(helper, ["mcp", subcommand], {
-      cwd: root, env: { PATH: "/usr/bin:/bin", INOTCH_SUPPORT: support, INOTCH_BRAIN: brain },
+      cwd: here, env: { PATH: "/usr/bin:/bin", INOTCH_SUPPORT: support, INOTCH_BRAIN: brain },
       input: selection ? JSON.stringify(selection) : "", encoding: "utf8", timeout: 10000, maxBuffer: 65536
     });
     let body;
@@ -149,11 +152,15 @@ export function localContext(config, env = process.env, cwd = process.cwd(), inv
   requireValue(typeof pinned === "string" && /^p_[0-9a-f]{8}$/.test(pinned), "project_mismatch");
   function check(selection) {
     const data = read(selection ? "dispatch-check" : "dispatch-scope", selection);
-    requireValue(data.root === root && data.project === pinned, "project_mismatch");
+    requireValue(sameFolder(data.root, here) && !/[\0\r\n]/.test(data.root) &&
+      (named === null || data.root === named) && data.project === pinned, "project_mismatch");
+    named = data.root;
     return data.packet;
   }
+  let named = null;
   const scope = () => check();
   scope();
+  root = named;
   return {
     node: process.execPath, script, support, brain, root, project: pinned, check, scope,
     model: config.model, port: config.port,

@@ -244,9 +244,12 @@ def hermes_site(root):
     probe = ("import os, sys; sys.path.insert(0, sys.argv[1]); sys._hermes_pin_default_home = True; "
              "import hermes_bootstrap, mcp; "
              "print(os.path.dirname(os.path.dirname(os.path.abspath(mcp.__file__))))")
+    # The launcher needs the real home to find its environment, but never the Paseo
+    # password or any other secret of this shell.
+    env = {key: os.environ[key] for key in (*SAFE_ENV, "HOME", "USERPROFILE") if key in os.environ}
     try:
         done = subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(root)], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=root)
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=root, env=env)
         found = Path(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else None
     except (OSError, IndexError, subprocess.SubprocessError):
         found = None
