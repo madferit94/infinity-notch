@@ -1,0 +1,109 @@
+"""이전 개발 번들에서 만든 합성 원장과 미처리 요청을 새 빌드로 두 번 연다."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import sqlite3
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--previous", type=Path, required=True, help="build/ 아래 이전 개발용 .app 복사본")
+    args = parser.parse_args()
+    build = Path(__file__).resolve().parents[1] / "build"
+    old, new = args.previous.resolve(), (build / "InfinityNotch.app").resolve()
+    if old == new or not __debug__:
+        parser.error("구분되는 두 개발 번들과 검증이 활성화된 Python이 필요합니다.")
+    for app in (old, new):
+        if not app.is_relative_to(build) or app.suffix != ".app":
+            parser.error("build/ 아래의 격리 개발 번들만 사용할 수 있습니다.")
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        if info.get("INotchDevelopmentBundle") is not True or info.get("CFBundleIdentifier") != "local.infinitynotch.app":
+            parser.error("개발 번들 표시를 확인하세요.")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+
+    root = Path(tempfile.mkdtemp(prefix="upgrade-", dir=build))
+    print(root, flush=True)
+    support, brain, project = root / "Support", root / "Brain", root / "MOCK-upgrade"
+    support.mkdir(mode=0o700)
+    project.mkdir()
+    env = {"INOTCH_SUPPORT": str(support), "INOTCH_BRAIN": str(brain),
+           "INOTCH_TRASH": str(root / "Trash"), "PATH": "/usr/bin:/bin"}
+    policy = support / "policy.json"
+    policy.write_text(json.dumps({"policyVersion": 1, "paused": False, "sessionsAllow": [], "sessionsDeny": [],
+                                  "projects": [{"root": str(project), "mode": "all_sessions", "textMode": "scanned",
+                                                "terminalReadAllowed": True}]}))
+    policy.chmod(0o600)
+    original = policy.read_bytes()
+
+    def tool(app, *args, payload=None):
+        result = subprocess.run([app / "Contents/MacOS/inotch", *args], input=payload, env=env,
+                                cwd=project, capture_output=True, text=True, timeout=45)
+        assert result.returncode == 0, (args, result.stderr)
+        return result.stdout.strip()
+
+    def send(text):
+        tool(old, "ingest-mock", "--agent", "claude", payload=json.dumps({
+            "session_id": "MOCK-upgrade", "hook_event_name": "UserPromptSubmit", "cwd": str(project), "prompt": text}))
+
+    @contextmanager
+    def running(app, label):
+        stop = root / "stop"
+        stop.unlink(missing_ok=True)
+        command = ["/usr/bin/open", "-n", "-g", "-W", "--stdout", root / (label + ".log"),
+                   "--stderr", root / (label + ".err")]
+        for key, value in env.items():
+            command.extend(["--env", key + "=" + value])
+        proc = subprocess.Popen([*command, app, "--args", "--check-serve"])
+        try:
+            yield
+        finally:
+            stop.touch()
+            assert proc.wait(timeout=20) == 0
+
+    def check(expected):
+        with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+            assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
+            assert db.execute("SELECT last_snapped_seq FROM sessions").fetchall() == [(expected,)]
+            assert db.execute("SELECT COUNT(*), COUNT(DISTINCT delivery_id) FROM events").fetchone() == (expected, expected)
+            assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone() == (expected,)
+            rows = db.execute("SELECT snap_id,gen_dir,manifest_sha FROM snapshots WHERE status='verified' ORDER BY rowid").fetchall()
+            assert len(rows) == expected
+            assert db.execute("SELECT from_seq,to_seq FROM snapshot_ranges ORDER BY to_seq").fetchall() == [
+                (i, i+1) for i in range(expected)]
+            events = db.execute("SELECT delivery_id,event_json,payload_hash FROM events ORDER BY seq").fetchall()
+        for _, generation, sha in rows:
+            manifest, = brain.rglob(generation + "/manifest.json")
+            assert hashlib.sha256(manifest.read_bytes()).hexdigest() == sha
+            for entry in json.loads(manifest.read_bytes())["files"]:
+                assert hashlib.sha256((manifest.parent / entry["gen"]).read_bytes()).hexdigest() == entry["sha"]
+        assert policy.read_bytes() == original
+        return list(zip(rows, events))
+
+    page = brain / "wiki/projects/mock-upgrade.md"
+    send("[결정 storage] MOCK SQLite 사용 이유: 오프라인\n[할일 backup] MOCK 백업 검사")
+    with running(old, "previous"):
+        assert "위키 저장 완료" in tool(old, "snap", "--wait", "30")
+    first = check(1)
+    assert "MOCK SQLite 사용" in page.read_text() and "MOCK 백업 검사" in page.read_text()
+    # 앱이 종료된 사이 구버전 도구가 기록한 요청까지 새 버전에서 딱 한 번 처리한다.
+    send("[완료 backup]\n[할일 next] MOCK 재시작 검사")
+    with running(new, "upgrade"):
+        assert "위키 저장 완료" in tool(new, "snap", "--wait", "30")
+    second = check(2)
+    assert second[:1] == first
+    content = page.read_text()
+    assert "MOCK SQLite 사용" in content and "[x]" in content and "MOCK 재시작 검사" in content
+    with running(new, "restart"):
+        assert tool(new, "snap", "--wait", "30") == "새로운 내용 없음"
+    assert check(2) == second and page.read_text() == content
+    print("개발용 예시(MOCK) · 구버전 스냅과 원문 보존, 대기 기록 1건 저장, 재시작 후 중복 0건, 정책·파일 해시·원장 대조 통과")
+
+
+if __name__ == "__main__":
+    main()
