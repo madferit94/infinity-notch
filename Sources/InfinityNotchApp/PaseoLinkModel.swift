@@ -14,6 +14,12 @@ final class PaseoLinkState: ObservableObject {
     @Published var lastSuccess: Date?
     @Published var lastError: String?
     var running = false
+    // 목록과 승인 조회는 별도의 작업 큐에서 실행된다. 껐다가 다시 켜도 이전 요청은 무효다.
+    private let revisionLock = NSLock()
+    private var revision: UInt64 = 0
+    var connectionRevision: UInt64 { revisionLock.withLock { revision } }
+    func invalidatePolls() { revisionLock.withLock { revision &+= 1 } }
+    var savingChanges = 0
     var lastAttempt = Date.distantPast
     /// Staleness last applied to the displayed rows; the 1 s timer redraws when it flips between polls.
     var appliedStale = false
@@ -38,10 +44,13 @@ extension PanelModel {
     }
 
     func setPaseoLink(_ enabled: Bool) {
+        paseoLink.savingChanges += 1
+        paseoLink.invalidatePolls()
         withStorage { [self] engine in
             do {
                 try PaseoLink.Setting(enabled: enabled).save(to: engine.paths.support)
                 DispatchQueue.main.async {
+                    self.paseoLink.savingChanges -= 1
                     self.paseoLink.enabled = enabled
                     self.paseoLink.lastSuccess = nil
                     self.paseoLink.lastError = nil
@@ -49,7 +58,10 @@ extension PanelModel {
                     self.linkStateChanged()
                 }
             } catch {
-                DispatchQueue.main.async { self.message = "Paseo 연결 설정을 저장할 수 없습니다." }
+                DispatchQueue.main.async {
+                    self.paseoLink.savingChanges -= 1
+                    self.message = "Paseo 연결 설정을 저장할 수 없습니다."
+                }
             }
         }
     }
@@ -65,7 +77,8 @@ extension PanelModel {
         let link = paseoLink
         // Crossing the stale threshold happens between results (or during an 8 s CLI timeout): redraw on the flip.
         if link.enabled && link.isStale(now: now) != link.appliedStale { linkStateChanged() }
-        guard ready, link.enabled, !link.running, now.timeIntervalSince(link.lastAttempt) >= Self.pollInterval else { return }
+        guard ready, link.enabled, link.savingChanges == 0, !link.running, now.timeIntervalSince(link.lastAttempt) >= Self.pollInterval else { return }
+        let revision = link.connectionRevision
         link.running = true
         link.lastAttempt = now
         let environment = ProcessInfo.processInfo.environment
@@ -74,7 +87,9 @@ extension PanelModel {
             let outcome: Result<(Data, Data?), PaseoLink.PollError>
             if let cli = PaseoLink.locate(environment: environment) {
                 do {
+                    guard link.connectionRevision == revision else { throw CancellationError() }
                     let list = try PaseoLink.run(cli: cli, arguments: PaseoLink.listArguments)
+                    guard link.connectionRevision == revision else { throw CancellationError() }
                     // Pending permissions are best effort: a failure here still keeps the listing.
                     let permits = try? PaseoLink.run(cli: cli, arguments: PaseoLink.permitArguments)
                     outcome = .success((list, permits))
@@ -83,6 +98,10 @@ extension PanelModel {
                 catch { outcome = .failure(.unreadable) }
             } else { outcome = .failure(.cliMissing) }
             withStorage { engine in
+                guard link.connectionRevision == revision else {
+                    DispatchQueue.main.async { link.running = false }
+                    return
+                }
                 var failure: String?
                 switch outcome {
                 case .success(let (list, permits)):
@@ -105,6 +124,7 @@ extension PanelModel {
                 }
                 DispatchQueue.main.async {
                     link.running = false
+                    guard link.connectionRevision == revision else { return }
                     if let failure { link.lastError = failure } else {
                         link.lastError = nil
                         link.lastSuccess = Date()

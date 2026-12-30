@@ -64,17 +64,27 @@ extension Delegate {
                             guard shown() == ["codex:MOCK-native-a": true, "codex:paseo-MOCK-paseo-b": true,
                                               "claude:paseo-MOCK-paseo-c": false] else { linkFail("phase4-display \(shown())") }
                             print("paseoLinkUnreachable=확인 불가 · \(model.paseoLink.lastError ?? "")")
-                            // Link turned off: rows known only from Paseo stay unconfirmed; the hook-reported row does not.
-                            model.setPaseoLink(false)
-                            wait("phase5", { !self.model.paseoLink.enabled }) { [self] in
-                                guard shown() == ["codex:MOCK-native-a": false, "codex:paseo-MOCK-paseo-b": true,
-                                                  "claude:paseo-MOCK-paseo-c": false],
-                                      model.dashboard.projects.flatMap(\.cards).first(where: { $0.id == "codex:paseo-MOCK-paseo-b" })?.session.displayLabel == "확인 불가"
-                                else { linkFail("phase5-display \(shown())") }
-                                layout(true)
-                                captureVisiblePanel(as: "paseo-link-off.png")
-                                print("paseoLinkOff=Paseo 전용 줄 확인 불가 · 훅 보고 줄 유지")
-                                exit(0)
+                            guard model.dashboard.attention.isEmpty else { linkFail("unconfirmed-attention") }
+                            marker("phase4.done")
+                            wait("late-start", { FileManager.default.fileExists(atPath:
+                                paths.support.appendingPathComponent("late.started").path) }) { [self] in
+                                model.setPaseoLink(false)
+                                wait("phase5", { !self.model.paseoLink.enabled }) {
+                                    marker("late.release")
+                                    wait("late-release", { !self.model.paseoLink.running }) { [self] in
+                                        guard model.paseoLink.lastSuccess == nil, model.paseoLink.lastError == nil,
+                                              status() == now else { linkFail("late-result-after-off") }
+                                        guard shown() == ["codex:MOCK-native-a": false, "codex:paseo-MOCK-paseo-b": true,
+                                                          "claude:paseo-MOCK-paseo-c": false],
+                                              rows().first(where: { $0.id == "codex:paseo-MOCK-paseo-b" })?.session.displayLabel == "확인 불가"
+                                        else { linkFail("phase5-display") }
+                                        layout(true)
+                                        captureVisiblePanel(as: "paseo-link-off.png")
+                                        print("paseoLinkOff=Paseo 전용 줄 확인 불가 · 훅 보고 줄 유지")
+                                        print("paseoLateResultIgnored=true")
+                                        exit(0)
+                                    }
+                                }
                             }
                         }
                     }

@@ -31,8 +31,12 @@ def main():
     cli = root / "MOCK-paseo"
     cli.write_text(
         "#!/bin/sh\n"
+        f'if [ "$*" = "ls -g --background --json" ] && [ -f "{root}/late.json" ]; then '
+        f'touch "{support}/late.started"; i=0; while [ ! -f "{support}/late.release" ] && [ "$i" -lt 80 ]; do '
+        f'sleep 0.05; i=$((i+1)); done; cat "{root}/late.json"; exit 0; fi\n'
         f'if [ "$*" = "ls -g --background --json" ]; then [ -f "{listing}" ] || exit 2; cat "{listing}"; exit 0; fi\n'
-        f'if [ "$*" = "permit ls --json" ]; then [ -f "{permits}" ] || exit 2; cat "{permits}"; exit 0; fi\n'
+        f'if [ "$*" = "permit ls --json" ]; then [ ! -f "{support}/late.release" ] || touch "{support}/late.permit"; '
+        f'[ -f "{permits}" ] || exit 2; cat "{permits}"; exit 0; fi\n'
         "exit 9\n")
     cli.chmod(0o700)
     home = os.path.expanduser("~")
@@ -87,28 +91,33 @@ def main():
         publish(listing, [row("MOCK-paseo-a", "codex/gpt-mock"), row("MOCK-paseo-b", "codex")])
         wait("phase3.done", process)
         listing.unlink()
+        wait("phase4.done", process)
+        publish(root / "late.json", [row("MOCK-paseo-late", "codex") | {"status": "idle", "requiresAttention": True}])
         assert process.wait(timeout=60) == 0, (root / "errors.log").read_text()
     log = (root / "app.log").read_text()
-    for marker in ["paseoLinkRows=3", "paseoLinkMerged=codex:MOCK-native-a · paseoLinkChangedRows=1 · codex:paseo-MOCK-paseo-b=승인 대기",
+    assert "paseoLinkCheckFailed=" not in (root / "errors.log").read_text(), (root / "errors.log").read_text()
+    assert not (support / "late.permit").exists(), "해제한 연결에서 추가 승인 목록을 조회함"
+    for marker in ["paseoLateResultIgnored=true", "paseoLinkRows=3", "paseoLinkMerged=codex:MOCK-native-a · paseoLinkChangedRows=1 · codex:paseo-MOCK-paseo-b=승인 대기",
                    "paseoLinkAbsent=claude:paseo-MOCK-paseo-c=상태 미상", "paseoLinkUnreachable=확인 불가",
                    "paseoLinkOff=Paseo 전용 줄 확인 불가 · 훅 보고 줄 유지"]:
         assert marker in log, log
     with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
         status = dict(db.execute("SELECT session_key,status FROM sessions"))
+        assert len(status) == 3, status
         assert status["codex:MOCK-native-a"] == "running", status
         assert status["codex:paseo-MOCK-paseo-b"] == "waiting_approval", status
         assert status["claude:paseo-MOCK-paseo-c"] == "unknown", status
         links = set(db.execute("SELECT session_key,paseo_id FROM paseo_links"))
         assert ("codex:MOCK-native-a", "MOCK-paseo-a") in links, links
     assert json.loads((support / "paseo-link.json").read_text()) == {"enabled": False}
-    leaked = [str(p) for p in root.rglob("*") if p.is_file() and p not in (listing, permits)
+    leaked = [str(p) for p in root.rglob("*") if p.is_file() and p not in (listing, permits, root / "late.json")
               and (b"MOCK-CANARY" in p.read_bytes() or "MOCK 제목".encode() in p.read_bytes())]
     assert not leaked, leaked
     for name in ["paseo-link-approval.png", "paseo-link-unreachable.png", "paseo-link-off.png"]:
         assert (root / name).stat().st_size > 1000
     print("개발용 예시(MOCK) · 실제 CLI 형식의 가짜 Paseo · 훅(PASEO_AGENT_ID)과 목록이 한 줄로 합쳐짐 · 승인 대기 1줄만 변경 · "
-          "목록에서 사라진 1줄 상태 미상 · 연결 실패 시 확인 불가 · 연결을 끄면 Paseo 전용 줄만 확인 불가 · 이벤트 원장 0행 · 제목·승인 내용·본문 저장 0건")
+          "목록에서 사라진 1줄 상태 미상 · 연결 실패 시 확인 불가 · 연결을 끄면 Paseo 전용 줄만 확인 불가 · 연결 해제 뒤 늦은 목록 0건 · 이벤트 원장 0행 · 제목·승인 내용·본문 저장 0건")
 
 
 if __name__ == "__main__":
