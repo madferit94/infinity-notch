@@ -156,15 +156,22 @@ public extension Store {
     /// Agents that disappeared from a successful Paseo listing: an active status becomes `unknown`.
     /// The last-seen time is not advanced, so the row keeps showing when it was really last observed.
     @discardableResult
-    func markAbsentPaseoAgents(present: Set<String>, origin: EventOrigin, now: Date = Date()) throws -> Int {
-        try locked {
+    func markAbsentPaseoAgents(present: Set<String>, origin: EventOrigin, now: Date = Date(),
+                               observations: [CommonEvent]? = nil) throws -> Int {
+        // A reused ID in another project or provider does not keep the old listing alive.
+        let keys = observations?.compactMap { event -> String? in
+            guard let id = event.providerKeys["paseo_id"], present.contains(id) else { return nil }
+            return event.projectId + ":" + event.agentType.rawValue + ":" + id
+        } ?? Array(present)
+        let column = observations == nil ? "k.paseo_id" : "s.project_id || ':' || s.agent_type || ':' || k.paseo_id"
+        return try locked {
             let ts = ISOTime.string(now)
             let rows = try db.query("""
                 SELECT DISTINCT s.session_key FROM sessions s JOIN paseo_links l ON l.session_key=s.session_key
                 WHERE l.origin=? AND s.status IN ('running','tool_executing','waiting_approval','waiting_input','idle')
-                AND NOT EXISTS (SELECT 1 FROM paseo_links k WHERE k.session_key=s.session_key AND k.origin=? AND k.paseo_id IN (SELECT value FROM json_each(?)))
+                AND NOT EXISTS (SELECT 1 FROM paseo_links k WHERE k.session_key=s.session_key AND k.origin=? AND (\(column)) IN (SELECT value FROM json_each(?)))
                 """, [.text(origin.rawValue), .text(origin.rawValue),
-                      .text(String(decoding: try JSONEncoder().encode(present.sorted()), as: UTF8.self))])
+                      .text(String(decoding: try JSONEncoder().encode(keys.sorted()), as: UTF8.self))])
             var changed = 0
             for row in rows {
                 guard let key = row.str("session_key") else { continue }

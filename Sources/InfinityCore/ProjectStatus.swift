@@ -49,10 +49,10 @@ public struct ProjectStatus: Equatable, Sendable {
                 // rows are counted, not records; an orchestrator's placeholder row for an agent whose own session is
                 // known is that same session, not a second one.
                 sessions: Int(try db.query("""
-                    SELECT count(*) AS n FROM sessions s WHERE s.project_id=? AND NOT (s.session_id LIKE ? AND EXISTS (
-                      SELECT 1 FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key
+                    SELECT count(*) AS n FROM sessions s WHERE s.project_id=? AND NOT (s.session_id LIKE ? AND (
+                      SELECT count(DISTINCT b.session_key) FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key
                       JOIN sessions n ON n.session_key=b.session_key
-                      WHERE a.session_key=s.session_key AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?))
+                      WHERE a.session_key=s.session_key AND n.project_id=s.project_id AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?) = 1)
                     """, [.text(id), .text(PaseoLink.placeholderPrefix + "%"), .text(PaseoLink.placeholderPrefix + "%")]).first?.int("n") ?? 0),
                 snapshots: Int(snaps?.int("n") ?? 0),
                 unverifiedSnapshots: try count("SELECT count(*) AS n FROM snapshots WHERE project_id=? AND status!='verified'"),

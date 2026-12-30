@@ -4572,3 +4572,21 @@ private struct TwoProjects {
     #expect(!FileManager.default.fileExists(atPath: fresh.path))
     #expect(try f.store.maxSeq(session: "codex:MOCK_local") == 1)
 }
+
+@Test(arguments: [false, true]) func paseoReuseCannotCrossProjects(listFirst: Bool) throws {
+    let f = try Fixture()
+    let a = f.dir.appendingPathComponent("MOCK-A").path
+    let b = f.dir.appendingPathComponent("MOCK-B").path
+    let policy = Policy(projects: [.init(root: a), .init(root: b)])
+    let hook = try IngestGate(policy: policy).evaluate(agent: .codex, stdin: JSONSerialization.data(withJSONObject:
+        ["session_id": "MOCK-native", "cwd": a, "hook_event_name": "PermissionRequest", "tool_name": "Bash"]),
+        now: Date(timeIntervalSince1970: 100), paseoAgentId: "MOCK-reuse").get()
+    let listing = try PaseoLink.evaluate(list: JSONSerialization.data(withJSONObject: [
+        ["id": "MOCK-reuse", "provider": "codex", "status": "running", "cwd": b]]),
+        permits: nil, policy: policy, mock: true, now: Date(timeIntervalSince1970: 200)).events
+    for event in listFirst ? listing + [hook] : [hook] + listing { try f.store.insert(event) }
+    let rows = try f.store.sessions()
+    #expect(rows.count == 2)
+    #expect(rows.first { $0.projectRoot == a }?.status == .waitingApproval)
+    #expect(rows.first { $0.projectRoot == b }?.status == .running)
+}

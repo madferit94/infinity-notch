@@ -92,7 +92,8 @@ extension PanelModel {
                         guard let store = engine.coordinator?.store else { throw CocoaError(.fileReadUnknown) }
                         // Status-only rows go straight to the ledger's session table: no file per agent per poll.
                         for event in result.events { try store.insert(event) }
-                        try store.markAbsentPaseoAgents(present: result.present, origin: mock ? .devMock : .paseoSnapshot)
+                        try store.markAbsentPaseoAgents(present: result.present, origin: mock ? .devMock : .paseoSnapshot,
+                                                         observations: result.events)
                     } catch { failure = "목록 형식을 읽을 수 없습니다" }
                 case .failure(let error):
                     switch error {

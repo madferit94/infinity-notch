@@ -196,8 +196,11 @@ public final class Store {
         return try locked {
             try db.transaction {
                 if try eventExists(deliveryId: e.deliveryId) { return false }
+                if let existing = try project(e.projectId), existing.root != e.projectRoot {
+                    throw CocoaError(.coderInvalidValue)
+                }
                 if e.eventType == .statusObserved, e.sessionId.hasPrefix(PaseoLink.placeholderPrefix),
-                   let id = e.providerKeys["paseo_id"], let native = try nativeSession(paseoId: id, agent: e.agentType) {
+                   let id = e.providerKeys["paseo_id"], let native = try nativeSession(paseoId: id, agent: e.agentType, project: e.projectId) {
                     // Same Paseo agent already known through its own hooks: one row, newest observation wins.
                     guard e.origin == .paseoSnapshot || e.origin == .devMock else { throw CocoaError(.coderInvalidValue) }
                     try linkPaseo(sessionKey: native, paseoId: id, event: e)
@@ -210,9 +213,6 @@ public final class Store {
                 let sessionKey: String
                 if let owner { sessionKey = owner.str("project_id") == e.projectId ? e.sessionKey : suffixed }
                 else { sessionKey = try db.query("SELECT 1 FROM sessions WHERE session_key=?", [.text(suffixed)]).isEmpty ? e.sessionKey : suffixed }
-                if let existing = try project(e.projectId), existing.root != e.projectRoot {
-                    throw CocoaError(.coderInvalidValue)
-                }
                 let ts = ISOTime.string(e.timestamp)
                 try db.run("INSERT OR IGNORE INTO projects(project_id, root_path, created_at) VALUES (?,?,?)",
                            [.text(e.projectId), .text(e.projectRoot), .text(ts)])
@@ -292,11 +292,11 @@ public final class Store {
     /// The native (non-placeholder) session of the same provider that reported this Paseo agent id.
     /// Exactly one is required: a nested session started inside the agent (e.g. `claude -p` run by a Paseo
     /// Claude agent) inherits the same PASEO_AGENT_ID, and guessing which one is the agent would invent a relation.
-    func nativeSession(paseoId: String, agent: AgentType) throws -> String? {
+    func nativeSession(paseoId: String, agent: AgentType, project: String) throws -> String? {
         let rows = try db.query("""
             SELECT DISTINCT l.session_key FROM paseo_links l JOIN sessions s ON s.session_key=l.session_key
-            WHERE l.paseo_id=? AND s.agent_type=? AND s.session_id NOT LIKE ?
-            """, [.text(paseoId), .text(agent.rawValue), .text(PaseoLink.placeholderPrefix + "%")])
+            WHERE l.paseo_id=? AND s.agent_type=? AND s.project_id=? AND s.session_id NOT LIKE ?
+            """, [.text(paseoId), .text(agent.rawValue), .text(project), .text(PaseoLink.placeholderPrefix + "%")])
         return rows.count == 1 ? rows[0].str("session_key") : nil
     }
 
@@ -402,7 +402,7 @@ public final class Store {
                   AND NOT (s.session_id LIKE ? AND (
                   SELECT count(DISTINCT b.session_key) FROM paseo_links a JOIN paseo_links b ON b.paseo_id=a.paseo_id AND b.session_key!=a.session_key
                   JOIN sessions n ON n.session_key=b.session_key
-                  WHERE a.session_key=s.session_key AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?) = 1)
+                  WHERE a.session_key=s.session_key AND n.project_id=s.project_id AND n.agent_type=s.agent_type AND n.session_id NOT LIKE ?) = 1)
                 ORDER BY s.last_event_at DESC
                 """, [.text(PaseoLink.placeholderPrefix + "%"), .text(PaseoLink.placeholderPrefix + "%")])
             return rows.map { r in
