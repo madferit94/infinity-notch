@@ -92,6 +92,8 @@ extension Delegate {
             throw CocoaError(.coderInvalidValue)
         }
         let session = card.session
+        // model.run은 다른 작업이 진행 중이면 아무것도 하지 않는다. 비기를 기다린 뒤 맡긴다.
+        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
         model.run { engine in
             let event = CommonEvent(agentType: session.agentType, sessionId: session.sessionId,
                 projectId: session.projectId, projectRoot: session.projectRoot, eventType: .promptSubmitted,
