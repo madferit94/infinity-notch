@@ -15,11 +15,14 @@ context to the next agent.
 > This branch adds optional context reporting and a short MCP handoff. Mac verification is pending.
 > Missing or expired usage stays *Unknown*. A snap never compacts an agent's context.
 
-See [Mac verification and handoff](HANDOFF-2026-12-30.md) for setup. The new `inotch meter` command accepts one
-Claude status line, Codex app-server usage notification or projected Paseo reading. A live reading belongs to the
-exact project, provider and native session. After 120 seconds without a report it expires. At 80% the panel can
-recommend a snap. The optional 90% setting narrows existing auto snaps after quiet turns. No settings are installed
-automatically. Only the optional Node companion connects to a local Paseo daemon.
+See [Mac verification and handoff](HANDOFF-2026-12-30.md) and the [Claude Code prompt](MAC-CLAUDE.md).
+`inotch meter` accepts a Claude status line, a Codex app-server notification or a Paseo reading. Readings expire
+after 120 seconds. The panel can recommend a snap at 80%. The optional 90% gate requires an exact native session
+and a quiet turn. A matched Paseo listing without a native hook can display the reading only.
+
+In the second brain, open a user-authored task and choose **인계 요청 복사** to copy lookup keys for Hermes or a new
+session. You can include up to two current decisions. Both clients must have read access to the same project.
+The receiving session rechecks the latest verified snapshot before using the selection. No agent is started.
 
 ## What it does
 
@@ -156,8 +159,8 @@ names the topic (lower-case letters, digits and `.` `_` `-`, up to 64 characters
 2. Run once the command from **MCP 연결 명령 복사** on that screen (or `inotch mcp setup` in the project folder).
    Claude Code registers it for that project only; Codex registers it in the user configuration and it reads only the
    project of the folder it is started in.
-3. The agent gets seven tools: `brain_status`, `brain_brief`, `brain_search`, `brain_source`, `brain_handoff`, `brain_activity`,
-   `brain_related`. `brain_activity` returns what each session did and the change history of each file;
+3. The eight tools are `brain_status`, `brain_brief`, `brain_prepare_handoff`, `brain_search`, `brain_source`, `brain_handoff`,
+   `brain_activity` and `brain_related`. `brain_activity` returns what each session did and the change history of each file.
    `brain_related` returns what is related to what (the ontology). All are read-only, and turning reading off makes an
    already running server refuse from the next call. What an agent reads may become part of the conversation of the
    model you use.
