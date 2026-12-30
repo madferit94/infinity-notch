@@ -26,9 +26,17 @@ func measure(_ name: String, _ work: () throws -> Void) rethrows {
     print(name, (ProcessInfo.processInfo.systemUptime - t) * 1000)
 }
 try measure("insert_ms") {for i in 1...20000 {try add(i)}}
+var timings: [(String, TimeInterval)] = []
+coordinator.hooks.stageTiming = { timings.append(($0, $1)) }
+func reportStages(_ label: String) {
+    for (name, seconds) in timings { print(label + "_" + name + "_ms", seconds * 1000) }
+    timings.removeAll(keepingCapacity: true)
+}
 try measure("batch_ms") {guard try coordinator.snap(projectId: id).status == .verified else {exit(1)}}
+reportStages("batch")
 try add(20001)
 try measure("single_ms") {guard try coordinator.snap(projectId: id).status == .verified else {exit(1)}}
+reportStages("single")
 for _ in 0..<5 {
     try measure("sessions_ms") {guard try store.sessions().count == 100 else {exit(1)}}
     try measure("search_ms") {

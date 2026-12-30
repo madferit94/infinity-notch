@@ -352,7 +352,7 @@ public final class Store {
 
     public func events(session: String, after: Int64, upTo: Int64 = .max) throws -> [StoredEvent] {
         try locked {
-            try decodeEvents(db.query("SELECT * FROM events WHERE session_key = ? AND seq > ? AND seq <= ? ORDER BY seq",
+            try decodeEvents(db.query("SELECT seq,session_key,delivery_id,project_id,event_json,dup_group_id,dup_status FROM events WHERE session_key = ? AND seq > ? AND seq <= ? ORDER BY seq",
                                       [.text(session), .int(after), .int(upTo)]))
         }
     }

@@ -3,8 +3,15 @@ import SQLite3
 import CryptoKit
 
 public enum Hashing {
+    private static let hex = Array("0123456789abcdef".utf8)
     public static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        var text = [UInt8]()
+        text.reserveCapacity(64)
+        for byte in SHA256.hash(data: data) {
+            text.append(hex[Int(byte >> 4)])
+            text.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: text, as: UTF8.self)
     }
     public static func sha256Hex(_ s: String) -> String { sha256Hex(Data(s.utf8)) }
 }
@@ -63,25 +70,31 @@ public final class SQLiteDB {
     }
 
     public func query(_ sql: String, _ args: [SQLValue] = []) throws -> [[String: SQLValue]] {
+        var rows: [[String: SQLValue]] = []
+        try forEachRow(sql, args) { rows.append($0) }
+        return rows
+    }
+
+    /// 대량 조회에서 변환이 끝난 행은 바로 놓는다. 열 이름은 쿼리당 한 번만 읽는다.
+    func forEachRow(_ sql: String, _ args: [SQLValue] = [], _ visit: ([String: SQLValue]) throws -> Void) throws {
         let st = try prepare(sql, args)
         defer { sqlite3_finalize(st) }
-        var rows: [[String: SQLValue]] = []
+        let columns = (0..<sqlite3_column_count(st)).map { String(cString: sqlite3_column_name(st, $0)) }
         while true {
             let rc = sqlite3_step(st)
             if rc == SQLITE_DONE { break }
             guard rc == SQLITE_ROW else { throw lastError(rc) }
-            var row: [String: SQLValue] = [:]
-            for i in 0..<sqlite3_column_count(st) {
-                let name = String(cString: sqlite3_column_name(st, i))
+            var row = Dictionary<String, SQLValue>(minimumCapacity: columns.count)
+            for (offset, name) in columns.enumerated() {
+                let i = Int32(offset)
                 switch sqlite3_column_type(st, i) {
                 case SQLITE_INTEGER: row[name] = .int(sqlite3_column_int64(st, i))
                 case SQLITE_NULL: row[name] = .null
                 default: row[name] = .text(String(cString: sqlite3_column_text(st, i)))
                 }
             }
-            rows.append(row)
+            try visit(row)
         }
-        return rows
     }
 
     /// Runs `body` inside BEGIN IMMEDIATE … COMMIT; rolls back on any thrown error.

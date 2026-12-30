@@ -31,10 +31,18 @@ public struct KnowledgeCandidate: Codable, Sendable, Equatable {
 
 public protocol KnowledgeExtractor {
     func extract(_ events: [StoredEvent]) -> [KnowledgeCandidate]
+    func decisionCandidates(_ events: [StoredEvent]) -> [KnowledgeCandidate]
+}
+
+public extension KnowledgeExtractor {
+    // 외부 추출기의 결정과 할 일도 기존처럼 전체 시간순으로 재계산한다.
+    func decisionCandidates(_ events: [StoredEvent]) -> [KnowledgeCandidate] { extract(events) }
 }
 
 public struct RuleFactsExtractor: KnowledgeExtractor {
     public init() {}
+    // 요청, 명령, 변경 파일과 오류는 새 범위만 추출하고 이후에는 원장에서 읽는다.
+    public func decisionCandidates(_ events: [StoredEvent]) -> [KnowledgeCandidate] { [] }
     public func extract(_ events: [StoredEvent]) -> [KnowledgeCandidate] {
         var out: [KnowledgeCandidate] = []
         for s in events {
@@ -91,6 +99,7 @@ public enum MarkerParser {
     public struct Marker: Equatable { public let kind: KnowledgeCandidate.Kind; public let key: String; public let statement: String; public let reason: String? }
 
     public static func parse(_ text: String) -> [Marker] {
+        guard text.utf8.contains(0x5b) else { return [] } // 모든 표식은 [ 로 시작
         var out: [Marker] = []
         let ns = text as NSString
         func g(_ m: NSTextCheckingResult, _ i: Int) -> String? {
@@ -123,7 +132,8 @@ public enum MarkerParser {
     }
 
     public static func stripMarkers(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard text.utf8.contains(0x5b) else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return text.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { parse(String($0)).isEmpty }
             .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }

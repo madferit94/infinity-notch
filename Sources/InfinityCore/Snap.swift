@@ -10,6 +10,8 @@ public enum FaultPoint: String, Sendable {
 }
 
 public struct SnapHooks {
+    /// 격리 성능 검사에서만 사용한다. 단계 이름과 구간별 소요 초 외의 정보는 전달하지 않는다.
+    public var stageTiming: ((String, TimeInterval) -> Void)?
     public var fault: ((FaultPoint) throws -> Void)?
     /// Called after the publisher read the current file and before the atomic swap (race tests).
     public var beforeSwap: ((URL) -> Void)?
@@ -216,6 +218,13 @@ public final class SnapCoordinator {
     }
 
     private func snapLocked(projectId: String, only: [String]?, kind: String) throws -> SnapResult {
+        var stageStart = hooks.stageTiming == nil ? 0 : ProcessInfo.processInfo.systemUptime
+        func stage(_ name: String) {
+            guard let report = hooks.stageTiming else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            report(name, now - stageStart)
+            stageStart = now
+        }
         let store = self.store
         guard let proj = try store.project(projectId) else { return SnapResult(status: .failed, error: "unknown project") }
         var ranges: [(session: String, from: Int64, to: Int64)] = []
@@ -256,7 +265,9 @@ public final class SnapCoordinator {
             chunks[r.session] = (r.from, start..<rangeEvents.endIndex)
             rangeInfo.append((r.session, r.from, r.to, evs.count))
         }
+        stage("new_read")
         let newCandidates = extractors.flatMap { $0.extract(rangeEvents) }
+        stage("new_extract")
         // Decisions are a pure function of ALL committed + this range's events of the project.
         var decisionEvents: [StoredEvent] = []
         for s in try store.sessionKeys(project: projectId) {
@@ -267,24 +278,33 @@ public final class SnapCoordinator {
             decisionEvents += history
             if let chunk { decisionEvents += rangeEvents[chunk.indices] }
         }
+        stage("history_read")
         let proposals = try semanticCandidates(for: rangeEvents)
         let previous = try store.db.query("SELECT candidates FROM semantic_batches WHERE project_id=? ORDER BY rowid", [.text(projectId)])
         let priorProposals = try previous.flatMap { row -> [KnowledgeCandidate] in
             guard let json = row.str("candidates") else { throw CocoaError(.fileReadCorruptFile) }
             return try JSONDecoder().decode([KnowledgeCandidate].self, from: Data(json.utf8))
         }
-        let allCandidates = extractors.flatMap { $0.extract(decisionEvents) } + priorProposals + proposals
-        let groups = try store.db.query("""
+        let allCandidates = extractors.flatMap { $0.decisionCandidates(decisionEvents) } + priorProposals + proposals
+        var generations: [String: Int64] = [:]
+        var previousDirs: [String: String] = [:]
+        try store.db.forEachRow("""
             SELECT e.delivery_id, n.gen_dir, n.rowid AS generation FROM events e JOIN snapshot_ranges r
               ON e.session_key = r.session_key AND e.seq > r.from_seq AND e.seq <= r.to_seq
             JOIN snapshots n ON n.snap_id = r.snap_id WHERE e.project_id = ?
-            """, [.text(projectId)])
-        var generations: [String: Int64] = [:]
-        for row in groups { generations[row.str("delivery_id")!] = row.int("generation") }
+            """, [.text(projectId)]) { row in
+            guard let id = row.str("delivery_id"), let dir = row.str("gen_dir"), let generation = row.int("generation"),
+                  generations[id] == nil else { throw CocoaError(.fileReadCorruptFile) }
+            generations[id] = generation
+            previousDirs[id] = dir
+        }
+        stage("decision_inputs")
         let decisions = DecisionResolver.resolve(projectId: projectId, allCandidates, generations: generations)
+        stage("resolve")
         var items = try loadItems(projectId: projectId)
         // The Markdown view still needs all items. Persist only items and
         // source links contributed by this range in the commit below.
+        stage("items_read")
         var itemChanges: [String: [String]] = [:]
         var newItemCount = 0
         for c in newCandidates where ![.decision, .todo, .todoDone].contains(c.kind) {
@@ -301,6 +321,7 @@ public final class SnapCoordinator {
                                                 sources: c.sourceDeliveryIds, isMock: c.isMock)
             }
         }
+        stage("items_merge")
         let slug = try proj.slug ?? allocateSlug(root: proj.root)
         let createdAt = now()
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"; df.timeZone = TimeZone(identifier: "UTC")
@@ -327,10 +348,6 @@ public final class SnapCoordinator {
             let agent = first.event.agentType.rawValue, sid = first.event.sessionId
             files.append(("raw/\(agent)/\(sid).jsonl", "raw/\(agent)/\(sid)/\(snapId).jsonl", Data(lines.utf8)))
         }
-        let previousDirs = Dictionary(uniqueKeysWithValues: groups.compactMap { row -> (String, String)? in
-            guard let id = row.str("delivery_id"), let dir = row.str("gen_dir") else { return nil }
-            return (id, dir)
-        })
         let context = try ContextIndex(decisions: decisions, events: decisionEvents, previous: previousDirs, generation: genName, ordinals: generations)
         files.append(("context.json", nil, try JSONEncoder().encode(context)))
         let snapshotMd = Renderer.snapshotRecord(view, files: files.map { ($0.gen, Hashing.sha256Hex($0.data)) })
@@ -339,6 +356,7 @@ public final class SnapCoordinator {
         // 3. prepare immutable generation
         let fm = FileManager.default
         try fm.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
+        stage("render")
         let tmpDir = snapshotsDir.appendingPathComponent(".tmp-\(genName)")
         let genDir = snapshotsDir.appendingPathComponent(genName)
         do {
@@ -358,6 +376,7 @@ public final class SnapCoordinator {
                 throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: f.gen])
             }
             try fm.moveItem(at: tmpDir, to: genDir)
+            stage("prepare")
             try hooks.fault?(.afterPrepareBeforeCommit)
 
             // 4. single DB commit point
@@ -424,8 +443,10 @@ public final class SnapCoordinator {
             }
             return SnapResult(status: .failed, snapId: snapId, eventCount: rangeEvents.count, error: String(describing: error), hasMock: hasMock)
         }
+        stage("commit")
         try hooks.fault?(.afterCommitBeforePublish)
         var r = try publishAndVerify(snapId: snapId)
+        stage("publish")
         r.eventCount = rangeEvents.count; r.newItems = newItemCount; r.hasMock = hasMock
         return r
     }
@@ -537,27 +558,34 @@ public final class SnapCoordinator {
         // Read source links once per project, preserving ordering and the MOCK flag.
         var links: [String: [String]] = [:]
         var examples = Set<String>()
-        for row in try store.db.query("""
+        try store.db.forEachRow("""
             SELECT s.item_id, s.delivery_id, e.origin, e.project_id
             FROM knowledge_items k JOIN item_sources s ON s.item_id = k.item_id
             LEFT JOIN events e ON e.delivery_id = s.delivery_id WHERE k.project_id = ?
-            """, [.text(projectId)]) {
+            """, [.text(projectId)]) { row in
             guard let id = row.str("item_id"), let source = row.str("delivery_id"),
                   row.str("project_id") == projectId else { throw CocoaError(.fileReadCorruptFile) }
             links[id, default: []].append(source)
             if row.str("origin") == "dev_mock" { examples.insert(id) }
         }
-        for r in try store.db.query("SELECT * FROM knowledge_items WHERE project_id = ?", [.text(projectId)]) {
-            let id = r.str("item_id")!
-            let attrs = (try? JSONDecoder().decode([String: String].self, from: Data((r.str("attrs_json") ?? "{}").utf8))) ?? [:]
-            if let kind = r.str("kind"), ["command","error"].contains(kind),
-               let content = r.str("content"), EditCapture.excludesCommand(tool: attrs["tool"], command: content) {
-                continue
+        let decoder = JSONDecoder()
+        try store.db.forEachRow("""
+            SELECT item_id,kind,stone,content,attrs_json,verification,first_ts,last_ts
+            FROM knowledge_items WHERE project_id = ?
+            """, [.text(projectId)]) { r in
+            guard let id = r.str("item_id"), let kind = r.str("kind"), let content = r.str("content"),
+                  let stone = r.str("stone"), let verification = r.str("verification"),
+                  let first = r.str("first_ts"), let last = r.str("last_ts") else { throw CocoaError(.fileReadCorruptFile) }
+            let json = r.str("attrs_json") ?? "{}"
+            let attrs = json == "{}" ? [:] : (try? decoder.decode([String: String].self, from: Data(json.utf8))) ?? [:]
+            if (kind == "command" || kind == "error"), EditCapture.excludesCommand(tool: attrs["tool"], command: content) {
+                return
             }
-            out[id] = KnowledgeItem(itemId: id, kind: KnowledgeCandidate.Kind(rawValue: r.str("kind")!) ?? .requirement,
-                                    stone: Stone(rawValue: r.str("stone")!) ?? .mind, content: r.str("content")!, attrs: attrs,
-                                    verification: VerificationStatus(rawValue: r.str("verification")!) ?? .unknown,
-                                    firstTs: ISOTime.date(r.str("first_ts")!) ?? .distantPast, lastTs: ISOTime.date(r.str("last_ts")!) ?? .distantPast,
+            let firstDate = ISOTime.date(first) ?? .distantPast
+            out[id] = KnowledgeItem(itemId: id, kind: KnowledgeCandidate.Kind(rawValue: kind) ?? .requirement,
+                                    stone: Stone(rawValue: stone) ?? .mind, content: content, attrs: attrs,
+                                    verification: VerificationStatus(rawValue: verification) ?? .unknown,
+                                    firstTs: firstDate, lastTs: first == last ? firstDate : ISOTime.date(last) ?? .distantPast,
                                     sources: (links.removeValue(forKey: id) ?? []).sorted(),
                                     isMock: examples.contains(id))
         }
