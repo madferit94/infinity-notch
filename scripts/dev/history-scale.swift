@@ -32,10 +32,10 @@ func reportStages(_ label: String) {
     for (name, seconds) in timings { print(label + "_" + name + "_ms", seconds * 1000) }
     timings.removeAll(keepingCapacity: true)
 }
-try measure("batch_ms") {guard try coordinator.snap(projectId: id).status == .verified else {exit(1)}}
+try measure("batch_ms") {guard try coordinator.snap(projectId: id, publicationPolicy: Policy(projects: [scope])).status == .verified else {exit(1)}}
 reportStages("batch")
 try add(20001)
-try measure("single_ms") {guard try coordinator.snap(projectId: id).status == .verified else {exit(1)}}
+try measure("single_ms") {guard try coordinator.snap(projectId: id, publicationPolicy: Policy(projects: [scope])).status == .verified else {exit(1)}}
 reportStages("single")
 for _ in 0..<5 {
     try measure("sessions_ms") {guard try store.sessions().count == 100 else {exit(1)}}

@@ -206,10 +206,11 @@ public final class SnapCoordinator {
 
     // MARK: snap
 
-    public func snap(projectId: String, sessionKeys only: [String]? = nil, kind: String = "quick") throws -> SnapResult {
+    public func snap(projectId: String, sessionKeys only: [String]? = nil, kind: String = "quick",
+                     publicationPolicy: Policy? = nil) throws -> SnapResult {
         lock.lock(); defer { lock.unlock() }
         do {
-            return try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind) }
+            return try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind, policy: publicationPolicy) }
         } catch let e as SimulatedCrash {
             throw e
         } catch {
@@ -217,7 +218,7 @@ public final class SnapCoordinator {
         }
     }
 
-    private func snapLocked(projectId: String, only: [String]?, kind: String) throws -> SnapResult {
+    private func snapLocked(projectId: String, only: [String]?, kind: String, policy: Policy?) throws -> SnapResult {
         var stageStart = hooks.stageTiming == nil ? 0 : ProcessInfo.processInfo.systemUptime
         func stage(_ name: String) {
             guard let report = hooks.stageTiming else { return }
@@ -227,6 +228,7 @@ public final class SnapCoordinator {
         }
         let store = self.store
         guard let proj = try store.project(projectId) else { return SnapResult(status: .failed, error: "unknown project") }
+        let publication = try PublicationScope(policy: policy, root: proj.root)
         var ranges: [(session: String, from: Int64, to: Int64)] = []
         for s in try store.sessionKeys(project: projectId) where only == nil || only!.contains(s) {
             let from = try store.watermark(session: s), to = try store.maxSeq(session: s)
@@ -260,6 +262,10 @@ public final class SnapCoordinator {
         for r in ranges {
             let evs = try store.events(session: r.session, after: r.from, upTo: r.to)
             guard !evs.isEmpty, evs.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
+            // 새 원본은 원장과 바이트 단위로 대조한다. 다시 마스킹해 다른 원본을 만들지 않는다.
+            guard evs.allSatisfy(publication.permits) else {
+                return SnapResult(status: .failed, error: "지금 허용하지 않은 본문이나 세션이 저장 대기 중입니다. 기존 기록은 보존했습니다.")
+            }
             let start = rangeEvents.endIndex
             rangeEvents += evs
             chunks[r.session] = (r.from, start..<rangeEvents.endIndex)
@@ -331,12 +337,14 @@ public final class SnapCoordinator {
                                        createdAt: createdAt, items: Array(items.values), decisions: decisions,
                                        ranges: rangeInfo, hasMock: hasMock,
                                        redactions: rangeEvents.reduce(0) { $0 + $1.event.redactionCount })
-        view.fileAgents = try fileAgents(items.values.filter { $0.kind == .fileChanged }, project: projectId)
-        view.sessions = SessionDigest.digests(decisionEvents)
+        // 원장과 기존 스냅은 보존한다. 새 파일은 현재 허용된 근거만으로 만든다.
+        let visibleEvents = publication.limit(&view, events: decisionEvents, generations: generations)
+        view.fileAgents = try fileAgents(view.items.filter { $0.kind == .fileChanged }, project: projectId)
+        view.sessions = SessionDigest.digests(visibleEvents)
         var files: [(gen: String, target: String?, data: Data)] = []
         let projectRel = "wiki/projects/\(slug).md", handoffRel = "handoffs/\(slug)/latest.md"
         files.append(("project.md", projectRel, Data(Renderer.projectPage(view, path: projectRel).utf8)))
-        files.append(("handoff.md", handoffRel, Data(Renderer.handoff(view, path: handoffRel, events: decisionEvents).utf8)))
+        files.append(("handoff.md", handoffRel, Data(Renderer.handoff(view, path: handoffRel, events: visibleEvents).utf8)))
         let pages = try sharedPages(generation: snapId, adding: (slug, proj.root, createdAt, snapId, hasMock))
         files.append(("index.md", "wiki/index.md", pages.index))
         files.append(("log.md", "wiki/log.md", pages.log))
@@ -348,7 +356,7 @@ public final class SnapCoordinator {
             let agent = first.event.agentType.rawValue, sid = first.event.sessionId
             files.append(("raw/\(agent)/\(sid).jsonl", "raw/\(agent)/\(sid)/\(snapId).jsonl", Data(lines.utf8)))
         }
-        let context = try ContextIndex(decisions: decisions, events: decisionEvents, previous: previousDirs, generation: genName, ordinals: generations)
+        let context = try ContextIndex(decisions: view.decisions, events: visibleEvents, previous: previousDirs, generation: genName, ordinals: generations)
         files.append(("context.json", nil, try JSONEncoder().encode(context)))
         let snapshotMd = Renderer.snapshotRecord(view, files: files.map { ($0.gen, Hashing.sha256Hex($0.data)) })
         files.append(("snapshot.md", nil, Data(snapshotMd.utf8)))

@@ -879,7 +879,8 @@ final class PanelModel: ObservableObject {
                           return s.projectRoot == scope.root && s.projectId == card.session.projectId &&
                             policy.showsSession(agent: s.agentType, sessionId: s.sessionId, projectRoot: s.projectRoot)
                       }) else { throw ContextError.denied }
-                let result = try ledger.snap(projectId: card.session.projectId, sessionKeys: Array(sessionKeys))
+                let result = try ledger.snap(projectId: card.session.projectId, sessionKeys: Array(sessionKeys),
+                                             publicationPolicy: policy)
                 snapshot = result.snapId
                 playback.finish(result, ledger: ledger, at: ProcessInfo.processInfo.systemUptime)
                 switch playback.outcome {

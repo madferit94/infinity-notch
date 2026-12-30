@@ -40,10 +40,10 @@ def main():
     policy.chmod(0o600)
     original = policy.read_bytes()
 
-    def tool(app, *args, payload=None):
+    def tool(app, *args, payload=None, expected=0):
         result = subprocess.run([app / "Contents/MacOS/inotch", *args], input=payload, env=env,
                                 cwd=project, capture_output=True, text=True, timeout=45)
-        assert result.returncode == 0, (args, result.stderr)
+        assert result.returncode == expected, (args, result.stderr)
         return result.stdout.strip()
 
     def send(text):
@@ -103,6 +103,43 @@ def main():
         assert tool(new, "snap", "--wait", "30") == "새로운 내용 없음"
     assert check(2) == second and page.read_text() == content
     print("개발용 예시(MOCK) · 구버전 스냅과 원문 보존, 대기 기록 1건 저장, 재시작 후 중복 0건, 정책·파일 해시·원장 대조 통과")
+
+    def text_mode(mode):
+        nonlocal original
+        settings = json.loads(original)
+        settings["projects"][0]["textMode"] = mode
+        policy.write_text(json.dumps(settings))
+        original = policy.read_bytes()
+
+    # 저장된 원본은 그대로 둔다. 본문을 끄고 스냅을 추가해도 과거 요청을 새 문서에 다시 싣지 않는다.
+    text_mode("metadata_only")
+    send("MOCK-metadata-only")
+    with running(new, "metadata"):
+        assert "위키 저장 완료" in tool(new, "snap", "--wait", "30")
+    third = check(3)
+    assert third[:2] == second
+    generation = brain / "snapshots" / third[-1][0][1]
+    assert generation.is_dir()
+    for f in [page, brain / "handoffs/mock-upgrade/latest.md", *generation.rglob("*")]:
+        if f.is_file():
+            assert all(marker not in f.read_bytes() for marker in
+                       [b"MOCK SQLite", "MOCK 백업".encode(), "MOCK 재시작".encode(), b"MOCK-metadata-only"]), f.name
+
+    # 이전 모드에서 대기 중이던 본문을 임의로 고쳐 원본과 다른 출처를 만들면 안 된다.
+    text_mode("scanned")
+    send("MOCK-must-wait")
+    text_mode("metadata_only")
+    with running(new, "deferred"):
+        tool(new, "snap", "--wait", "30", expected=1)
+    with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone() == (3,)
+        assert db.execute("SELECT last_snapped_seq FROM sessions").fetchall() == [(3,)]
+    text_mode("scanned")
+    with running(new, "restored"):
+        assert "위키 저장 완료" in tool(new, "snap", "--wait", "30")
+    assert check(4)[:3] == third
+    assert "MOCK SQLite" in page.read_text() and "MOCK-must-wait" in page.read_text()
+    print("메타데이터 전환 후 새 문서의 과거 본문 0건, 미저장 본문 보류, 다시 허용한 뒤 한 번만 저장")
 
 
 if __name__ == "__main__":
