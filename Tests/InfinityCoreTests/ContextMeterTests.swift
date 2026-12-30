@@ -267,3 +267,31 @@ private struct MeterFixture {
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     #expect((attributes[.size] as? NSNumber)?.intValue == 0)
 }
+
+@Test func codexEstimateCannotReplacePaseoOrSurviveCompactionReplay() throws {
+    let f = MeterFixture()
+    var session = f.session
+    session.agentType = .codex
+    session.sessionKey = "codex:abc"
+    func bridge(_ used: Int, _ seconds: Double) throws -> ContextSample {
+        let json = #"{"provider":"codex","sessionId":"abc","cwd":"/tmp/MOCK-meter","contextWindowUsedTokens":\#(used),"contextWindowMaxTokens":100}"#
+        return try #require(ContextSample.parse(Data(json.utf8), agent: .paseo, cwd: "/", policy: f.policy,
+                                               now: f.now.addingTimeInterval(seconds)))
+    }
+    let data = Data(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"abc","tokenUsage":{"last":{"totalTokens":99},"modelContextWindow":100}}}"#.utf8)
+    let estimate = try #require(ContextSample.parse(data, agent: .codex, cwd: f.root, policy: f.policy, now: f.now))
+    #expect(estimate.measuredForSnap == nil)
+    #expect(try bridge(93, 0).measuredForSnap == 93)
+    for samples in [[estimate, try bridge(93, 0)], [try bridge(93, 0), estimate]] {
+        var meter = ContextMeter()
+        meter.receive(samples, now: f.now, paseoEnabled: true)
+        #expect(meter.reading(for: session, now: f.now)?.source == .paseo)
+        meter.invalidate(CommonEvent(agentType: .codex, sessionId: "abc", projectId: "p_test", projectRoot: f.root,
+                                     eventType: .compactCompleted, timestamp: f.now.addingTimeInterval(1), origin: .hook, sourceName: "test"))
+        let now = f.now.addingTimeInterval(3)
+        meter.receive([try bridge(93, 2)], now: now, paseoEnabled: true)
+        #expect(meter.reading(for: session, now: now) == nil)
+        meter.receive([try bridge(12, 3)], now: now, paseoEnabled: true)
+        #expect(meter.percent(for: session, now: now) == 12)
+    }
+}

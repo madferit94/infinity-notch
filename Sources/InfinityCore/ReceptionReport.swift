@@ -16,7 +16,7 @@ public struct ReceptionReport {
             guard !activity, origin == .hook, provider != .paseo else { return nil }
             // Codex asks at start-up ("Hooks need review") when hooks are new or changed; the same list is under /hooks.
             let advice = provider == .codex
-                ? "이 폴더에서 Codex를 열면 나오는 \"Hooks need review\"에서 \"Trust all and continue\"를 고르세요(또는 /hooks에서 이 프로젝트의 훅을 모두 신뢰)"
+                ? "Codex의 /hooks에서 이 프로젝트의 명령과 신뢰 여부를 검토하세요"
                 : "훅 설치 상태를 확인하세요"
             return "\(provider.title) · 세션 시작만 들어옴 · 요청을 보낸 뒤에도 그대로면 \(advice)"
         }
@@ -32,6 +32,17 @@ public struct ReceptionReport {
     public let ledgerUnavailable: Bool
     public let drops: [String]
     public let pending: Int
+
+    /// Project-level evidence only. A session list or a MOCK receipt cannot
+    /// establish that a real Codex work hook was trusted.
+    public func codexStatus(for root: String) -> String {
+        guard !ledgerUnavailable else { return "Codex · 수신 원장 조회 실패" }
+        let id = ProjectIdentity.projectId(root: root)
+        let hook = receipts.first { $0.project == id && $0.provider == .codex && $0.origin == .hook }
+        if hook?.activity == true { return "Codex · 작업 이벤트 수신 이력 있음" }
+        if hook != nil { return "Codex · 세션 시작만 수신" }
+        return "Codex · 작업 이벤트 수신 미확인"
+    }
 
     public func lines(for root: String) -> [String] {
         guard !ledgerUnavailable else { return ["수신 원장 조회 실패"] }

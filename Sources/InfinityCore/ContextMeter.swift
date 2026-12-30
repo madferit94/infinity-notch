@@ -13,6 +13,8 @@ public struct ContextSample: Codable, Equatable, Sendable {
     public let source: AgentType
     public let percent: Double?
     public let measuredAt: Date
+    /// The recent Codex call is only a display estimate, not a window measurement.
+    public var measuredForSnap: Double? { source == .codex ? nil : percent }
     public static let lifetime: TimeInterval = 120
     /// A session waiting for its user does not change its context. The value reported after
     /// its last turn stays true until the next request, compaction or ending clears it, so it
@@ -208,6 +210,9 @@ public struct ContextMeter {
     /// The last fresh value of a session at the moment it ended. Ending clears the live
     /// value, yet the save scheduled by that same ending still has to know how full it was.
     private var parting: [String: ContextSample] = [:]
+    // A provider may replay its last window after a compaction. Do not treat
+    // the wall-clock arrival of that same value as a new observation.
+    private var compacted: [String: ContextSample] = [:]
     private var swept: Date?
     /// The end-of-session save runs after the quiet moment, so the value outlives it by a little.
     public static let partingLifetime: TimeInterval = 300
@@ -216,6 +221,7 @@ public struct ContextMeter {
     @discardableResult
     public mutating func receive(_ samples: [ContextSample], now: Date, paseoEnabled: Bool = false) -> Bool {
         var changed = false
+        compacted = compacted.filter { paseoEnabled && $0.value.kept(at: now) }
         let count = latest.count
         latest = latest.filter { $0.value.kept(at: now) && (paseoEnabled || $0.value.source != .paseo) }
         // A value that stopped being fresh since the last look changes what a working session shows.
@@ -231,6 +237,12 @@ public struct ContextMeter {
             guard sample.source == .claude || sample.source == .codex || (sample.source == .paseo && paseoEnabled),
                   sample.listingKey == nil || sample.source == .paseo else { continue }
             if let old = latest[sample.key], old.measuredAt > sample.measuredAt { continue }
+            if let prior = compacted[sample.key], sample.source == .paseo, sample.percent != nil {
+                guard sample.measuredAt > prior.measuredAt, sample.percent != prior.percent else { continue }
+                compacted[sample.key] = nil
+            }
+            if sample.source == .codex, let old = latest[sample.key], old.source == .paseo,
+               old.percent != nil, old.fresh(at: now) { continue }
             if let alias = sample.listingKey,
                let prior = latest.values.first(where: { $0.listingKey == alias && $0.key != sample.key }) {
                 guard prior.measuredAt <= sample.measuredAt else { continue }
@@ -240,9 +252,9 @@ public struct ContextMeter {
             guard latest.count < 512 || latest[sample.key] != nil else { continue }
             let old = latest[sample.key]
             if let old, sample.source == .paseo {
-                // Direct provider reports win while fresh. A late clear from a
+                // Direct Claude reports win while fresh. A late clear from a
                 // previous bridge must not erase a different live listing.
-                if old.source != .paseo && old.percent != nil && old.fresh(at: now) { continue }
+                if old.source == .claude && old.percent != nil && old.fresh(at: now) { continue }
                 if sample.percent == nil && old.listingKey != sample.listingKey { continue }
             }
             if old?.percent != sample.percent || old?.source != sample.source ||
@@ -263,6 +275,13 @@ public struct ContextMeter {
                 parting[key] = nil
             }
             if let sample = latest[key], sample.measuredAt <= event.timestamp {
+                if event.eventType == .compactStarted || event.eventType == .compactCompleted,
+                   sample.source == .paseo, sample.percent != nil {
+                    if compacted.count >= 512, let oldest = compacted.min(by: { $0.value.measuredAt < $1.value.measuredAt }) {
+                        compacted.removeValue(forKey: oldest.key)
+                    }
+                    compacted[key] = sample
+                }
                 latest[key] = nil
                 if event.eventType == .sessionEnded, sample.percent != nil, sample.kept(at: event.timestamp),
                    parting.count < 64 || parting[key] != nil {

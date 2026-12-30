@@ -552,7 +552,7 @@ final class PanelModel: ObservableObject {
                 // The setting may have been turned off, the session excluded or saved by hand, while it waited.
                 guard let disk, !disk.paused, let card = self.cards.first(where: match), card.session.unsnappedContent > 0,
                       let project = disk.project(containing: card.session.projectRoot),
-                      project.allowsQuietSnap(percent: (reading ?? parting)?.percent),
+                      project.allowsQuietSnap(percent: (reading ?? parting)?.measuredForSnap),
                       disk.showsSession(agent: card.session.agentType, sessionId: card.session.sessionId,
                                         projectRoot: card.session.projectRoot) else { return }
                 if project.highContextOnly == true {

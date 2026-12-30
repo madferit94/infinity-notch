@@ -278,11 +278,19 @@ struct ProjectSettingsRow: View {
                     .help("켜면 에이전트가 답을 마치거나 세션이 끝난 뒤 20초 동안 새 기록이 없을 때 그 세션을 스스로 스냅합니다. 기본은 꺼짐입니다.")
                 Button(excluded ? "허용" : "제외") { update { $0.excluded = !excluded } }
             }
+            if project.excluded != true {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(model.reception?.codexStatus(for: project.root) ?? "Codex · 수신 상태 확인 전",
+                          systemImage: "antenna.radiowaves.left.and.right").font(.caption.weight(.semibold))
+                    Text("Paseo 목록만으로는 작업이 기록되지 않습니다. 이 폴더의 Codex에서 /hooks로 설치된 명령을 검토하고 신뢰한 뒤 요청을 보내세요. 수신 진단에서 새로고침할 수 있습니다.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 3)
+            }
             if project.autoSnapEnabled {
-                Toggle("컨텍스트 90% 이상일 때만 자동 스냅", isOn: Binding(
+                Toggle("컨텍스트 측정값 90% 이상일 때만 자동 스냅", isOn: Binding(
                     get: { project.highContextOnly == true },
                     set: { on in update { $0.highContextOnly = on ? true : nil } }))
-                    .help("응답 후 20초 동안 새 작업이 없고 최근 사용량이 90% 이상일 때 저장합니다. Unknown이면 건너뜁니다.")
+                    .help("응답 후 20초 동안 새 작업이 없고 최근 사용량이 90% 이상일 때 저장합니다. Codex 추정치와 Unknown은 제외합니다.")
             }
             Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: project.root) }
                 .help("이 프로젝트에 대해 저장한 위키·메모·인계 문서·스냅·원본 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다. 연결(허용·훅)은 그대로입니다.")
