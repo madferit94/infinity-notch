@@ -2911,6 +2911,125 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(watch.read(paths: paths, policy: policy) == nil)
 }
 
+@Test func manualHermesButtonRechecksScopeAndUsesOnlyOneReceipt() throws {
+    let f = try Fixture(), fm = FileManager.default
+    let base = f.dir.resolvingSymlinksInPath()
+    func folder(_ path: URL) throws {
+        try fm.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    let support = base.appendingPathComponent("Support")
+    let work = base.appendingPathComponent("MOCK Project's [test]")
+    let scripts = base.appendingPathComponent("Mock scripts")
+    try folder(support)
+    try folder(work)
+    try folder(scripts.appendingPathComponent("handoff"))
+    try folder(base.appendingPathComponent("tools/mcp"))
+    let root = work.path, project = ProjectIdentity.projectId(root: root)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: root)
+    scope.terminalReadAllowed = true
+    scope.paseoHandoffAllowed = true
+    let policy = Policy(projects: [scope])
+    try policy.save(to: paths.policy)
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let coordinator = SnapCoordinator(store: store, brain: f.brain)
+    var event = f.event("[할일 meter] 비공개 작업\n[결정 local] 로컬 이유: 격리", at: 5)
+    event.origin = .hook
+    event.projectRoot = root
+    event.projectId = project
+    try store.insert(event)
+    _ = try coordinator.snap(projectId: project)
+    let page = try coordinator.context(project: scope, policy: policy)
+    func pick(_ decisions: [String]) -> HermesButton.Selection? {
+        HermesButton.Selection(page: page, root: root, task: "meter", decisions: decisions)
+    }
+    #expect(pick(["missing"]) == nil && pick(["local", "local"]) == nil)
+    let selected = try #require(pick(["local"]))
+    func paired() throws -> HermesButton.Link { try HermesButton.Link.load(paths: paths, root: root) }
+    #expect(throws: HermesButton.Failure.unpaired) { try paired() }
+    for name in ["node", "python", "tools/mcp/manager.py"] {
+        // Inert files for the link check. The injected runner below never executes these.
+        let path = base.appendingPathComponent(name).path
+        #expect(fm.createFile(atPath: path, contents: Data(), attributes: [.posixPermissions: 0o700]))
+    }
+    var hashes = [String: String]()
+    for name in HermesButton.Link.files {
+        try Data(name.utf8).write(to: scripts.appendingPathComponent(name))
+        hashes[name] = Hashing.sha256Hex(name)
+    }
+    let link: [String: Any] = [
+        "version": 1, "project": project, "root": root, "support": support.path, "brain": paths.brain.path,
+        "python": base.path + "/python", "node": base.path + "/node", "hermesRoot": base.path,
+        "scripts": scripts.path, "hashes": hashes, "model": "mock-model", "port": 6767
+    ]
+    let dir = support.appendingPathComponent("hermes-buttons-v1")
+    try folder(dir)
+    let file = dir.appendingPathComponent(project + ".json")
+    let json = try JSONSerialization.data(withJSONObject: link)
+    #expect(fm.createFile(atPath: file.path, contents: json, attributes: [.posixPermissions: 0o600]))
+    let connection = try paired()
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    #expect(throws: HermesButton.Failure.invalidLink) { try paired() }
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    let script = scripts.appendingPathComponent("hermes_handoff.py")
+    try Data("modified".utf8).write(to: script)
+    #expect(throws: HermesButton.Failure.changed) { try paired() }
+    try Data("hermes_handoff.py".utf8).write(to: script)
+    var calls = 0
+    func send(_ choice: HermesButton.Selection, mark: Bool) throws -> HermesButton.Report {
+        try HermesButton.send(choice, paired: connection, paths: paths, password: "PRIVATE") { request in
+            calls += 1
+            #expect(request.cwd == root && request.executable == base.path + "/python")
+            #expect(request.args == ["-I", "-B", "-X", "utf8", script.path, base.path,
+                                     "--model", "mock-model", "--port", "6767", "--from-notch", "--dispatch"])
+            #expect(request.environment["INOTCH_PASEO_PASSWORD"] == "PRIVATE")
+            #expect(request.environment["PYTHONPATH"] == nil && request.environment["NODE_OPTIONS"] == nil)
+            let input = String(decoding: request.input, as: UTF8.self)
+            #expect(input.contains("meter") && input.contains("local") && input.contains(selected.snapshot))
+            #expect(!input.contains("PRIVATE") && !input.contains("비공개 작업") && !input.contains(event.deliveryId))
+            let watch = choice.watch
+            if mark {
+                let group = try PaseoReceipt.Watch.hash([root, paths.brain.path, project])
+                var receipt = support
+                for part in ["paseo-handoffs-v1", group, watch.reference] {
+                    receipt.appendPathComponent(part)
+                    try folder(receipt)
+                }
+                try folder(receipt.appendingPathComponent(watch.selectionHash))
+                try folder(receipt.appendingPathComponent("acknowledged"))
+            }
+            let reply: [String: Any] = [
+                "mode": "dispatch", "state": "acknowledged", "selection_matches": true, "duplicate": false,
+                "reference": watch.reference, "session_title": "Notch " + String(watch.reference.prefix(12)),
+                "agent_state": "approval_required"
+            ]
+            return try JSONSerialization.data(withJSONObject: reply)
+        }
+    }
+    try Policy(paused: true, projects: [scope]).save(to: paths.policy)
+    #expect(throws: ContextError.denied) { try send(selected, mark: false) }
+    #expect(calls == 0)
+    try policy.save(to: paths.policy)
+    // A process saying "acknowledged" alone cannot prove delivery.
+    #expect(throws: HermesButton.Failure.uncertain) { try send(selected, mark: false) }
+    #expect(calls == 1)
+    let report = try send(selected, mark: true)
+    #expect(report.receipt.phase == .acknowledged && report.agent == .approvalRequired && !report.duplicate)
+    #expect(try send(selected, mark: false).duplicate)
+    let other = try #require(pick([]))
+    let earlier = try send(other, mark: false)
+    #expect(earlier.duplicate && !earlier.receipt.matchesSelection && earlier.agent == nil)
+    #expect(calls == 2)
+}
+
+@Test func manualHandoffProcessRoundTripsPrivateInputWithoutAShell() throws {
+    let f = try Fixture()
+    let bytes = Data("사용자 선택\n$(echo ignored) $HOME 'a b'\n".utf8)
+    let request = HermesButton.Invocation(executable: "/bin/cat", cwd: f.dir.path, args: [],
+                                           environment: ["PATH": "/usr/bin:/bin"], input: bytes)
+    #expect(try HermesButton.execute(request) == bytes)
+}
+
 @Test func autoSnapWaitsForAQuietMomentAfterAnAgentStops() throws {
     let f = try Fixture()
     func event(_ type: EventType, session: String = "MOCK_a") -> CommonEvent {

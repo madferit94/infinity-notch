@@ -19,6 +19,9 @@ final class BrainHomeModel: ObservableObject {
     @Published private(set) var receipts: [String] = []
     @Published private(set) var handoffReceipt: PaseoReceipt?
     private(set) var handoffWatch: PaseoReceipt.Watch?
+    @Published var handoffDraft: HandoffDraft?
+    @Published private(set) var sendingHandoff = false
+    @Published private(set) var loadingPage = false
     @Published var terminal = false
     /// The ontology page is open.
     @Published var ontologyOpen = false
@@ -36,6 +39,7 @@ final class BrainHomeModel: ObservableObject {
 
     func reload(root preferred: String? = nil) {
         revision += 1
+        loadingPage = true
         handoffWatch = nil; handoffReceipt = nil
         pageRevision += 1
         let ticket = pageRevision, desired = preferred ?? root ?? lastRequestedRoot
@@ -64,6 +68,7 @@ final class BrainHomeModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.pageRevision == ticket else { return }
                     self.displayedDiskPolicy = diskPolicy
+                    self.loadingPage = false
                     self.lastRequestedRoot = scope?.root ?? desired
                     self.localExample = example; self.receipts = receipts
                     if self.root != scope?.root || scope?.textMode != .scanned { self.searchText = ""; self.reviewing = false }
@@ -78,6 +83,7 @@ final class BrainHomeModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.pageRevision == ticket else { return }
                     self.displayedDiskPolicy = try? disk.get()
+                    self.loadingPage = false
                     self.policy = Policy(); self.root = nil; self.localExample = nil
                     self.selected = nil; self.stone = nil; self.searchText = ""; self.reviewing = false
                     self.note = "검증된 기록을 읽을 수 없습니다."
@@ -99,6 +105,42 @@ final class BrainHomeModel: ObservableObject {
         }
         let watch = BrainMCP.paseoReceiptWatch(page, root: root, task: task, decisions: decisions)
         if handoffWatch != watch { handoffWatch = watch; handoffReceipt = nil }
+    }
+
+    func reviewHandoff(decisions: [String]) {
+        guard !sendingHandoff, handoffDraft == nil, let root, let page, let snapshot = page.snapshot,
+              let task = entry?.topic, scope?.paseoHandoffAllowed == true, !policy.paused,
+              HermesButton.Selection(page: page, root: root, task: task, decisions: decisions) != nil
+        else { note = "최신 스냅과 사용자가 남긴 작업·결정을 확인하세요."; return }
+        handoffDraft = HandoffDraft(root: root, snapshot: snapshot, task: task, decisions: decisions)
+    }
+
+    /// The sole UI launch site. Do not tie this to a snap, a timer or a view appearing.
+    func sendHandoff(_ selection: HermesButton.Selection, link: HermesButton.Link, password: String,
+                     completion: @escaping (Result<HermesButton.Report, Error>) -> Void) {
+        guard !sendingHandoff, let draft = handoffDraft, draft.root == selection.root,
+              draft.snapshot == nil || draft.snapshot == selection.snapshot,
+              let page, root == selection.root, !policy.paused, scope?.paseoHandoffAllowed == true,
+              HermesButton.Selection(page: page, root: selection.root, task: selection.task,
+                                     decisions: selection.decisions) == selection else {
+            completion(.failure(HermesButton.Failure.changed))
+            return
+        }
+        sendingHandoff = true
+        // Keep both the UI and the ledger queue free while the coordinator waits for ACK.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try HermesButton.send(selection, paired: link, paths: RuntimePaths(), password: password) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sendingHandoff = false
+                guard self.handoffDraft?.id == draft.id, self.root == selection.root,
+                      self.scope?.paseoHandoffAllowed == true, !self.policy.paused else { return }
+                if case .success(let report) = result, self.handoffWatch == selection.watch {
+                    self.handoffReceipt = report.receipt
+                }
+                completion(result)
+            }
+        }
     }
 
     func choose(_ id: String?, reviewing: Bool = false) {
@@ -248,6 +290,16 @@ final class BrainHomeModel: ObservableObject {
 }
 
 extension PanelModel {
+    func openCodexHandoff() {
+        guard let root = current?.session.projectRoot, !busy, ready else { return }
+        if home.handoffDraft != nil || home.sendingHandoff {
+            (homeWindow as? AppWindow)?.bringForward()
+            return
+        }
+        openBrainHome()
+        home.handoffDraft = HandoffDraft(root: root)
+    }
+
     func openBrainHome(queryBoard: NSPasteboard = .general) {
         if homeWindow == nil {
             let w = AppWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 680),

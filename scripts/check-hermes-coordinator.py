@@ -1,9 +1,12 @@
 """No network, user profiles, Codex or Hermes dependencies. Synthetic responses only."""
-from io import BytesIO
+from contextlib import redirect_stderr
+import hashlib
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +57,68 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(self.calls, list(run.READER))
         self.assertEqual(result, {"mode": "preview", "selection": self.selection, "evidence_count": 2})
         self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_pairing_is_exclusive_and_cannot_launch_or_select_a_task(self):
+        base = ["hermes_handoff.py", "/MOCK", "--model", "example", "--connect-app"]
+        for extra in (["--dispatch"], ["--from-notch"], ["--task", "meter"], ["--decision", "store"],
+                      ["--snapshot", SNAP]):
+            with self.subTest(extra=extra), redirect_stderr(StringIO()), \
+                    patch.object(run.sys, "argv", base + extra), \
+                    patch.object(run.sys, "flags", type("Flags", (), {"isolated": True})), \
+                    patch.object(run, "profile") as profile, patch.object(run, "connected") as connected:
+                with self.assertRaises(SystemExit) as stop:
+                    run.main()
+                self.assertEqual(stop.exception.code, 2)
+                profile.assert_not_called()
+                connected.assert_not_called()
+
+    def test_pairing_binds_only_installation_and_script_fingerprints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            support = Path(tmp).resolve()
+            reader = {"args": ["mcp", "--expect-project", PROJECT],
+                      "env": {"INOTCH_SUPPORT": str(support), "INOTCH_BRAIN": str(support / "Brain")}}
+            config = {"infinity_notch": reader}
+            venv = str(support / "venv with space" / "bin" / "python")
+            with patch.dict(run.os.environ, {"INOTCH_PASEO_PASSWORD": "PRIVATE"}), \
+                    patch.object(run.shutil, "which", return_value=sys.executable), \
+                    patch.object(run.sys, "executable", venv):
+                link = run.button_link(PROJECT, config, support, "codex/example", 6767)
+                with self.assertRaises(run.Stop):
+                    run.button_link(PROJECT, dict(config, infinity_paseo={}), support, "codex/example", 6767)
+            self.assertEqual(link["python"], venv)
+            self.assertEqual(link["model"], "example")
+            self.assertEqual(link["root"], str(Path.cwd().resolve()))
+            self.assertEqual(set(link["hashes"]), {"hermes_handoff.py", "paseo-handoff.mjs",
+                                                  "handoff/dispatch.mjs", "handoff/receiver.mjs"})
+            for name, digest in link["hashes"].items():
+                self.assertEqual(digest, hashlib.sha256((Path(link["scripts"]) / name).read_bytes()).hexdigest())
+            run.save_button_link(link)
+            folder = support / "hermes-buttons-v1"
+            saved = folder / (PROJECT + ".json")
+            self.assertEqual(json.loads(saved.read_bytes()), link)
+            self.assertNotIn(b"PRIVATE", saved.read_bytes())
+            if run.os.name != "nt":
+                self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            run.save_button_link(dict(link, port=6768))
+            self.assertEqual(json.loads(saved.read_bytes())["port"], 6768)
+            self.assertEqual(list(folder.iterdir()), [saved])
+            self.assertFalse((support / "paseo-handoffs-v1").exists())
+
+    def test_failed_pairing_preserves_previous_link_and_cleans_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            support = Path(tmp).resolve()
+            link = {"support": str(support), "project": PROJECT, "version": 1}
+            run.save_button_link(link)
+            folder = support / "hermes-buttons-v1"
+            saved = folder / (PROJECT + ".json")
+            with patch.object(run.os, "replace", side_effect=OSError("MOCK")), self.assertRaises(OSError):
+                run.save_button_link(dict(link, version=2))
+            for change in ({"project": "../outside"}, {"model": "x" * 32768}, {"support": "relative"}):
+                with self.assertRaises(run.Stop):
+                    run.save_button_link(dict(link, **change))
+            self.assertEqual(json.loads(saved.read_bytes()), link)
+            self.assertEqual(list(folder.iterdir()), [saved])
 
     def test_notch_request_supplies_only_the_selection(self):
         header = "총괄 Hermes에게 이 작업 한 건의 자동 인계를 요청합니다. brain_prepare_handoff에 다음 인자를 그대로 넣어 검증하세요."

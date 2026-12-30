@@ -5,11 +5,13 @@ edit, model fallback or retry. Only an explicit dispatch can use Codex tokens.
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ KEY = r"[a-z0-9][a-z0-9._-]{0,63}"
 PROJECT = r"p_[0-9a-f]{8}"
 SNAPSHOT = r"s_[0-9a-f]{16}"
 SAFE_ENV = ("PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "PATHEXT", "LANG", "LC_ALL")
+BUTTON_SCRIPTS = ("hermes_handoff.py", "paseo-handoff.mjs", "handoff/dispatch.mjs", "handoff/receiver.mjs")
 
 
 class Stop(Exception):
@@ -219,6 +222,57 @@ def profile(model, port, dispatch):
     return project, config
 
 
+def button_link(project, config, root, model, port):
+    """Record the explicitly selected local installation, never a command or a secret."""
+    require(valid(PROJECT, project) and set(config) == {"infinity_notch"}, "읽기 전용 연결이 필요합니다.")
+    reader = config["infinity_notch"]
+    require(reader["args"] == ["mcp", "--expect-project", project])
+    env = reader["env"]
+    node = shutil.which("node")
+    require(node and Path(node).is_absolute() and Path(sys.executable).is_absolute(),
+            "Node와 Hermes Python의 절대 경로를 확인하세요.")
+    scripts = Path(__file__).resolve().parent
+    hashes = {}
+    for item in BUTTON_SCRIPTS:
+        path = scripts / item
+        require(path.is_file() and path.resolve() == path and path.stat().st_size <= 1_048_576,
+                "인계 스크립트의 경로를 확인하세요.")
+        hashes[item] = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Keep the Python venv entrypoint intact. Resolving that symlink would
+    # launch the system interpreter, which cannot import the Hermes packages.
+    return {"version": 1, "project": project, "root": str(Path.cwd().resolve()),
+            "support": env["INOTCH_SUPPORT"], "brain": env["INOTCH_BRAIN"],
+            "python": sys.executable, "node": str(Path(node).resolve()), "hermesRoot": str(root),
+            "scripts": str(scripts), "hashes": hashes, "model": model.removeprefix("codex/"), "port": port}
+
+
+def save_button_link(link):
+    """Only the app's private support directory may contain a project binding."""
+    support = Path(link["support"])
+    require(support.is_absolute() and support.is_dir() and not support.is_symlink() and
+            valid(PROJECT, link["project"]), "앱의 Support 경로를 확인하세요.")
+    folder = support / "hermes-buttons-v1"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not folder.is_symlink() and
+            (os.name == "nt" or (info.st_uid == os.getuid() and not info.st_mode & 0o077)),
+            "버튼 설정 폴더의 소유자와 권한을 확인하세요.")
+    target = folder / (link["project"] + ".json")
+    require(not target.is_symlink() and (not target.exists() or target.is_file()),
+            "버튼 설정 파일을 확인하세요.")
+    data = json.dumps(link, ensure_ascii=False, sort_keys=True).encode()
+    require(len(data) <= 32768, "버튼 설정이 너무 큽니다.")
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".pair-", delete=False) as out:
+            tmp = Path(out.name)
+            out.write(data)
+        os.replace(tmp, target)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("hermes_root", type=Path, help="trusted Hermes Agent source directory")
@@ -227,12 +281,16 @@ def main():
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--task")
     choice.add_argument("--from-notch", action="store_true", help="read the copied Hermes request from stdin")
+    choice.add_argument("--connect-app", action="store_true",
+                        help="pair this project's Mac button with this installation without launching Codex")
     parser.add_argument("--decision", action="append", default=[])
     parser.add_argument("--snapshot", help="stop if the latest verified snapshot has changed")
     parser.add_argument("--dispatch", action="store_true", help="allow one new Codex session, may consume tokens")
     args = parser.parse_args()
     if not sys.flags.isolated:
         parser.error("use the Hermes Python with -I")
+    if args.connect_app and (args.dispatch or args.decision or args.snapshot is not None):
+        parser.error("--connect-app cannot dispatch or select work")
     pasted = None
     if args.from_notch:
         require(not sys.stdin.isatty() and not args.decision and args.snapshot is None,
@@ -243,6 +301,7 @@ def main():
     require((root / "tools/mcp/manager.py").is_file(), "설치된 Hermes 소스 위치를 확인하세요.")
     project, config = profile(args.model, args.port, args.dispatch)
     require(pasted is None or pasted["project"] == project, "복사한 요청과 현재 프로젝트가 다릅니다.")
+    link = button_link(project, config, root, args.model, args.port) if args.connect_app else None
     # A separate home prevents Hermes from reading/writing normal profiles
     # or persisting tool content. Each MCP process receives only its own config.
     with tempfile.TemporaryDirectory(prefix="notch-coordinator-") as folder:
@@ -256,7 +315,12 @@ def main():
             os.environ[key] = str(home)
         os.environ["HERMES_HOME"] = str(home / ".hermes")
         with connected(config) as call:
-            result = coordinate(call, project, args.task, args.decision, dispatch=args.dispatch, snapshot=args.snapshot)
+            if link is None:
+                result = coordinate(call, project, args.task, args.decision, dispatch=args.dispatch, snapshot=args.snapshot)
+    if link is not None:
+        save_button_link(link)
+        print("Hermes 버튼 연결 완료 · " + project + " · " + link["model"] + " · 모델 세션을 열지 않았습니다.")
+        return 0
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result["mode"] == "preview":
         print("미리보기만 확인했습니다. 새 세션을 열지 않았습니다.", file=sys.stderr)

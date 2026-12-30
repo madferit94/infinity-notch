@@ -323,10 +323,33 @@ extension Delegate {
         try await pressWhenEnabled("allow-paseo-handoff")
         try await wait("paseo enabled explicitly") { home.scope?.paseoHandoffAllowed == true && !model.busy && home.page != nil }
         home.choose(task.id)
-        try require(control("copy-paseo-handoff") == nil) // a dev example can never launch a model
+        try require(control("copy-paseo-handoff") == nil && control("review-codex-handoff") == nil)
+        home.reviewHandoff(decisions: [])
+        try require(home.handoffDraft == nil && !home.sendingHandoff)
         home.copyHandoff(decisions: [], viaPaseo: true, to: board)
         try await wait("mock denied") { home.note.contains("인계할 수 없습니다") }
         try require(board.string(forType: .string) == prompt)
+        // The separate panel action may open a review, but opening and
+        // cancelling must not pair Hermes, launch Codex or write the clipboard.
+        guard let selected = model.cards.first(where: { $0.session.projectRoot == projectRoot })
+        else { throw ContextError.invalid }
+        model.selection = selected.id
+        model.openCodexHandoff()
+        try await wait("manual handoff review") {
+            guard let sheet = w.attachedSheet, home.page != nil, home.root == projectRoot,
+                  let send = sheet.diagnosticControl("send-codex-handoff") else { return false }
+            let button: AnyObject = send
+            return button.isAccessibilityEnabled?() == false
+        }
+        try require(home.handoffDraft?.root == projectRoot && home.handoffDraft?.task == "")
+        guard let cancel = w.attachedSheet?.diagnosticControl("cancel-codex-handoff") else { throw ContextError.invalid }
+        try press(cancel)
+        try await wait("cancel handoff review") { home.handoffDraft == nil && w.attachedSheet == nil }
+        try require(!home.sendingHandoff && board.string(forType: .string) == prompt)
+        for directory in ["hermes-buttons-v1", "paseo-handoffs-v1"] {
+            try require(!FileManager.default.fileExists(atPath: support.appendingPathComponent(directory).path))
+        }
+        print("manualHandoffGate=true")
         home.setRead(false)
         try await wait("handoff revoked") {
             home.scope?.terminalReadAllowed != true && home.scope?.paseoHandoffAllowed != true && !model.busy && home.page != nil

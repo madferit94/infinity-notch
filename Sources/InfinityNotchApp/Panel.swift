@@ -89,6 +89,13 @@ struct PanelView: View {
                             if model.cards.count >= 2 {
                                 Button("건틀렛 확대") { model.gauntletPage = .session }.buttonStyle(.plain).font(.caption)
                             }
+                            Button { model.openCodexHandoff() } label: {
+                                Label("Codex 인계", systemImage: "arrow.up.right.square")
+                            }
+                            .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Color.cyan)
+                            .disabled(model.busy || !model.ready)
+                            .accessibilityIdentifier("panel-codex-handoff")
+                            .help("저장된 할 일을 선택합니다. 확인 화면에서 직접 인계할 때만 새 세션을 엽니다.")
                             Button {
                                 model.showSources(card)
                             } label: {

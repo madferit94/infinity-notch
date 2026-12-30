@@ -139,6 +139,9 @@ struct BrainHomeView: View {
             LinearGradient(colors: [ink,Color(red: 0.076, green: 0.082, blue: 0.088),ink], startPoint: .topLeading, endPoint: .bottomTrailing)
             RadialGradient(colors: [gold.opacity(0.05),.clear], center: .topTrailing, startRadius: 0, endRadius: 460)
         })
+        .sheet(item: $home.handoffDraft) { draft in
+            HandoffSheet(home: home, draft: draft)
+        }
     }
 
     @ViewBuilder private func overview(height: CGFloat) -> some View {
@@ -518,7 +521,9 @@ struct BrainHomeView: View {
                 .disabled(panel.busy || home.localExample == scope.root ||
                           (scope.paseoHandoffAllowed != true && (!scope.canEnablePaseoHandoff || home.policy.paused)))
                 .accessibilityIdentifier("allow-paseo-handoff")
-            Text("Hermes 채팅이나 터미널에서 인계를 요청하면 새 Codex 세션에 선택한 작업과 결정을 보냅니다. 토큰이 소모될 수 있습니다. 이 설정을 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")
+            Text("Quick Snap은 위키에만 저장합니다. 노치의 ‘Codex 인계’에서 선택한 뒤 ‘Hermes로 인계’를 누르면 새 Codex 세션에 작업과 결정을 보냅니다. 토큰이 소모될 수 있습니다.")
+                .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+            Text("앱 버튼은 프로젝트별로 한 번 연결하세요. 저장소의 HERMES-PASEO.md에서 --connect-app 절차를 확인할 수 있습니다. 이 권한은 직접 요청한 Hermes 채팅·터미널 인계에도 적용됩니다. 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")
                 .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
             Divider()
             Text("최근 검증 스냅").font(.headline)
@@ -613,6 +618,13 @@ private struct TaskHandoff: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(receipt.sessionTitle).font(.caption.monospaced()).textSelection(.enabled)
                         } else {
+                            Button { home.reviewHandoff(decisions: keys.sorted()) } label: {
+                                Label("새 Codex에 인계…", systemImage: "arrow.up.right.square")
+                            }
+                            .buttonStyle(.borderedProminent).tint(cyan).foregroundStyle(ink)
+                            .disabled(home.sendingHandoff)
+                            .accessibilityIdentifier("review-codex-handoff")
+                            .help("작업과 모델을 확인한 뒤 Hermes가 Paseo에서 새 Codex 세션을 엽니다.")
                             Button { home.copyHandoff(decisions: keys.sorted(), viaPaseo: true, to: board) } label: {
                                 Label("Hermes 자동 인계 요청 복사", systemImage: "arrow.right.circle")
                             }
