@@ -68,6 +68,26 @@ struct SessionDashboard {
     let ongoing: [Engine.Card]
     let projects: [Project]
 
+    // 프로젝트별 표시 순서를 따라간다. 오래된 상태는 실제 응답 대기로 세지 않는다.
+    struct Attention: Identifiable {
+        let status: SessionStatus
+        let keys: [String]
+        var id: String { status.rawValue }
+
+        func next(after current: String?) -> String? {
+            guard let current, let index = keys.firstIndex(of: current) else { return keys.first }
+            return keys[(index + 1) % keys.count]
+        }
+    }
+
+    var attention: [Attention] {
+        let visible = projects.flatMap(\.cards).filter { !$0.session.unconfirmed }
+        return [SessionStatus.waitingApproval, .waitingInput, .error].compactMap { status in
+            let keys = visible.filter { $0.session.status == status }.map(\.id)
+            return keys.isEmpty ? nil : Attention(status: status, keys: keys)
+        }
+    }
+
     init(_ cards: [Engine.Card]) {
         let ordered = cards.sorted { lhs, rhs in
             let a = lhs.session, b = rhs.session
@@ -102,7 +122,8 @@ struct SessionWing: View {
             ForEach(wing) { card in
                 let s = card.session
                 let title = "\(s.agentType.title) \(s.number) · \(s.displayLabel)" +
-                    (s.contextUsage == nil ? "" : " · " + ContextSample.label(s.contextUsage))
+                    (s.contextUsage == nil ? "" : " · " + ContextSample.label(s.contextUsage) +
+                     (s.contextSource == .codex ? " · 추정" : ""))
                 HStack(spacing: 2) {
                     Image(systemName: s.displaySymbol)
                     Text(String(s.number)).monospacedDigit()
@@ -123,6 +144,59 @@ struct SessionWing: View {
                     .foregroundStyle(.secondary).accessibilityLabel("다른 세션 \(count - visible.count)개")
             }
         }.lineLimit(1).minimumScaleFactor(0.65).frame(width: 58)
+    }
+}
+
+extension PanelModel {
+    func selectSession(_ key: String) {
+        guard !processing, cards.contains(where: { $0.id == key }) else { return }
+        detail = nil
+        selection = key
+        message = ""
+    }
+
+    /// 클릭 시점의 최신 목록을 사용한다. 선택만 바꾸며 저장과 인계는 실행하지 않는다.
+    func nextSession(needing status: SessionStatus) -> String? {
+        guard !processing, let group = dashboard.attention.first(where: { $0.status == status }),
+              let key = group.next(after: current?.id) else { return nil }
+        selectSession(key)
+        return key
+    }
+}
+
+struct SessionShortcuts: View {
+    @ObservedObject var model: PanelModel
+    let scroll: ScrollViewProxy
+
+    var body: some View {
+        let groups = model.dashboard.attention
+        if model.cards.count > 1 && !groups.isEmpty {
+            HStack(spacing: 7) {
+                ForEach(groups) { group in
+                    let status = group.status
+                    Button {
+                        if let key = model.nextSession(needing: status) {
+                            scroll.scrollTo(key, anchor: .center)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: status.symbol)
+                            Text(status.monitorLabel)
+                            Text(String(group.keys.count)).monospacedDigit().fontWeight(.bold)
+                        }
+                        .padding(.horizontal, 8).frame(height: 24)
+                        .background(status.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(status.tint).disabled(model.processing)
+                    .accessibilityIdentifier("next-session-" + group.id)
+                    .accessibilityLabel("\(status.monitorLabel) \(group.keys.count)개")
+                    .accessibilityHint("해당 상태의 다음 세션으로 이동")
+                    .help("다음 " + status.monitorLabel + " 세션 선택")
+                }
+                Spacer(minLength: 0)
+            }.font(.caption.weight(.medium)).lineLimit(1)
+        }
     }
 }
 
@@ -149,9 +223,7 @@ struct ProjectSessions: View {
                     let s = card.session
                     let selected = model.current?.id == card.id
                     Button {
-                        model.detail = nil
-                        model.selection = card.id
-                        model.message = ""
+                        model.selectSession(card.id)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: selected ? "circle.inset.filled" : "circle")
@@ -199,6 +271,7 @@ struct ProjectSessions: View {
                         .accessibilityValue(s.displayLabel)
                         .help(s.projectRoot + " · " + s.sessionId)
                         .accessibilityAddTraits(selected ? .isSelected : [])
+                        .id(card.id)
                 }
             }
         }

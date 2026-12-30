@@ -89,59 +89,67 @@ struct PanelView: View {
                             if model.cards.count >= 2 {
                                 Button("건틀렛 확대") { model.gauntletPage = .session }.buttonStyle(.plain).font(.caption)
                             }
+                            let session = card.session
+                            let readable = model.policy.allowsPanelText(agent: session.agentType, sessionId: session.sessionId,
+                                                                         root: session.projectRoot)
                             Button { model.openCodexHandoff() } label: {
                                 Label("Codex 인계", systemImage: "arrow.up.right.square")
                             }
                             .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Color.cyan)
-                            .disabled(model.busy || !model.ready)
+                            .disabled(model.busy || !model.ready || !readable)
                             .accessibilityIdentifier("panel-codex-handoff")
                             .help("저장된 할 일을 선택합니다. 확인 화면에서 직접 인계할 때만 새 세션을 엽니다.")
                             Button {
                                 model.showSources(card)
                             } label: {
                                 Label("출처·인계 보기", systemImage: "doc.text.magnifyingglass")
-                            }.buttonStyle(.plain).font(.caption).disabled(model.busy)
+                            }.buttonStyle(.plain).font(.caption).disabled(model.busy || !readable)
                         }
                     }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !model.ready && !model.busy { Button("저장소 다시 열기") { model.start() } }
-                            if model.spoolFailures > 0 { Text("처리 보류 \(model.spoolFailures)건 · 원본 스풀 유지, 5초 후 재시도").foregroundStyle(.orange) }
-                            ForEach(model.conflicts) { conflict in
-                                Text("공개 충돌 · " + conflict.path).font(.headline)
-                                Text(conflict.detail).font(.caption)
-                                Button("편집본 보존 후 자동 갱신 재개…") {
-                                    let alert = NSAlert()
-                                    alert.messageText = "편집본을 보존하고 위키를 재생성할까요?"
-                                    alert.informativeText = conflict.path + "\n현재 편집본은 같은 폴더의 .edited- 파일에, 교체 중 발생했던 편집본은 Brain의 .inotch/kept-edits에 보존합니다."
-                                    alert.addButton(withTitle: "취소")
-                                    alert.addButton(withTitle: "보존 후 재생성")
-                                    if alert.runModal() == .alertSecondButtonReturn { model.archive(conflict) }
-                                }.disabled(model.busy)
-                                Button("고정 파일 유지 · 이후 세대에만 저장…") {
-                                    let alert = NSAlert()
-                                    alert.messageText = "이 경로의 자동 갱신을 중지할까요?"
-                                    alert.informativeText = conflict.path + "\n현재 파일을 보존합니다. 이 경로의 새 내용은 스냅 세대에서 확인할 수 있습니다."
-                                    alert.addButton(withTitle: "취소")
-                                    alert.addButton(withTitle: "고정 파일 유지")
-                                    if alert.runModal() == .alertSecondButtonReturn { model.keep(conflict) }
-                                }.disabled(model.busy)
-                            }
-                            if model.cards.isEmpty { Text("관측된 세션이 없습니다.").foregroundStyle(.secondary) }
-                            ProjectSessions(model: model)
-                            if let card = model.current {
-                                Text(String((card.session.lastPrompt ?? "—").prefix(80))).font(.callout).lineLimit(2)
-                                if let visible = model.displayCards.first(where: { $0.id == card.id }) {
-                                    ContextLine(session: visible.session, canSnap: model.wikiEnabled(card))
+                    ScrollViewReader { scroll in
+                        SessionShortcuts(model: model, scroll: scroll)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !model.ready && !model.busy { Button("저장소 다시 열기") { model.start() } }
+                                if model.spoolFailures > 0 { Text("처리 보류 \(model.spoolFailures)건 · 원본 스풀 유지, 5초 후 재시도").foregroundStyle(.orange) }
+                                ForEach(model.conflicts) { conflict in
+                                    Text("공개 충돌 · " + conflict.path).font(.headline)
+                                    Text(conflict.detail).font(.caption)
+                                    Button("편집본 보존 후 자동 갱신 재개…") {
+                                        let alert = NSAlert()
+                                        alert.messageText = "편집본을 보존하고 위키를 재생성할까요?"
+                                        alert.informativeText = conflict.path + "\n현재 편집본은 같은 폴더의 .edited- 파일에, 교체 중 발생했던 편집본은 Brain의 .inotch/kept-edits에 보존합니다."
+                                        alert.addButton(withTitle: "취소")
+                                        alert.addButton(withTitle: "보존 후 재생성")
+                                        if alert.runModal() == .alertSecondButtonReturn { model.archive(conflict) }
+                                    }.disabled(model.busy)
+                                    Button("고정 파일 유지 · 이후 세대에만 저장…") {
+                                        let alert = NSAlert()
+                                        alert.messageText = "이 경로의 자동 갱신을 중지할까요?"
+                                        alert.informativeText = conflict.path + "\n현재 파일을 보존합니다. 이 경로의 새 내용은 스냅 세대에서 확인할 수 있습니다."
+                                        alert.addButton(withTitle: "취소")
+                                        alert.addButton(withTitle: "고정 파일 유지")
+                                        if alert.runModal() == .alertSecondButtonReturn { model.keep(conflict) }
+                                    }.disabled(model.busy)
                                 }
-                                Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
-                            }
-                            if let notice = model.awayNotice {
-                                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityIdentifier("away-notice")
-                            }
-                            if !model.message.isEmpty { Text(model.message).font(.caption).fixedSize(horizontal: false, vertical: true) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                                if model.cards.isEmpty { Text("관측된 세션이 없습니다.").foregroundStyle(.secondary) }
+                                ProjectSessions(model: model)
+                                if let card = model.current {
+                                    if let prompt = card.session.lastPrompt {
+                                        Text(String(prompt.prefix(80))).font(.callout).lineLimit(2)
+                                    }
+                                    if let visible = model.displayCards.first(where: { $0.id == card.id }) {
+                                        ContextLine(session: visible.session, canSnap: model.wikiEnabled(card))
+                                    }
+                                    Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
+                                }
+                                if let notice = model.awayNotice {
+                                    Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityIdentifier("away-notice")
+                                }
+                                if !model.message.isEmpty { Text(model.message).font(.caption).fixedSize(horizontal: false, vertical: true) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     Divider()
                     HStack {

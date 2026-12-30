@@ -71,6 +71,7 @@ def main():
         with ThreadPoolExecutor(max_workers=len(examples)) as pool:
             list(pool.map(deliver, examples))
         assert process.wait(timeout=35) == 0
+    assert "attentionNavigation=true" in (root/"app.log").read_text()
     assert "multiSessionProjectSnap=true" in (root/"app.log").read_text()
     assert "receptionSettings=true" in (root/"app.log").read_text()
     doctor = subprocess.check_output([app/"Contents/MacOS/inotch", "doctor"], env=env, text=True)

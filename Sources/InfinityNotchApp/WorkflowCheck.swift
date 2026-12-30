@@ -353,7 +353,17 @@ extension Delegate {
                     guard !panel.isKeyWindow else { exit(1) }
                     do { try captureAppWindow(panel, name: "sessions-rail.png") } catch { exit(1) }
                     layout(true)
-                    model.selection = dashboard.ongoing.first?.id
+                    model.selection = nil
+                    let input = dashboard.attention.first { $0.status == .waitingInput }?.keys ?? []
+                    guard input.count >= 2, Set(input) == Set(dashboard.ongoing.filter { $0.session.status == .waitingInput }.map(\.id)),
+                          model.nextSession(needing: .waitingApproval) == dashboard.ongoing.first?.id,
+                          model.nextSession(needing: .error) == nil else { exit(1) }
+                    for key in input + [input[0]] {
+                        guard model.nextSession(needing: .waitingInput) == key, model.current?.id == key else { exit(1) }
+                    }
+                    guard model.nextSession(needing: .waitingApproval) == dashboard.ongoing.first?.id,
+                          model.sequence == nil, !panel.isKeyWindow else { exit(1) }
+                    print("attentionNavigation=true")
                     captureVisiblePanel(as: "session-projects.png")
                     model.snapProject(project.id)
                     afterStorage { [self] in
