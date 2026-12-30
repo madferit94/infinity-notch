@@ -4186,6 +4186,15 @@ private struct TwoProjects {
     #expect(page.contains("- [x] `later` 개발용 예시(MOCK) 내가 정한 일 · src:"))
     #expect(page.contains("- [ ] `keep` 개발용 예시(MOCK) 사용자가 쓴 일 · src:"))
     #expect(!page.contains("에이전트가 적음") && !page.contains("바꿔 쓴") && !page.contains("다시 연"))
+
+    // An agent that closes a task by the id the brain tools showed it means that task.
+    let keepId = try #require(try f.store.db.query(
+        "SELECT version_id FROM decision_versions WHERE kind='todo' AND topic_key='keep'").first?.str("version_id"))
+    try agentSays("끝냈습니다\n[완료 \(keepId)]", at: 70, turn: "t7")
+    #expect(try f.save().status == .verified)
+    let after = try f.store.db.query("SELECT topic_key, status FROM decision_versions WHERE kind='todo' ORDER BY topic_key")
+    #expect(after.map { $0.str("topic_key") } == ["keep", "later"])
+    #expect(after.first?.str("status") == DecisionVersion.Status.doneClaimed.rawValue)
 }
 
 @Test func theHandoffStaysShortWhenTheRecordGrowsLong() throws {

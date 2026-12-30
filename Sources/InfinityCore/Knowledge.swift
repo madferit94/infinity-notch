@@ -260,7 +260,12 @@ public enum DecisionResolver {
 
         // Todos
         let todos = candidates.filter { ($0.kind == .todo || $0.kind == .todoDone) && $0.topicKey != nil }
-        for (key, group) in Dictionary(grouping: todos, by: { $0.topicKey! }).sorted(by: { $0.key < $1.key }) {
+        // The brain tools show each task with its id. An agent reporting back sometimes closes the
+        // task by that id (`[완료 t_…]`) instead of its key; that is the same task, not a new one named after the id.
+        func taskId(_ key: String) -> String { "t_" + String(Hashing.sha256Hex("\(projectId)|todo|\(key)").prefix(20)) }
+        var keyOfId: [String: String] = [:]
+        for key in Set(todos.compactMap(\.topicKey)) { keyOfId[taskId(key)] = key }
+        for (key, group) in Dictionary(grouping: todos, by: { keyOfId[$0.topicKey!] ?? $0.topicKey! }).sorted(by: { $0.key < $1.key }) {
             let sorted = group.sorted { $0.timestamp < $1.timestamp }
             // The task as the person wrote it stands. An agent writing the same key later neither rewords it nor
             // reopens it after the person closed it; an agent's line defines only a task the person never wrote.
@@ -275,7 +280,7 @@ public enum DecisionResolver {
             if !closing.isEmpty {
                 status = closing.contains { $0.verification == .userStated } ? .done : .doneClaimed
             }
-            let vid = "t_" + String(Hashing.sha256Hex("\(projectId)|todo|\(key)").prefix(20))
+            let vid = taskId(key)
             // An agent may write a task down, and it helps the next session, but it is that agent's word for what
             // is left, not the person's. The task says so until the person writes it themselves.
             let agentWrote = def.kind == .todo && !personal(def)
