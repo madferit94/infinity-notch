@@ -91,8 +91,8 @@ public extension EraseResult {
 
 public enum EraseError: Error, Equatable {
     case unknownProject
-    /// Another project's snapshot is still being published (its root path). Resolve that first, as for a snap.
-    case waiting(String)
+    /// 다른 프로젝트의 공개가 끝나야 한다. 권한이 적용되는 앱에서는 그 경로를 반환하지 않는다.
+    case waiting(String?)
 }
 
 /// Removing one project's knowledge from the Brain (USER_BRIEF §18 "삭제 기능").
@@ -123,7 +123,9 @@ public extension SnapCoordinator {
                 WHERE n.status IN ('committed','needs_attention') AND n.project_id != ? ORDER BY n.rowid
                 """, [.text(projectId)]) {
                 guard let pending = row.str("snap_id"), let root = row.str("root_path") else { throw CocoaError(.fileReadCorruptFile) }
-                if (try? publishAndVerify(snapId: pending).status) != .verified { throw EraseError.waiting(root) }
+                if (try? publishAndVerify(snapId: pending).status) != .verified {
+                    throw EraseError.waiting(publicationPolicyReader == nil ? root : nil)
+                }
             }
             let plan = try self.plan(projectId)
             let at = now()

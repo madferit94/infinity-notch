@@ -132,3 +132,42 @@ func revokedConflictResolutionDoesNotChangeTheUserFileOrJournal(archive: Bool) t
     #expect(try lab.store.db.query("SELECT path FROM edit_repairs").isEmpty)
     #expect(try coordinator.publicationConflicts() == [conflict])
 }
+
+@Test(arguments: [false, true])
+func aDifferentProjectWaitsWithoutLearningTheRevokedProjectPath(afterFirstFile: Bool) throws {
+    let lab = try PublicationLab()
+    try lab.send()
+    let other = Policy.Project(root: lab.brain.appendingPathComponent("MOCK-other").path)
+    let otherID = ProjectIdentity.projectId(root: other.root)
+    try lab.store.insert(CommonEvent(agentType: .codex, sessionId: "MOCK-other", projectId: otherID,
+        projectRoot: other.root, eventType: .promptSubmitted, origin: .devMock, sourceName: "MOCK",
+        payload: ["text": "MOCK-SECOND"], verification: .userStated))
+    let coordinator = SnapCoordinator(store: lab.store, brain: lab.brain)
+    coordinator.disposeErased = ErasedFiles.move(into: lab.brain.appendingPathComponent("MOCK-trash"))
+    var full = lab.full
+    full.projects.append(other)
+    var active = full
+    coordinator.publicationPolicyReader = { active }
+    coordinator.hooks.fault = { point in
+        if point == (afterFirstFile ? .betweenPublishFiles : .afterCommitBeforePublish) {
+            active = Policy(projects: [other])
+        }
+    }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    coordinator.hooks = SnapHooks()
+    try coordinator.recover()
+    let result = try coordinator.snap(projectId: otherID)
+    #expect(result.status == .waiting && result.waitingForProject == nil)
+    #expect(throws: EraseError.waiting(nil)) { try coordinator.erase(projectId: otherID) }
+    #expect(try lab.store.sessions().first { $0.projectId == otherID }?.unsnappedCount == 1)
+    #expect(FileManager.default.fileExists(atPath: lab.page.path) == afterFirstFile)
+    #expect(!FileManager.default.fileExists(atPath: lab.brain.appendingPathComponent("handoffs/mock-journal/latest.md").path))
+    active = full
+    try coordinator.recover()
+    #expect(try coordinator.snap(projectId: otherID).status == .verified)
+    let a = try String(contentsOf: lab.page, encoding: .utf8)
+    let b = try String(contentsOf: lab.brain.appendingPathComponent("wiki/projects/mock-other.md"), encoding: .utf8)
+    #expect(a.contains("MOCK-PRIVATE") && !a.contains("MOCK-SECOND"))
+    #expect(b.contains("MOCK-SECOND") && !b.contains("MOCK-PRIVATE"))
+    #expect(try lab.store.db.query("SELECT snap_id FROM snapshots WHERE status='verified'").count == 2)
+}

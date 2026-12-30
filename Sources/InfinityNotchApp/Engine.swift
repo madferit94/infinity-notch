@@ -816,9 +816,9 @@ final class PanelModel: ObservableObject {
                 }
             } catch EraseError.unknownProject {
                 (status, text) = (SnapStatus.noop.rawValue, Self.nothingToErase)
-            } catch EraseError.waiting(let other) {
+            } catch EraseError.waiting {
                 (status, text) = (SnapStatus.waiting.rawValue,
-                                  "지우지 않았습니다 · \(URL(fileURLWithPath: other).lastPathComponent) 프로젝트의 공개 보류를 먼저 해결한 뒤 다시 시도하세요.")
+                                  "지우지 않았습니다 · 다른 프로젝트의 공개 보류를 먼저 해결한 뒤 다시 시도하세요.")
             } catch {
                 text = "지우지 못했습니다 · \(error.localizedDescription)"
             }
@@ -899,9 +899,7 @@ final class PanelModel: ObservableObject {
                 case .noop: summary = "새로운 내용 없음"
                 case .waiting:
                     let requested = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent
-                    let ownerRoot = result.waitingForProject ?? ""
-                    let owner = URL(fileURLWithPath: ownerRoot).lastPathComponent
-                    summary = "\(requested) 저장 대기 · 노치 패널에서 \(owner == requested ? ownerRoot : owner)의 공개 보류를 확인한 뒤 다시 스냅하세요."
+                    summary = "\(requested) 저장 대기 · 다른 프로젝트의 공개 보류를 확인한 뒤 다시 스냅하세요."
                 case .needsAttention:
                     summary = result.conflicts.isEmpty ? "저장 검증 기록을 확인하세요." : "공개 보류 · " + result.conflicts.joined(separator: ", ")
                 default: summary = "저장 실패 · " + (result.error ?? "원장을 확인하세요.")

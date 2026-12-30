@@ -251,7 +251,9 @@ public final class SnapCoordinator {
                 let result = try publishAndVerify(snapId: pending, policy: policy)
                 if result.status != .verified { return result }
             } else if !ranges.isEmpty, (try? publishAndVerify(snapId: pending, policy: policy).status) != .verified {
-                return SnapResult(status: .waiting, waitingForProject: root)
+                // 다른 프로젝트의 터미널과 노치에 보류 중인 프로젝트의 경로를 전달하지 않는다.
+                let unscoped = policy == nil && publicationPolicyReader == nil
+                return SnapResult(status: .waiting, waitingForProject: unscoped ? root : nil)
             }
         }
         guard !ranges.isEmpty else { return SnapResult(status: .noop) }
