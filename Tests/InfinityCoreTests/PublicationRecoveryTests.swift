@@ -133,41 +133,255 @@ func revokedConflictResolutionDoesNotChangeTheUserFileOrJournal(archive: Bool) t
     #expect(try coordinator.publicationConflicts() == [conflict])
 }
 
+/// A의 공개가 권한 철회로 보류된 동안 B는 저장하고 지울 수 있어야 한다. 그동안 공용 색인·로그에 A의 새 세대가
+/// 나타나지 않고, A가 나중에 복구돼도 B가 공용 문서에서 사라지지 않는다.
+private struct TwoProjects {
+    let lab: PublicationLab
+    let other: Policy.Project
+    let otherID: String
+    let coordinator: SnapCoordinator
+    let full: Policy
+    var index: URL { lab.brain.appendingPathComponent("wiki/index.md") }
+    var log: URL { lab.brain.appendingPathComponent("wiki/log.md") }
+    var otherPage: URL { lab.brain.appendingPathComponent("wiki/projects/mock-other.md") }
+
+    init() throws {
+        lab = try PublicationLab()
+        other = Policy.Project(root: lab.brain.appendingPathComponent("MOCK-other").path)
+        otherID = ProjectIdentity.projectId(root: other.root)
+        coordinator = SnapCoordinator(store: lab.store, brain: lab.brain)
+        coordinator.disposeErased = ErasedFiles.move(into: lab.brain.appendingPathComponent("MOCK-trash"))
+        var both = lab.full
+        both.projects.append(other)
+        full = both
+    }
+
+    func sendOther(_ label: String, session: String = "MOCK-other") throws {
+        try lab.store.insert(CommonEvent(agentType: .codex, sessionId: session, projectId: otherID,
+            projectRoot: other.root, eventType: .promptSubmitted, origin: .devMock, sourceName: "MOCK",
+            payload: ["text": label], verification: .userStated))
+    }
+
+    func text(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
+    func verified() throws -> Int { try lab.store.db.query("SELECT snap_id FROM snapshots WHERE status='verified'").count }
+}
+
 @Test(arguments: [false, true])
-func aDifferentProjectWaitsWithoutLearningTheRevokedProjectPath(afterFirstFile: Bool) throws {
-    let lab = try PublicationLab()
+func aDifferentProjectSavesWhileARevokedProjectIsHeld(afterFirstFile: Bool) throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
     try lab.send()
-    let other = Policy.Project(root: lab.brain.appendingPathComponent("MOCK-other").path)
-    let otherID = ProjectIdentity.projectId(root: other.root)
-    try lab.store.insert(CommonEvent(agentType: .codex, sessionId: "MOCK-other", projectId: otherID,
-        projectRoot: other.root, eventType: .promptSubmitted, origin: .devMock, sourceName: "MOCK",
-        payload: ["text": "MOCK-SECOND"], verification: .userStated))
-    let coordinator = SnapCoordinator(store: lab.store, brain: lab.brain)
-    coordinator.disposeErased = ErasedFiles.move(into: lab.brain.appendingPathComponent("MOCK-trash"))
-    var full = lab.full
-    full.projects.append(other)
-    var active = full
+    try two.sendOther("MOCK-SECOND")
+    var active = two.full
     coordinator.publicationPolicyReader = { active }
     coordinator.hooks.fault = { point in
         if point == (afterFirstFile ? .betweenPublishFiles : .afterCommitBeforePublish) {
-            active = Policy(projects: [other])
+            active = Policy(projects: [two.other])
         }
     }
     #expect(try coordinator.snap(projectId: lab.project).status == .failed)
     coordinator.hooks = SnapHooks()
     try coordinator.recover()
-    let result = try coordinator.snap(projectId: otherID)
-    #expect(result.status == .waiting && result.waitingForProject == nil)
-    #expect(throws: EraseError.waiting(nil)) { try coordinator.erase(projectId: otherID) }
-    #expect(try lab.store.sessions().first { $0.projectId == otherID }?.unsnappedCount == 1)
-    #expect(FileManager.default.fileExists(atPath: lab.page.path) == afterFirstFile)
+    let heldPage = afterFirstFile ? try Data(contentsOf: lab.page) : nil
+
+    // B는 A의 권한이 돌아오기를 기다리지 않는다. 응답과 공용 문서에 A의 경로나 새 세대가 없다.
+    let result = try coordinator.snap(projectId: two.otherID)
+    #expect(result.status == .verified && result.waitingForProject == nil && result.conflicts.isEmpty)
+    #expect(try lab.store.sessions().first { $0.projectId == two.otherID }?.unsnappedCount == 0)
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 1)
+    #expect(try two.text(two.otherPage).contains("MOCK-SECOND"))
+    for page in [two.index, two.log] {
+        let shared = try two.text(page)
+        #expect(shared.contains("mock-other") && !shared.contains("mock-journal") && !shared.contains("MOCK-journal"))
+    }
+    // A의 보류 상태와 이미 나간 파일은 그대로다. 새 본문은 더 나가지 않았다.
+    #expect((try? Data(contentsOf: lab.page)) == heldPage)
     #expect(!FileManager.default.fileExists(atPath: lab.brain.appendingPathComponent("handoffs/mock-journal/latest.md").path))
-    active = full
     try coordinator.recover()
-    #expect(try coordinator.snap(projectId: otherID).status == .verified)
-    let a = try String(contentsOf: lab.page, encoding: .utf8)
-    let b = try String(contentsOf: lab.brain.appendingPathComponent("wiki/projects/mock-other.md"), encoding: .utf8)
-    #expect(a.contains("MOCK-PRIVATE") && !a.contains("MOCK-SECOND"))
-    #expect(b.contains("MOCK-SECOND") && !b.contains("MOCK-PRIVATE"))
-    #expect(try lab.store.db.query("SELECT snap_id FROM snapshots WHERE status='verified'").count == 2)
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 1 && two.verified() == 1)
+
+    // 보류 중에도 B는 계속 저장된다.
+    try two.sendOther("MOCK-THIRD", session: "MOCK-other-2")
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+
+    // A의 권한이 돌아오면 원래 세대가 한 번만 공개되고, 공용 문서에는 두 프로젝트가 모두 남는다.
+    active = two.full
+    try coordinator.recover()
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 0 && two.verified() == 3)
+    let a = try two.text(lab.page), b = try two.text(two.otherPage)
+    #expect(a.contains("MOCK-PRIVATE") && !a.contains("MOCK-SECOND") && !a.contains("MOCK-THIRD"))
+    #expect(b.contains("MOCK-SECOND") && b.contains("MOCK-THIRD") && !b.contains("MOCK-PRIVATE"))
+    let index = try two.text(two.index), log = try two.text(two.log)
+    #expect(index.contains("(projects/mock-journal.md)") && index.contains("(projects/mock-other.md)"))
+    #expect(log.components(separatedBy: "snap | mock-other |").count == 3)
+    #expect(log.components(separatedBy: "snap | mock-journal |").count == 2)
+    #expect(try coordinator.publicationConflicts().isEmpty)
+    // 그 뒤의 저장도 평소와 같다.
+    try lab.send("MOCK-LATER", sessionId: "MOCK-later")
+    #expect(try coordinator.snap(projectId: lab.project).status == .verified)
+    #expect(try two.text(two.index).contains("(projects/mock-other.md)"))
+    #expect(try lab.store.db.query("SELECT path FROM publications WHERE state != 'done'").isEmpty)
+}
+
+@Test func erasingADifferentProjectDoesNotWaitForTheRevokedOneAndSurvivesItsRecovery() throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    // A는 이미 한 번 공개됐고, 두 번째 세대가 보류된다.
+    try lab.send("MOCK-FIRST")
+    var active = two.full
+    coordinator.publicationPolicyReader = { active }
+    #expect(try coordinator.snap(projectId: lab.project).status == .verified)
+    try two.sendOther("MOCK-SECOND")
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+    try lab.send("MOCK-PRIVATE", sessionId: "MOCK-next")
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = Policy(projects: [two.other]) } }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    coordinator.hooks = SnapHooks()
+    let before = try Data(contentsOf: lab.page)
+
+    // B의 삭제는 A의 권한을 기다리지 않는다. 이미 공개된 A의 줄은 남고 보류된 세대의 줄은 없다.
+    let erased = try coordinator.erase(projectId: two.otherID)
+    #expect(erased.leftovers.isEmpty && !FileManager.default.fileExists(atPath: two.otherPage.path))
+    var index = try two.text(two.index), log = try two.text(two.log)
+    #expect(index.contains("(projects/mock-journal.md)") && !index.contains("mock-other"))
+    #expect(log.components(separatedBy: "snap | mock-journal |").count == 2 && log.contains("erase |") && !log.contains("mock-other"))
+    #expect(try Data(contentsOf: lab.page) == before && coordinator.heldSnapshots(projectId: lab.project) == 1)
+
+    // A가 복구돼도 지운 B가 색인·로그에 되살아나지 않는다(보류된 세대의 낡은 사본에는 B가 있다).
+    active = two.full
+    try coordinator.recover()
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 0)
+    #expect(try two.text(lab.page).contains("MOCK-PRIVATE"))
+    index = try two.text(two.index); log = try two.text(two.log)
+    #expect(index.contains("(projects/mock-journal.md)") && !index.contains("mock-other"))
+    #expect(log.components(separatedBy: "snap | mock-journal |").count == 3 && log.contains("erase |") && !log.contains("mock-other"))
+    #expect(try lab.store.db.query("SELECT path FROM publications WHERE state != 'done'").isEmpty)
+}
+
+@Test func anEditedSharedPageIsKeptWhenADifferentProjectSavesPastAHeldOne() throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    var active = two.full
+    coordinator.publicationPolicyReader = { active }
+    try two.sendOther("MOCK-SECOND")
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+    try lab.send()
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = Policy(projects: [two.other]) } }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    coordinator.hooks = SnapHooks()
+    // 사용자가 색인을 직접 고쳤다. B의 저장은 그 파일을 덮어쓰지 않고 충돌로 알린다.
+    let edited = Data("MOCK-EXTERNAL-INDEX".utf8)
+    try edited.write(to: two.index)
+    try two.sendOther("MOCK-THIRD", session: "MOCK-other-2")
+    let save = try coordinator.snap(projectId: two.otherID)
+    #expect(save.status == .needsAttention && save.conflicts.contains { $0.hasPrefix("wiki/index.md") })
+    #expect(try Data(contentsOf: two.index) == edited)
+    #expect(try two.text(two.otherPage).contains("MOCK-THIRD"))
+    #expect(try !two.text(two.log).contains("mock-journal"))
+}
+
+/// 보류된 세대가 복구되면서 공용 문서를 새로 바꿔 놓은 직후(기록 전)에 앱이 꺼져도, 다시 켠 뒤 한 번만 공개되고
+/// 그 뒤의 저장이 "외부 편집"으로 잘못 막히지 않는다.
+@Test(arguments: ["wiki/index.md", "wiki/log.md"])
+func aCrashWhileTheRecoveredGenerationRefreshesASharedPageIsNotMistakenForAnEdit(page: String) throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    try lab.send()
+    try two.sendOther("MOCK-SECOND")
+    var active = two.full
+    coordinator.publicationPolicyReader = { active }
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = Policy(projects: [two.other]) } }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    coordinator.hooks = SnapHooks()
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+
+    active = two.full
+    var swapped = false
+    coordinator.hooks.beforeSwap = { if $0.path.hasSuffix(page) { swapped = true } }
+    coordinator.hooks.fault = { if $0 == .afterPublishRenameBeforeRecord, swapped { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try coordinator.recover() }
+    #expect(swapped)
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 1)
+
+    let restarted = SnapCoordinator(store: lab.store, brain: lab.brain)
+    restarted.publicationPolicyReader = { active }
+    try restarted.recover()
+    #expect(try restarted.heldSnapshots(projectId: lab.project) == 0 && two.verified() == 2)
+    #expect(try restarted.publicationConflicts().isEmpty)
+    let index = try two.text(two.index), log = try two.text(two.log)
+    #expect(index.contains("(projects/mock-journal.md)") && index.contains("(projects/mock-other.md)"))
+    #expect(log.components(separatedBy: "snap | mock-other |").count == 2)
+    #expect(log.components(separatedBy: "snap | mock-journal |").count == 2)
+    // 기록이 실제 파일과 같아야 다음 저장이 충돌 없이 끝난다.
+    for path in ["wiki/index.md", "wiki/log.md"] {
+        let row = try #require(lab.store.db.query("SELECT published_sha, state FROM publications WHERE path = ?", [.text(path)]).first)
+        let file = try Data(contentsOf: lab.brain.appendingPathComponent(path))
+        #expect(row.str("state") == "done" && row.str("published_sha") == Hashing.sha256Hex(file))
+    }
+    try two.sendOther("MOCK-THIRD", session: "MOCK-other-2")
+    let next = try restarted.snap(projectId: two.otherID)
+    #expect(next.status == .verified && next.conflicts.isEmpty)
+    try lab.send("MOCK-LATER", sessionId: "MOCK-later")
+    #expect(try restarted.snap(projectId: lab.project).status == .verified)
+}
+
+/// 보류된 프로젝트가 둘이어도 세 번째 프로젝트는 저장하고, 권한이 돌아오는 순서와 상관없이 셋 다 공용 문서에 남는다.
+/// 한 번도 공개된 적 없는 보류 프로젝트의 이름·경로·본문은 그동안 만들어진 다른 프로젝트의 어떤 파일에도 없다.
+@Test(arguments: [false, true])
+func twoRevokedProjectsRecoverInEitherOrderWithoutLosingAnyone(thirdFirst: Bool) throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    let third = Policy.Project(root: lab.brain.appendingPathComponent("MOCK-third").path)
+    let thirdID = ProjectIdentity.projectId(root: third.root)
+    var everyone = two.full
+    everyone.projects.append(third)
+    var active = everyone
+    coordinator.publicationPolicyReader = { active }
+    let onlyOther = Policy(projects: [two.other])
+
+    try lab.send("MOCK-PRIVATE-A")
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = onlyOther } }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    try lab.store.insert(CommonEvent(agentType: .codex, sessionId: "MOCK-third", projectId: thirdID,
+        projectRoot: third.root, eventType: .promptSubmitted, origin: .devMock, sourceName: "MOCK",
+        payload: ["text": "MOCK-PRIVATE-C"], verification: .userStated))
+    active = everyone
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = onlyOther } }
+    // 세 번째 프로젝트의 저장도 A의 보류를 지나쳐 가다가 자신의 권한 철회로 보류된다.
+    active = Policy(projects: [two.other, third])
+    #expect(try coordinator.snap(projectId: thirdID).status == .failed)
+    coordinator.hooks = SnapHooks()
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 1 && coordinator.heldSnapshots(projectId: thirdID) == 1)
+
+    try two.sendOther("MOCK-SECOND")
+    let saved = try coordinator.snap(projectId: two.otherID)
+    #expect(saved.status == .verified && saved.waitingForProject == nil)
+    let generation = try #require(saved.genDir)
+    let made = try #require(FileManager.default.enumerator(at: generation, includingPropertiesForKeys: nil))
+    var files = [two.index, two.log, two.otherPage]
+    for case let url as URL in made where !url.hasDirectoryPath { files.append(url) }
+    for url in files {
+        let body = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        for hidden in ["MOCK-journal", "mock-journal", "MOCK-third", "mock-third", "MOCK-PRIVATE-A", "MOCK-PRIVATE-C"] {
+            #expect(!body.contains(hidden), "\(url.lastPathComponent)에 보류된 프로젝트의 \(hidden)")
+        }
+    }
+
+    active = Policy(projects: [two.other, thirdFirst ? third : .init(root: lab.root)])
+    try coordinator.recover()
+    #expect(try two.verified() == 2)
+    #expect(try coordinator.heldSnapshots(projectId: thirdFirst ? lab.project : thirdID) == 1)
+    var index = try two.text(two.index)
+    #expect(index.contains("(projects/mock-other.md)") && index.contains(thirdFirst ? "mock-third" : "mock-journal")
+            && !index.contains(thirdFirst ? "mock-journal" : "mock-third"))
+    active = everyone
+    try coordinator.recover()
+    #expect(try two.verified() == 3 && coordinator.publicationConflicts().isEmpty)
+    index = try two.text(two.index)
+    let log = try two.text(two.log)
+    for slug in ["mock-journal", "mock-other", "mock-third"] {
+        #expect(index.contains("(projects/\(slug).md)"))
+        #expect(log.components(separatedBy: "snap | \(slug) |").count == 2)
+    }
+    #expect(try lab.store.db.query("SELECT path FROM publications WHERE state != 'done'").isEmpty)
 }

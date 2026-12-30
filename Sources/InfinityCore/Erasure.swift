@@ -123,7 +123,14 @@ public extension SnapCoordinator {
                 WHERE n.status IN ('committed','needs_attention') AND n.project_id != ? ORDER BY n.rowid
                 """, [.text(projectId)]) {
                 guard let pending = row.str("snap_id"), let root = row.str("root_path") else { throw CocoaError(.fileReadCorruptFile) }
-                if (try? publishAndVerify(snapId: pending).status) != .verified {
+                let status: SnapStatus?
+                do { status = try publishAndVerify(snapId: pending).status }
+                catch ContextError.denied {
+                    // 권한 때문에 보류된 세대는 공용 문서에 들어가지 않으며 공개될 때 스스로 다시 추가한다.
+                    // 이 프로젝트의 삭제를 그 권한이 돌아올 때까지 묶어 두지 않는다.
+                    continue
+                } catch { status = nil }
+                if status != .verified {
                     throw EraseError.waiting(publicationPolicyReader == nil ? root : nil)
                 }
             }
@@ -345,13 +352,16 @@ extension SnapCoordinator {
     /// The brain-wide pages (index, log) as the ledger describes them, plus a snapshot that is being prepared.
     func sharedPages(generation: String,
                      adding new: (slug: String, root: String, createdAt: Date, snapId: String, hasMock: Bool)? = nil) throws -> (index: Data, log: Data) {
-        var projects = try store.projectSlugs().map { (slug: $0.slug, root: $0.root) }
-        if let new, !projects.contains(where: { $0.slug == new.slug }) { projects.append((new.slug, new.root)) }
+        // 다른 세대가 아직 공개를 마치지 못했다면(권한 철회로 보류 등) 그 세대와, 그것밖에 없는 프로젝트는
+        // 이 색인·로그에 넣지 않는다. 그 세대는 공개될 때 원장에서 공용 문서를 다시 만들어 자신을 추가한다.
         var entries = try store.db.query("""
             SELECT s.created_at, s.snap_id, p.slug, s.counts_json FROM snapshots s JOIN projects p ON p.project_id = s.project_id
-            WHERE p.slug IS NOT NULL
-            """).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
+            WHERE p.slug IS NOT NULL AND (s.status NOT IN ('committed','needs_attention') OR s.snap_id = ?)
+            """, [.text(generation)]).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
                         hasMock: $0.str("counts_json")?.contains("\"mock\":true") ?? false) }
+        let listed = Set(entries.map(\.slug))
+        var projects = try store.projectSlugs().filter { listed.contains($0.slug) }.map { (slug: $0.slug, root: $0.root) }
+        if let new, !projects.contains(where: { $0.slug == new.slug }) { projects.append((new.slug, new.root)) }
         if let new { entries.append((new.createdAt, new.slug, new.snapId, new.hasMock)) }
         let erasures = try store.db.query("SELECT erased_at, snapshots, events FROM erasures").map {
             (ts: ISOTime.date($0.str("erased_at")!) ?? .distantPast, snapshots: Int($0.int("snapshots") ?? 0), events: Int($0.int("events") ?? 0))
