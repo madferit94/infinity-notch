@@ -81,7 +81,7 @@ private struct MeterFixture {
     // A live session never gets a parting value, and an ended one never gets a live gauge.
     #expect(meter.partingReading(for: ended, now: f.now) == nil)
     meter.invalidate(event(.sessionEnded, after: 5))
-    #expect(meter.isEmpty && meter.percent(for: f.session, now: f.now) == nil)
+    #expect(!meter.isEmpty && meter.percent(for: f.session, now: f.now) == nil)
     #expect(meter.percent(for: ended, now: f.now.addingTimeInterval(25)) == nil)
     #expect(meter.partingReading(for: f.session, now: f.now.addingTimeInterval(25)) == nil)
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(25))?.percent == 90)
@@ -89,6 +89,9 @@ private struct MeterFixture {
     other.sessionId = "other"
     #expect(meter.partingReading(for: other, now: f.now.addingTimeInterval(25)) == nil)
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(ContextMeter.partingLifetime)) == nil)
+    // A second ending (a hook delivered twice) does not erase it.
+    meter.invalidate(event(.sessionEnded, after: 6))
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(25))?.percent == 90 && !meter.isEmpty)
     // The same session starting again drops it.
     meter.invalidate(event(.sessionStarted, after: 30))
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(31)) == nil)
@@ -125,6 +128,9 @@ private struct MeterFixture {
     let loaded = MeterReceipts.load(from: support)
     #expect(loaded == receipts)
     #expect(loaded.lines(now: f.now.addingTimeInterval(31)) == ["Claude 상태 줄 · 30초 전 · 수치 있음"])
+    // Another session of the same source without a number does not flip a fresh "has a number".
+    #expect(!receipts.note([try #require(f.claude("null", after: 60))]))
+    #expect(receipts.lines(now: f.now.addingTimeInterval(61)).first?.hasSuffix("수치 있음") == true)
     #expect(receipts.note([try #require(f.claude("null", after: 200))]))
     #expect(receipts.lines(now: f.now.addingTimeInterval(500)) == ["Claude 상태 줄 · 5분 전 · 수치 없음(Unknown)"])
 }

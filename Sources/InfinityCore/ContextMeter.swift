@@ -151,10 +151,15 @@ public struct MeterReceipts: Codable, Equatable, Sendable {
     public mutating func note(_ samples: [ContextSample]) -> Bool {
         var noticed = false
         for sample in samples {
-            let entry = Entry(at: sample.measuredAt, measured: sample.percent != nil)
+            var entry = Entry(at: sample.measuredAt, measured: sample.percent != nil)
             let old = sources[sample.source.rawValue]
             if let old, old.at > entry.at { continue }
-            if old?.measured != entry.measured { noticed = true }
+            // Several sessions share one source. One of them without a number must not
+            // flip the line back and forth: a number seen in the last two minutes stands.
+            if let old, old.measured, !entry.measured, entry.at.timeIntervalSince(old.at) < ContextSample.lifetime {
+                entry = Entry(at: old.at, measured: true)
+            }
+            if old == nil || old?.measured != entry.measured { noticed = true }
             sources[sample.source.rawValue] = entry
         }
         return noticed
@@ -196,7 +201,7 @@ public struct ContextMeter {
     /// The end-of-session save runs after the quiet moment, so the value outlives it by a little.
     public static let partingLifetime: TimeInterval = 300
     public init() {}
-    public var isEmpty: Bool { latest.isEmpty }
+    public var isEmpty: Bool { latest.isEmpty && parting.isEmpty }
     @discardableResult
     public mutating func receive(_ samples: [ContextSample], now: Date, paseoEnabled: Bool = false) -> Bool {
         var changed = false
@@ -237,11 +242,14 @@ public struct ContextMeter {
         switch event.eventType {
         case .promptSubmitted, .sessionStarted, .compactStarted, .compactCompleted, .sessionEnded, .sessionDisconnected:
             let key = ContextSample.key(root: event.projectRoot, agent: event.agentType, session: event.sessionId)
-            parting[key] = nil
+            // A repeated or late ending must not erase the value the first ending kept.
+            if event.eventType != .sessionEnded, let kept = parting[key], kept.measuredAt <= event.timestamp {
+                parting[key] = nil
+            }
             if let sample = latest[key], sample.measuredAt <= event.timestamp {
                 latest[key] = nil
                 if event.eventType == .sessionEnded, sample.percent != nil, sample.fresh(at: event.timestamp),
-                   parting.count < 64 {
+                   parting.count < 64 || parting[key] != nil {
                     parting[key] = sample
                 }
             }

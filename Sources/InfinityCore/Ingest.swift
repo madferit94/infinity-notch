@@ -474,7 +474,8 @@ public struct Spool {
         pending().contains { url in
             guard let written = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             else { return false }
-            return now.timeIntervalSince(written) < seconds
+            // A date in the future is a wrong clock, not a new arrival.
+            return (0..<seconds).contains(now.timeIntervalSince(written))
         }
     }
 

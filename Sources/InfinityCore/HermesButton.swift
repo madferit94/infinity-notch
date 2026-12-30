@@ -44,6 +44,20 @@ public enum HermesButton {
                 + ["--model", model, "--port", String(port), "--from-notch", "--dispatch"]
         }
 
+        /// The pairing script records the folder as the shell resolves it (/private/tmp/x),
+        /// the app as Foundation does (/tmp/x). Both must be the one registered folder.
+        static func sameFolder(_ a: String, _ b: String) -> Bool {
+            guard a.hasPrefix("/"), b.hasPrefix("/") else { return false }
+            func real(_ path: String) -> String? {
+                guard let resolved = realpath(path, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+            if a == b { return true }
+            guard let left = real(a), let right = real(b) else { return false }
+            return left == right
+        }
+
         static let files = ["hermes_handoff.py", "paseo-handoff.mjs", "handoff/dispatch.mjs", "handoff/receiver.mjs"]
 
         public static func load(paths: RuntimePaths, root: String) throws -> Self {
@@ -62,7 +76,7 @@ public enum HermesButton {
                   info.st_mode & 0o077 == 0, info.st_nlink == 1, (1...32768).contains(info.st_size),
                   let data = try handle.read(upToCount: 32769), data.count == Int(info.st_size),
                   let link = try? JSONDecoder().decode(Self.self, from: data),
-                  link.version == 1, link.project == project, link.root == root,
+                  link.version == 1, link.project == project, Self.sameFolder(link.root, root),
                   link.support == paths.support.path, link.brain == paths.brain.path,
                   (1...65535).contains(link.port),
                   link.model.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"#, options: .regularExpression)

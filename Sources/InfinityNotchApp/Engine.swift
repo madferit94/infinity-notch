@@ -564,7 +564,9 @@ final class PanelModel: ObservableObject {
                     } else {
                         // The session ended at 90% or more: its ending cleared the live value,
                         // and this is the one save that ending scheduled.
-                        guard parting != nil, card.session.status == .completed else { return }
+                        guard let parting, card.session.status == .completed,
+                              parting.source != .paseo || (self.paseoLink.enabled && !self.paseoLink.isStale(now: now))
+                        else { return }
                     }
                 }
                 guard !pending, self.ready, !self.busy, !self.processing, self.sequence == nil else {

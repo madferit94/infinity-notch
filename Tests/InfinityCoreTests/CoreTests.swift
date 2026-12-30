@@ -3095,6 +3095,12 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         "-I", "-B", "-X", "utf8", script.path, base.path, "--site", site.path,
         "--model", "mock-model", "--port", "6767", "--from-notch", "--dispatch"])
     #expect(connection.arguments.contains("--site") == false)
+    // The pairing script and the app may spell the registered folder differently.
+    let alias = base.appendingPathComponent("alias")
+    try fm.createSymbolicLink(at: alias, withDestinationURL: URL(fileURLWithPath: root))
+    #expect(HermesButton.Link.sameFolder(alias.path, root) && HermesButton.Link.sameFolder(root, root))
+    #expect(!HermesButton.Link.sameFolder(base.path, root) && !HermesButton.Link.sameFolder("relative", root))
+    #expect(!HermesButton.Link.sameFolder(root + "/missing", root))
 }
 
 @Test func manualHandoffProcessRoundTripsPrivateInputWithoutAShell() throws {
@@ -4533,6 +4539,8 @@ private struct TwoProjects {
     try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: waiting.path)
     #expect(spool.pending().count == 1 && !spool.arriving())
     #expect(spool.arriving(now: Date().addingTimeInterval(-55)))
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: waiting.path)
+    #expect(!spool.arriving())
 }
 
 @Test func temporaryFilesAStoppedHookLeftAreRemovedAndWaitingRecordsAreNot() throws {
