@@ -502,6 +502,30 @@ case "mcp":
     //            inotch mcp                               (same, the project is the one containing the folder)
     //            inotch mcp setup                         (prints the commands that register it in Claude Code / Codex)
     let folder = FileManager.default.currentDirectoryPath
+    if args == ["mcp", "dispatch-scope"] || args == ["mcp", "dispatch-check"] {
+        do {
+            var selection: [String: Any]?
+            if args[1] == "dispatch-check" {
+                var input = Data()
+                while let chunk = try FileHandle.standardInput.read(upToCount: 4097), !chunk.isEmpty {
+                    guard input.count + chunk.count <= 4096 else { throw ContextError.invalid }
+                    input.append(chunk)
+                }
+                guard let body = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else {
+                    throw ContextError.invalid
+                }
+                selection = body
+            }
+            let data = try BrainMCP.checkPaseoHandoff(paths: paths, cwd: folder, selection: selection)
+            print(String(decoding: data, as: UTF8.self))
+            exit(0)
+        } catch {
+            let code = (error as? ContextError)?.rawValue ??
+                (error as? MCPServer.ToolFailure)?.message.split(separator: ":").first.map(String.init) ?? "integrity_error"
+            print("{\"error\":\"" + code + "\"}")
+            exit(1)
+        }
+    }
     if args.count == 2 && ["setup", "hermes", "codex-session"].contains(args[1]) {
         let real = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
         guard let policy = try? Policy.load(from: paths.policy).get(), let scope = policy.project(containing: real), scope.excluded != true else {

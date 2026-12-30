@@ -1,0 +1,205 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { dispatch, dispatchStatus, HandoffError, recipient, selectionOf } from "./handoff/dispatch.mjs";
+import { options, hermesSettings, localContext } from "./paseo-handoff.mjs";
+import { example, fixture, selection } from "./handoff/fixtures.mjs";
+
+test("one visible Codex and initial instruction, with no free text or parent role in the request", async t => {
+  const ctx = fixture(t);
+  const result = await dispatch(ctx, selection);
+  assert.equal(result.state, "created");
+  assert.equal(result.duplicate, false);
+  assert.equal(ctx.calls.length, 1);
+  const [request] = ctx.calls;
+  assert.equal(request.cwd, ctx.root);
+  assert.equal(request.title, result.session_title);
+  assert.equal(request.idempotencyKey, result.reference);
+  assert.equal(request.config.provider, "codex/mock-model");
+  assert.equal(request.config.modeId, "auto");
+  assert.equal(request.config.toolPolicy, undefined);
+  assert.equal(request.background, undefined);
+  assert.equal(request.parent, undefined);
+  assert.match(request.prompt, /notch_receive_handoff/);
+  assert.doesNotMatch(JSON.stringify(request), /PRIVATE|full-access|serve"|paseo_dispatch_codex/);
+  const server = request.config.mcpServers.inotch_receiver;
+  assert.equal(server.command, process.execPath);
+  assert.deepEqual(server.args, [ctx.script, "receive", result.reference]);
+  assert.deepEqual(JSON.parse(server.env.INOTCH_SELECTION), selection);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|MOCK-agent|meter/);
+});
+
+test("read and acknowledge require a current verified packet and matching evidence", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const codex = recipient(ctx, reference, selection);
+  const status = () => dispatchStatus(ctx, { reference }).state;
+  assert.equal(status(), "created");
+  assert.throws(() => codex.acknowledge({ ...selection, source_ids: [] }), /invalid_arguments/);
+  const expected = { snapshot: selection.snapshot, task_key: "meter", source_ids: ["d_111", "d_decision0"] };
+  assert.throws(() => codex.acknowledge(expected), /evidence_mismatch/);
+  assert.throws(() => codex.read({ task_key: "other" }), /invalid_arguments/);
+  const reply = codex.read({});
+  assert.deepEqual(reply.acknowledgement, expected);
+  assert.equal(status(), "read");
+  assert.throws(() => codex.acknowledge({ ...expected, source_ids: ["d_111"] }), /evidence_mismatch/);
+  assert.equal(codex.acknowledge(expected).state, "acknowledged");
+  assert.equal(status(), "acknowledged");
+  assert.equal(codex.acknowledge(expected).state, "acknowledged");
+  assert.equal((await dispatch(ctx, selection)).duplicate, true);
+  assert.equal(ctx.calls.length, 1);
+  const files = readdirSync(ctx.support, { recursive: true }).join(" ");
+  assert.doesNotMatch(files, /PRIVATE|meter|store|d_111|MOCK-agent|p_12345678/);
+});
+
+test("race across Hermes calls and a later unrelated snapshot cannot create a duplicate", async t => {
+  const ctx = fixture(t);
+  const results = await Promise.all(Array.from({ length: 24 }, () => dispatch(ctx, selection)));
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(results.filter(r => !r.duplicate).length, 1);
+  assert.ok(results.every(r => r.selection_matches));
+  const newer = { ...selection, snapshot: "s_aaaaaaaaaaaaaaaa", decision_keys: [] };
+  const duplicate = await dispatch(ctx, newer);
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.selection_matches, false);
+  assert.equal((await dispatch(ctx, { ...selection, decision_keys: [] })).selection_matches, false);
+  assert.throws(() => recipient(ctx, results[0].reference, newer).read({}), /receipt_mismatch/);
+  assert.equal(ctx.calls.length, 1);
+  ctx.check = args => {
+    const packet = example(args);
+    packet.task.src = ["d_new_explicit_user_task"];
+    return packet;
+  };
+  assert.equal((await dispatch(ctx, newer)).duplicate, false);
+  assert.equal(ctx.calls.length, 2);
+});
+
+test("no startup, prompt injection, permission override or path supplied through tool arguments", async t => {
+  const ctx = fixture(t);
+  for (const patch of [{ task_key: "../" }, { task_key: "meter\n" }, { task_key: "" }, { decision_keys: null },
+    { decision_keys: ["a", "a"] }, { decision_keys: ["a", "b", "c"] }, { decision_keys: ["--bad"] },
+    { snapshot: "latest" }, { project: "p_99999999" }, { model: "other" }, { command: "run" },
+    { prompt: "text" }, { modeId: "full-access" }, { port: 80 }, { cwd: "/" }, { toolPolicy: {} }]) {
+    await assert.rejects(dispatch(ctx, { ...selection, ...patch }), HandoffError);
+  }
+  assert.equal(ctx.calls.length, 0);
+  assert.throws(() => dispatchStatus(ctx, { reference: "../../tmp" }), /invalid_arguments/);
+  assert.throws(() => dispatchStatus(ctx, { reference: "0".repeat(64) }), /receipt_missing/);
+  assert.deepEqual(selectionOf({ ...selection, decision_keys: undefined }).decision_keys, []);
+});
+
+test("agent suggestions, mock, missing evidence, closed tasks and pending decisions never create Codex", async t => {
+  const ctx = fixture(t);
+  for (const mutate of [
+    p => { p.mock = true; }, p => { p.state = "no_snapshot"; }, p => { p.task.state = "done_claimed"; },
+    p => { p.task.state = "done"; }, p => { p.task.pendingReason = "agent_claim"; },
+    p => { p.task.src = []; }, p => { p.decisions[0].state = "pending"; },
+    p => { p.decisions[0].mock = true; }, p => { p.decisions[0].topic = "other"; }
+  ]) {
+    ctx.check = args => { const p = example(args); mutate(p); return p; };
+    await assert.rejects(dispatch(ctx, selection), HandoffError);
+  }
+  assert.equal(ctx.calls.length, 0);
+});
+
+test("a revocation during connect or between receipt and acknowledgement wins", async t => {
+  const ctx = fixture(t);
+  const client = await ctx.client();
+  const close = [], originalScope = ctx.scope;
+  client.connect = async () => ctx.deny();
+  client.close = async () => close.push(true);
+  ctx.client = async () => client;
+  await assert.rejects(dispatch(ctx, selection), /denied/);
+  assert.equal(close.length, 1);
+  assert.equal(ctx.calls.length, 0);
+  ctx.scope = originalScope;
+  client.connect = async () => {};
+  const { reference } = await dispatch(ctx, selection);
+  const codex = recipient(ctx, reference, selection);
+  const reply = codex.read({});
+  ctx.deny();
+  assert.throws(() => codex.acknowledge(reply.acknowledgement), /denied/);
+  assert.throws(() => codex.read({}), /denied/);
+  assert.throws(() => dispatchStatus(ctx, { reference }), /denied/);
+  await assert.rejects(dispatch(ctx, selection), /denied/);
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("a later completion blocks the receiver even after creation succeeded", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const codex = recipient(ctx, reference, selection);
+  ctx.check = () => { throw new HandoffError("stale_snapshot"); };
+  assert.throws(() => codex.read({}), /stale_snapshot/);
+  assert.equal(dispatchStatus(ctx, { reference }).state, "created");
+});
+
+test("connection failure is retryable, an ambiguous create is not retried", async t => {
+  const ctx = fixture(t);
+  const client = await ctx.client();
+  ctx.client = async () => client;
+  client.connect = async () => { throw new Error("private"); };
+  await assert.rejects(dispatch(ctx, selection), /paseo_unavailable/);
+  assert.deepEqual(readdirSync(ctx.support), []);
+  client.connect = async () => {};
+  client.agents.create = async request => { ctx.calls.push(request); throw new Error("private"); };
+  const result = await dispatch(ctx, selection);
+  assert.equal(result.state, "uncertain");
+  assert.equal((await dispatch(ctx, selection)).duplicate, true);
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("cancel before creation, timeout after creation request, and late receipt", async t => {
+  const ctx = fixture(t);
+  const cancelled = AbortSignal.abort();
+  await assert.rejects(dispatch(ctx, selection, cancelled), /cancelled/);
+  const client = await ctx.client();
+  ctx.client = async () => client;
+  ctx.createTimeout = 15;
+  client.agents.create = () => new Promise(() => {});
+  const result = await dispatch(ctx, selection);
+  assert.equal(result.state, "uncertain");
+  const codex = recipient(ctx, result.reference, selection);
+  assert.equal(codex.acknowledge(codex.read({}).acknowledgement).state, "acknowledged");
+});
+
+test("wrong daemon response cannot be presented as a confirmed Codex creation", async t => {
+  const ctx = fixture(t);
+  const client = await ctx.client();
+  ctx.client = async () => client;
+  client.agents.create = async () => ({ id: "bad", current: () => ({ id: "bad", cwd: ctx.root, provider: "claude" }) });
+  assert.equal((await dispatch(ctx, selection)).state, "uncertain");
+});
+
+test("profile generation pins one root, model and local port without invoking the daemon", t => {
+  const ctx = fixture(t);
+  const env = { INOTCH_SUPPORT: ctx.support, INOTCH_BRAIN: ctx.brain, PRIVATE_KEY: "private" };
+  const helper = join(ctx.support, "bin/inotch");
+  const invoke = (executable, args, options) => {
+    assert.equal(executable, helper);
+    assert.equal(options.env.PRIVATE_KEY, undefined);
+    assert.ok([ctx.root, ctx.brain].includes(options.cwd));
+    const body = args[1] === "hermes" ? { mcp_servers: { infinity_notch: {
+      command: helper, args: ["mcp", "--expect-project", ctx.project] } } } :
+      { root: ctx.root, project: ctx.project, packet: args[1] === "dispatch-check" ? example(JSON.parse(options.input)) : undefined };
+    return { status: 0, stdout: JSON.stringify(body) };
+  };
+  const config = options(["setup", "codex/mock-model", "7777"]);
+  const actual = localContext(config, env, ctx.root, invoke);
+  const profile = hermesSettings(actual).mcp_servers;
+  assert.deepEqual(Object.keys(profile), ["infinity_notch", "infinity_paseo"]);
+  assert.deepEqual(profile.infinity_paseo.args.slice(1), ["serve", "mock-model", "7777"]);
+  assert.deepEqual(profile.infinity_paseo.tools.include, ["paseo_dispatch_codex", "paseo_codex_status"]);
+  assert.equal(profile.infinity_paseo.env.INOTCH_EXPECT_PROJECT, ctx.project);
+  assert.deepEqual(actual.check(selection), example());
+  assert.throws(() => localContext(config, env, ctx.brain, invoke), /project_mismatch/);
+  assert.throws(() => localContext(options(["serve", "mock"]), { ...env, INOTCH_EXPECT_PROJECT: "p_00000000" },
+    ctx.root, invoke), /project_mismatch/);
+});
+
+test("unsupported roles, providers, shell text and remote addresses are rejected", () => {
+  for (const argv of [[], ["setup"], ["setup", "claude/other"], ["serve", "mock;echo"], ["setup", "mock", "65536"],
+    ["serve", "mock", "0"], ["setup", "mock", "remote:6767"], ["receive", "not-a-receipt"], ["send", "x"]])
+    assert.throws(() => options(argv), /invalid_arguments/);
+});

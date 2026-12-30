@@ -76,6 +76,7 @@ def main():
                     "--env", "INOTCH_SUPPORT="+str(support), "--env", "INOTCH_BRAIN="+str(brain),
                     app, "--args", "--check-brain-home"], check=True, timeout=50)
     assert "brainHome=true" in (root/"home.log").read_text(), (root/"home-errors.log").read_text()
+    assert "paseoDispatchGate=true" in (root/"home.log").read_text()
     for gate in ["ringStoneButtons=6", "ringMouseClicks=12", "ringFallbackButtons=6", "smallWindowRecords=true", "projectSearch=true", "reviewQuestionSources=true", "reviewCopyButton=true", "homeProjectSnap=true", "otherProjectWaitAndRetry=true", "savedTodoPower=true", "decisionRunSource=true", "taskHandoffCopy=true", "naturalDecisionSource=true", "liveSourceRevocation=true"]:
         assert gate in (root/"home.log").read_text()
     for name in ["brain-home","brain-detail","brain-terminal","brain-home-small","brain-stone-source","brain-portfolio","brain-ring-fallback","brain-search","brain-review","brain-review-copy","brain-linked-run","brain-task-handoff","brain-decision-candidate","brain-revoked-source"]:

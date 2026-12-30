@@ -154,6 +154,14 @@ final class BrainHomeModel: ObservableObject {
             }
         }
     }
+    func setPaseoHandoff(_ allowed: Bool) {
+        guard let root, localExample != root else { return }
+        panel.updatePolicy { policy in
+            guard let i = policy.projects.firstIndex(where: { $0.root == root }),
+                  !allowed || (policy.projects[i].canEnablePaseoHandoff && !policy.paused) else { return }
+            policy.projects[i].paseoHandoffAllowed = allowed ? true : nil
+        }
+    }
     func copyGuide(to board: NSPasteboard = .general) {
         copyCommand(to: board) { helper, project in
             TerminalGuide.text(helper: helper, paths: RuntimePaths(), project: project)
@@ -175,7 +183,7 @@ final class BrainHomeModel: ObservableObject {
         board.clearContents()
         note = board.setString(text, forType: .string) ? "프로젝트 폴더의 터미널에서 실행하세요." : "복사 실패"
     }
-    func copyHandoff(decisions: [String], to board: NSPasteboard) {
+    func copyHandoff(decisions: [String], viaPaseo: Bool = false, to board: NSPasteboard) {
         guard let root, scope?.terminalReadAllowed == true, scope?.textMode == .scanned,
               let item = entry, BrainMCP.assignable(item), let task = item.topic,
               let page, let snapshot = page.snapshot else { note = "읽기 허용과 열린 할 일을 확인하세요."; return }
@@ -185,7 +193,7 @@ final class BrainHomeModel: ObservableObject {
         panel.withStorage { [weak self] engine in
             let result = Result {
                 try BrainMCP.handoffPrompt(paths: engine.paths, cwd: root, project: page.project, snapshot: snapshot,
-                                           task: task, decisions: decisions)
+                                           task: task, decisions: decisions, viaPaseo: viaPaseo)
             }
             DispatchQueue.main.async {
                 guard let self, self.revision == ticket, self.entry?.id == item.id,
@@ -193,8 +201,9 @@ final class BrainHomeModel: ObservableObject {
                 switch result {
                 case .success(let prompt):
                     board.clearContents()
-                    self.note = board.setString(prompt, forType: .string)
-                        ? "인계 요청을 복사했습니다. 같은 프로젝트의 Hermes나 새 세션에 붙여 넣으세요." : "복사 실패"
+                    let message = viaPaseo ? "총괄 Hermes에 붙여 넣으면 새 Codex에 작업을 맡깁니다."
+                                            : "인계 요청을 복사했습니다. 같은 프로젝트의 Hermes나 새 세션에 붙여 넣으세요."
+                    self.note = board.setString(prompt, forType: .string) ? message : "복사 실패"
                 case .failure:
                     self.note = "인계할 수 없습니다. 읽기 권한을 확인하고 프로젝트를 다시 열어 최신 할 일을 선택하세요."
                 }

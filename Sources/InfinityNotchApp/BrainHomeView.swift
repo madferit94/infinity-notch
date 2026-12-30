@@ -512,6 +512,15 @@ struct BrainHomeView: View {
                     .help("Claude Code와 Codex가 이전 결정·이유·인계 문서를 읽기 전용 도구로 직접 조회하게 합니다. 한 번만 등록하면 됩니다.")
             }
             Divider()
+            Toggle("Hermes가 Paseo에서 새 Codex 세션을 열어 작업 인계", isOn: Binding(
+                get: { scope.paseoHandoffAllowed == true }, set: home.setPaseoHandoff))
+                .toggleStyle(.switch)
+                .disabled(panel.busy || home.localExample == scope.root ||
+                          (scope.paseoHandoffAllowed != true && (!scope.canEnablePaseoHandoff || home.policy.paused)))
+                .accessibilityIdentifier("allow-paseo-handoff")
+            Text("선택한 사용자 작업과 결정이 새 모델에 전달되며 토큰이 소모될 수 있습니다. Hermes에 인계 도구를 별도로 연결해야 합니다. 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")
+                .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+            Divider()
             Text("최근 검증 스냅").font(.headline)
             Text(home.page?.snapshot ?? "저장 기록 없음").textSelection(.enabled)
             Text("이벤트 수신").font(.headline)
@@ -567,6 +576,14 @@ private struct TaskHandoff: View {
                         Text(keys.isEmpty ? "선택 사항" : keys.sorted().joined(separator: " · "))
                             .font(.caption).lineLimit(2).foregroundStyle(cyan)
                     }
+                }
+                if home.scope?.paseoHandoffAllowed == true && !home.policy.paused &&
+                    home.entry?.citations.contains(where: { $0.mock }) == false {
+                    Button { home.copyHandoff(decisions: keys.sorted(), viaPaseo: true, to: board) } label: {
+                        Label("Hermes 자동 인계 요청 복사", systemImage: "arrow.right.circle")
+                    }
+                    .buttonStyle(.bordered).accessibilityIdentifier("copy-paseo-handoff")
+                    .help("총괄 Hermes에 붙여 넣으면 선택한 작업을 새 Codex에 맡깁니다. 복사만으로 실행되지는 않습니다.")
                 }
                 if !home.note.isEmpty { Text(home.note).font(.caption).foregroundStyle(cyan) }
             } else {

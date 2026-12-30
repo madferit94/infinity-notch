@@ -248,6 +248,31 @@ def main():
         packet = body(mcp("brain_prepare_handoff", args, coordinator=True))
         assert packet["selection"] == args and packet["mock"] and packet["task"]["topic"] == "docs"
         assert body(mcp("brain_prepare_handoff", packet["selection"])) == packet
+        # Reading the brain is not authorization to spend tokens. Exercise the exact
+        # stdin/stdout contract used by the optional launcher, with no agent running.
+        def gate(command, error=None, cwd=project, value=None):
+            result = tool("mcp", command, cwd=cwd, stdin=value)
+            assert result.returncode == (1 if error else 0), result.returncode
+            data = json.loads(result.stdout)
+            if error:
+                assert data == {"error": error}, data.keys()
+            return data
+
+        gate("dispatch-scope", "denied")
+        saved = policy.read_bytes()
+        permit = json.loads(saved)
+        next(p for p in permit["projects"] if p["root"] == real)["paseoHandoffAllowed"] = True
+        policy.write_text(json.dumps(permit))
+        try:
+            assert gate("dispatch-scope") == {"root": real, "project": current["project"]}
+            gate("dispatch-scope", "denied", cwd=other)
+            gate("dispatch-check", "invalid_arguments", value="[]")
+            gate("dispatch-check", "invalid_arguments", value=" " * 4097)
+            gate("dispatch-check", "mock_not_allowed", value=json.dumps(packet["selection"]))
+        finally:
+            policy.write_bytes(saved)
+        gate("dispatch-check", "denied", value=json.dumps(packet["selection"]))
+        print("MOCK · 프로젝트별 별도 권한, 예시 거부, 인계 권한 회수 통과")
         source = body(mcp("brain_source", {"snapshot": args["snapshot"], "id": packet["task"]["src"][0]}))
         assert "문서 쓰기" in source["entries"][0]["citations"][0]["storedText"]
         hook("UserPromptSubmit", prompt="[완료 docs] 확인함")

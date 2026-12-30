@@ -318,8 +318,20 @@ extension Delegate {
                     && !prompt.contains("회귀 원인") && !prompt.contains("MOCK-private-line")
                     && !prompt.contains(action.sessionId) && !prompt.contains(projectRoot))
         try await capture("brain-task-handoff.png")
+        home.choose(nil)
+        home.terminal = true
+        try await pressWhenEnabled("allow-paseo-handoff")
+        try await wait("paseo enabled explicitly") { home.scope?.paseoHandoffAllowed == true && !model.busy && home.page != nil }
+        home.choose(task.id)
+        try require(control("copy-paseo-handoff") == nil) // a dev example can never launch a model
+        home.copyHandoff(decisions: [], viaPaseo: true, to: board)
+        try await wait("mock denied") { home.note.contains("인계할 수 없습니다") }
+        try require(board.string(forType: .string) == prompt)
         home.setRead(false)
-        try await wait("handoff revoked") { home.scope?.terminalReadAllowed != true && !model.busy && home.page != nil }
+        try await wait("handoff revoked") {
+            home.scope?.terminalReadAllowed != true && home.scope?.paseoHandoffAllowed != true && !model.busy && home.page != nil
+        }
+        print("paseoDispatchGate=true")
         print("taskHandoffCopy=true")
         // Exercise the same fallback used when the optional stone images cannot be decoded.
         var fallbackSelection: Stone?

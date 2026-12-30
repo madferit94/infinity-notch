@@ -2783,6 +2783,80 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     }
 }
 
+@Test func paseoDelegationRequiresSeparateCurrentPermissionAndExactEvidence() throws {
+    let f = try Fixture()
+    let support = f.dir.appendingPathComponent("Support")
+    let folder = f.dir.appendingPathComponent("MOCK-Dispatch")
+    let nested = folder.appendingPathComponent("other")
+    for dir in [support, nested] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+    let root = folder.resolvingSymlinksInPath().path
+    let project = ProjectIdentity.projectId(root: root)
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": support.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: root)
+    scope.terminalReadAllowed = true
+    func save(_ edited: Policy.Project, paused: Bool = false, denied: [String] = []) throws {
+        try Policy(paused: paused, projects: [edited], sessionsDeny: denied).save(to: paths.policy)
+    }
+    func check(_ selection: [String: Any]? = nil, cwd: String? = nil) throws -> Data {
+        try BrainMCP.checkPaseoHandoff(paths: paths, cwd: cwd ?? root, selection: selection)
+    }
+    try save(scope)
+    #expect(throws: ContextError.denied) { try check() }
+    scope.paseoHandoffAllowed = true
+    try save(scope)
+    #expect(try (JSONSerialization.jsonObject(with: check()) as? [String: String])?["project"] == project)
+    #expect(throws: ContextError.denied) { try check(cwd: nested.path) }
+    var policy = Policy(projects: [scope])
+    #expect(policy.allow(root: nested.path).paseoHandoffAllowed == nil)
+
+    let store = try Store(path: f.brain.appendingPathComponent("memory.db").path)
+    let coordinator = SnapCoordinator(store: store, brain: f.brain)
+    let title = String(repeating: "선택한 표식만 ", count: 30)
+    var event = f.event("[할일 meter] " + title + "확인\n비공개로 남길 문장\n[결정 local] 로컬 이유: 격리", at: 5)
+    event.projectRoot = root
+    event.projectId = project
+    // Exercise the real hook branch with synthetic data in the isolated fixture.
+    event.origin = .hook
+    try store.insert(event)
+    let snap = try coordinator.snap(projectId: project)
+    let snapshot = try #require(snap.snapId)
+    let args: [String: Any] = ["project": project, "snapshot": snapshot, "task_key": "meter", "decision_keys": ["local"]]
+    let value = String(decoding: try check(args), as: UTF8.self)
+    #expect(value.contains(title + "확인") && !value.contains("비공개로 남길 문장") && value.contains(event.deliveryId))
+    let prompt = try BrainMCP.handoffPrompt(paths: paths, cwd: root, project: project, snapshot: snapshot,
+                                            task: "meter", decisions: ["local"], viaPaseo: true)
+    #expect(prompt.contains("paseo_dispatch_codex") && prompt.contains("paseo_codex_status"))
+    #expect(!prompt.contains(root) && !prompt.contains(title) && !prompt.contains(event.deliveryId))
+    try save(scope, denied: [event.sessionKey])
+    #expect(throws: MCPServer.ToolFailure.self) { try check(args) }
+    try save(scope, paused: true)
+    #expect(throws: ContextError.denied) { try check(args) }
+    try save(scope)
+    var done = f.event("[완료 meter]", at: 10)
+    done.origin = .hook
+    done.projectRoot = root
+    done.projectId = project
+    done.providerKeys = ["prompt_id": "MOCK-complete"]
+    try store.insert(done)
+    let closed = try coordinator.snap(projectId: project)
+    #expect(throws: MCPServer.ToolFailure.self) { try check(args) }
+    var now = args
+    now["snapshot"] = closed.snapId
+    #expect(throws: MCPServer.ToolFailure.self) { try check(now) }
+    for edit in 0...3 {
+        var changed = scope
+        switch edit {
+        case 0: changed.terminalReadAllowed = false
+        case 1: changed.excluded = true
+        case 2: changed.textMode = .metadataOnly
+        default: changed.wiki = false
+        }
+        #expect(changed.paseoHandoffAllowed == nil)
+        try save(changed)
+        #expect(throws: ContextError.denied) { try check() }
+    }
+}
+
 @Test func autoSnapWaitsForAQuietMomentAfterAnAgentStops() throws {
     let f = try Fixture()
     func event(_ type: EventType, session: String = "MOCK_a") -> CommonEvent {

@@ -13,11 +13,16 @@ public struct Policy: Codable, Equatable, Sendable {
         public var root: String
         public var mode: SessionMode
         public var allowedSessions: [String]?
-        public var excluded: Bool?
-        public var terminalReadAllowed: Bool?
-        public var textMode: TextMode
+        public var excluded: Bool? { didSet { if excluded == true { paseoHandoffAllowed = nil } } }
+        public var terminalReadAllowed: Bool? { didSet { if terminalReadAllowed != true { paseoHandoffAllowed = nil } } }
+        public var textMode: TextMode { didSet { if textMode != .scanned { paseoHandoffAllowed = nil } } }
+        /// A separate, explicit permission. Reading the brain never authorizes launching a model.
+        public var paseoHandoffAllowed: Bool?
+        public var canEnablePaseoHandoff: Bool {
+            terminalReadAllowed == true && textMode == .scanned && wikiEnabled && excluded != true
+        }
         /// `false`: status view only. No event bodies, ledger rows, snaps or wiki pages for this project.
-        public var wiki: Bool?
+        public var wiki: Bool? { didSet { if wiki == false { paseoHandoffAllowed = nil } } }
         public var wikiEnabled: Bool { wiki != false }
         /// `true`: a session is snapped by itself a quiet moment after its agent stops a turn or ends. Off by default.
         public var autoSnap: Bool?
