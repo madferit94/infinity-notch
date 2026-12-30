@@ -161,7 +161,20 @@ extension Delegate {
         try AtomicFile.write(Data("{".utf8), to: policyURL, permissions: 0o600)
         for _ in 0..<100 where graph.window.isVisible { try await Task.sleep(for: .milliseconds(40)) }
         guard !graph.window.isVisible else { throw NSError(domain: "invalid policy left graph open", code: 1) }
+        // 잘못된 정책은 그래프와 노치 양쪽에서 기존 데이터를 숨겨야 한다.
+        for _ in 0..<100 where !model.cards.isEmpty || model.busy { try await Task.sleep(for: .milliseconds(40)) }
+        guard model.cards.isEmpty, model.detail == nil, model.current == nil else {
+            throw NSError(domain: "invalid policy left session text visible", code: 1)
+        }
         try savedPolicy.save(to: policyURL)
+        // 복원된 세션이 노치에 다시 나타나야 사용자가 관계 그래프 버튼을 누를 수 있다.
+        for _ in 0..<100 where model.current?.session.projectId != graph.projectID || model.busy {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        guard model.current?.session.projectId == graph.projectID, model.policy == savedPolicy else {
+            throw NSError(domain: "restored session selection", code: 1)
+        }
+        print("restoredSessionAfterPolicyRepair=true")
         var reopened = false
         model.openGraph { reopened = true }
         for _ in 0..<100 where !reopened { try await Task.sleep(for: .milliseconds(40)) }

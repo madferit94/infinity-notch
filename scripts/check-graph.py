@@ -37,6 +37,7 @@ def main():
     print(root, flush=True)
     subprocess.run(cmd, check=True, timeout=45)
     log = (root/"graph.log").read_text()
+    assert "restoredSessionAfterPolicyRepair=true" in log, (log, (root/"graph-errors.log").read_text())
     assert "graphNavigation=true" in log, (log, (root/"graph-errors.log").read_text())
     assert "liveGraphRevocation=true" in log
     print(log, end="")
