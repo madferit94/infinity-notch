@@ -385,3 +385,56 @@ func twoRevokedProjectsRecoverInEitherOrderWithoutLosingAnyone(thirdFirst: Bool)
     }
     #expect(try lab.store.db.query("SELECT path FROM publications WHERE state != 'done'").isEmpty)
 }
+
+/// 본문 저장을 끄기 전에 받은 문장이 아직 스냅되지 않았을 때: 어떤 파일에도 나가지 않고 원장에만 남으며,
+/// 사용자는 어디에 남았고 무엇을 하면 되는지 듣는다. 다시 허용하면 한 번만 저장되고, 지우면 원장에서도 없어진다.
+@Test(arguments: [false, true])
+func aBodyReceivedBeforeTextWasTurnedOffStaysInTheLedgerUntilAllowedOrErased(erase: Bool) throws {
+    let lab = try PublicationLab()
+    let coordinator = SnapCoordinator(store: lab.store, brain: lab.brain)
+    coordinator.disposeErased = ErasedFiles.move(into: lab.brain.appendingPathComponent("MOCK-trash"))
+    var active = lab.full
+    coordinator.publicationPolicyReader = { active }
+    try lab.send("MOCK-FIRST")
+    #expect(try coordinator.snap(projectId: lab.project).status == .verified)
+    let published = try Data(contentsOf: lab.page)
+    try lab.send("MOCK-PRIVATE-WAITING", sessionId: "MOCK-second")
+    active = Policy(projects: [.init(root: lab.root, textMode: .metadataOnly)])
+
+    func copies() throws -> Int {
+        var n = 0
+        for folder in ["wiki", "handoffs", "snapshots", "raw"] {
+            guard let walk = FileManager.default.enumerator(at: lab.brain.appendingPathComponent(folder), includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in walk where !url.hasDirectoryPath {
+                if String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("MOCK-PRIVATE-WAITING") { n += 1 }
+            }
+        }
+        return n
+    }
+    // 다시 켜 보고 재시도해도 같은 결과다. 이미 공개된 문서는 자동으로 지우거나 덮어쓰지 않는다.
+    for _ in 0..<2 {
+        let held = try coordinator.snap(projectId: lab.project)
+        #expect(held.status == .failed && held.error == SnapCoordinator.heldBeforeSaving)
+        try SnapCoordinator(store: lab.store, brain: lab.brain).recover()
+    }
+    #expect(SnapCoordinator.heldBeforeSaving.contains("원장에만") && SnapCoordinator.heldBeforeSaving.contains("기록 지우기"))
+    #expect(try copies() == 0 && Data(contentsOf: lab.page) == published)
+    #expect(try lab.store.db.query("SELECT snap_id FROM snapshots").count == 1)
+    #expect(try lab.store.db.query("SELECT delivery_id FROM events WHERE instr(event_json, 'MOCK-PRIVATE-WAITING') > 0").count == 1)
+    #expect(try coordinator.context(project: .init(root: lab.root, textMode: .metadataOnly), policy: active,
+                                    query: "MOCK-PRIVATE-WAITING").entries.isEmpty)
+
+    if erase {
+        _ = try coordinator.erase(projectId: lab.project)
+        #expect(try lab.store.db.query("SELECT delivery_id FROM events").isEmpty)
+        #expect(try copies() == 0)
+    } else {
+        active = lab.full
+        #expect(try coordinator.snap(projectId: lab.project).status == .verified)
+        #expect(try coordinator.snap(projectId: lab.project).status == .noop)
+        #expect(try String(contentsOf: lab.page, encoding: .utf8).contains("MOCK-PRIVATE-WAITING"))
+        #expect(try lab.store.db.query("SELECT delivery_id FROM events WHERE instr(event_json, 'MOCK-PRIVATE-WAITING') > 0").count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lab.brain.appendingPathComponent("raw/codex/MOCK-second").path).count == 1)
+        #expect(try lab.store.db.query("SELECT snap_id FROM snapshots").count == 2)
+    }
+}

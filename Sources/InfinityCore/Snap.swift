@@ -285,7 +285,7 @@ public final class SnapCoordinator {
             guard !evs.isEmpty, evs.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
             // 새 원본은 원장과 바이트 단위로 대조한다. 다시 마스킹해 다른 원본을 만들지 않는다.
             guard evs.allSatisfy(publication.permits) else {
-                return SnapResult(status: .failed, error: "지금 허용하지 않은 본문이나 세션이 저장 대기 중입니다. 기존 기록은 보존했습니다.")
+                return SnapResult(status: .failed, error: Self.heldBeforeSaving)
             }
             let start = rangeEvents.endIndex
             rangeEvents += evs
