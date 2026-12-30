@@ -28,6 +28,12 @@ if CommandLine.arguments.dropFirst().elementsEqual(["series"]) {
     coordinator.publicationPolicyReader = { try Policy.current(at: paths.policy) }
     var saves = [Double](), lookups = [Double]()
     let uptime = { ProcessInfo.processInfo.systemUptime }
+    // 단계별 시간: 어느 단계가 저장 횟수에 따라 느려지는지 처음 50회와 마지막 50회를 나눠 보여 준다.
+    var stages: [String: [Double]] = [:], order: [String] = []
+    coordinator.hooks.stageTiming = { name, seconds in
+        if stages[name] == nil { order.append(name) }
+        stages[name, default: []].append(seconds * 1000)
+    }
     for i in 1...300 {
         try add(i)
         let start = uptime()
@@ -51,6 +57,68 @@ if CommandLine.arguments.dropFirst().elementsEqual(["series"]) {
     report("first50", Array(saves.prefix(50)))
     report("last50", Array(saves.suffix(50)))
     report("search", lookups)
+    func median(_ samples: ArraySlice<Double>) -> Double {
+        let sorted = samples.sorted(), n = sorted.count
+        return n == 0 ? 0 : (sorted[(n - 1) / 2] + sorted[n / 2]) / 2
+    }
+    for name in order {
+        guard let samples = stages[name], samples.count == 300 else { continue }
+        print("stage", name, "first50_median_ms", median(samples.prefix(50)), "last50_median_ms", median(samples.suffix(50)))
+    }
+    exit(0)
+}
+
+// 느려지는 원인을 나눠 잰다. 세 시험장은 같은 원장을 쓰되 서로 다른 프로젝트다.
+//  small  : 문서도 작고 스냅도 적다(기준).
+//  size   : 한 번의 저장으로 문서만 키운 뒤(작업 300건, 스냅 1개) 한 건씩 저장한다.
+//  count  : 다른 프로젝트에 스냅 300개를 쌓은 뒤, 문서가 작은 새 프로젝트에서 한 건씩 저장한다.
+if CommandLine.arguments.dropFirst().elementsEqual(["split"]) {
+    let uptime = { ProcessInfo.processInfo.systemUptime }
+    var serial = 0
+    func lab(_ name: String) throws -> (Policy.Project, String) {
+        let folder = root.appendingPathComponent("MOCK-" + name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let scope = Policy.Project(root: folder.path)
+        return (scope, ProjectIdentity.projectId(root: scope.root))
+    }
+    func add(_ project: (Policy.Project, String)) throws {
+        serial += 1
+        let body = serial % 10 == 0 ? "[할일 key-\(serial)] 검증 대상 \(serial)" : "개발용 예시 \(serial)"
+        let event = CommonEvent(agentType: .codex, sessionId: "MOCK-" + project.1.prefix(8) + "-\(serial % 25)", projectId: project.1,
+                                projectRoot: project.0.root, eventType: .promptSubmitted,
+                                timestamp: Date(timeIntervalSince1970: Double(serial + 100)), origin: .devMock, sourceName: "MOCK",
+                                providerKeys: ["prompt_id": String(serial)], payload: ["text": body], verification: .userStated)
+        guard try store.insert(event) else { exit(1) }
+    }
+    var stages: [String: [Double]] = [:], order: [String] = []
+    coordinator.hooks.stageTiming = { name, seconds in
+        if stages[name] == nil { order.append(name) }
+        stages[name, default: []].append(seconds * 1000)
+    }
+    func median(_ samples: [Double]) -> Double {
+        let sorted = samples.sorted(), n = sorted.count
+        return n == 0 ? 0 : (sorted[(n - 1) / 2] + sorted[n / 2]) / 2
+    }
+    func save(_ project: (Policy.Project, String)) throws -> Double {
+        let start = uptime()
+        guard try coordinator.snap(projectId: project.1, publicationPolicy: Policy(projects: [project.0])).status == .verified else { exit(1) }
+        return (uptime() - start) * 1000
+    }
+    func fifty(_ label: String, _ project: (Policy.Project, String)) throws {
+        stages.removeAll(); order.removeAll()
+        var saves = [Double]()
+        for _ in 0..<50 { try add(project); saves.append(try save(project)) }
+        print(label, "median_ms", median(saves), "max_ms", saves.max() ?? 0)
+        for name in order { print(label, "stage", name, "median_ms", median(stages[name] ?? [])) }
+    }
+    try fifty("small", try lab("small"))
+    let big = try lab("size")
+    for _ in 0..<300 { try add(big) }
+    _ = try save(big)
+    try fifty("size", big)
+    let many = try lab("many")
+    for _ in 0..<300 { try add(many); _ = try save(many) }
+    try fifty("count", try lab("count"))
     exit(0)
 }
 

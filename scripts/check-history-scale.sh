@@ -4,8 +4,11 @@ set -euo pipefail
 mode=batch
 if [[ $# == 1 && "$1" == --series ]]; then
     mode=series
+elif [[ $# == 1 && "$1" == --split ]]; then
+    # 문서 크기와 저장 횟수 가운데 어느 쪽이 저장을 느리게 하는지 나눠 잰다(측정만 하며 원장 대조는 하지 않는다).
+    mode=split
 elif [[ $# != 0 ]]; then
-    echo '사용법: scripts/check-history-scale.sh [--series]' >&2
+    echo '사용법: scripts/check-history-scale.sh [--series|--split]' >&2
     exit 64
 fi
 cd "$(dirname "$0")/.."
@@ -20,6 +23,7 @@ bin="$(scripts/build.sh --show-bin-path)"
 /usr/bin/swiftc -module-cache-path "$PWD/build/module-cache" -I "$bin/Modules" \
   scripts/dev/history-scale.swift "$bin"/InfinityCore.build/*.swift.o -lsqlite3 -o "$run_dir/scale"
 (cd "$run_dir" && /usr/bin/time -l ./scale "$mode")
+[[ $mode != split ]] || exit 0
 python3 -I - "$mode" <<'PY'
 import os
 import sys
