@@ -26,6 +26,7 @@ run build-app scripts/bundle-app.sh
 if [ $failed -ne 0 ]; then echo "앱을 만들지 못해 검사를 돌리지 않았습니다 · 기록 $logs"; exit 1; fi
 run unit-tests scripts/test.sh
 run check-context-lab python3 scripts/check-context-lab.py
+run check-coordinator python3 -I -B scripts/check-hermes-coordinator.py
 if command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
     run check-handoff node scripts/paseo-handoff.test.mjs
 else

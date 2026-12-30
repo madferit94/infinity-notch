@@ -518,7 +518,7 @@ struct BrainHomeView: View {
                 .disabled(panel.busy || home.localExample == scope.root ||
                           (scope.paseoHandoffAllowed != true && (!scope.canEnablePaseoHandoff || home.policy.paused)))
                 .accessibilityIdentifier("allow-paseo-handoff")
-            Text("선택한 사용자 작업과 결정이 새 모델에 전달되며 토큰이 소모될 수 있습니다. Hermes에 인계 도구를 별도로 연결해야 합니다. 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")
+            Text("Hermes 채팅이나 터미널에서 인계를 요청하면 새 Codex 세션에 선택한 작업과 결정을 보냅니다. 토큰이 소모될 수 있습니다. 이 설정을 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")
                 .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
             Divider()
             Text("최근 검증 스냅").font(.headline)

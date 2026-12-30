@@ -42,7 +42,9 @@ def exercise(source, site, sdk):
     assert root.parent.parent == Path(tempfile.gettempdir()).resolve()
     assert root.parent.name.startswith("notch-handoff-") and root.name == "MOCK's Project"
     assert Path(os.environ["HERMES_HOME"]).resolve() == home / ".hermes"
-    sys.path.insert(0, str(source))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hermes_handoff as coordinator
+    sys.path[0] = str(source)
     if site:
         sys.path.insert(1, str(site))
         if os.name == "nt":
@@ -50,12 +52,7 @@ def exercise(source, site, sdk):
             sys.path.extend([str(site / "win32"), str(site / "win32/lib")])
             import pywin32_bootstrap  # noqa: F401
 
-    # Use the actual Hermes registry and tool handlers, without an LLM choosing the calls.
-    from tools.mcp.manager import register_mcp_servers
-    from tools.mcp.runtime import shutdown_mcp_servers
-    from tools.registry import registry
-    import mcp  # noqa: F401  Fail early if the interpreter lacks the Hermes MCP extra.
-
+    # Use the production coordinator with two isolated stdio MCP servers.
     script = Path(__file__).resolve().parent / "handoff" / "loopback.mjs"
     node = shutil.which("node")
     assert node
@@ -63,35 +60,28 @@ def exercise(source, site, sdk):
     config = profile["server"]
     assert Path(config["command"]).samefile(node) and script.samefile(config["args"][0])
     assert config["tools"]["include"] == ["paseo_dispatch_codex", "paseo_codex_status"]
-    try:
-        names = register_mcp_servers({"infinity_paseo": config})
-        tools = {}
-        for action in config["tools"]["include"]:
-            matches = [n for n in names if n.endswith("__" + action)]
-            assert len(matches) == 1, "Hermes did not register " + action
-            tools[action] = matches[0]
-        print("Hermes MCP registered both coordinator tools", flush=True)
-
-        def call(name, args):
-            value = registry.dispatch(tools[name], args)
-            if isinstance(value, str):
-                value = json.loads(value)
-            assert isinstance(value, dict) and "error" not in value, "Hermes tool call failed"
-            result = value.get("result", value)
-            return json.loads(result) if isinstance(result, str) else result
-
-        launch = call("paseo_dispatch_codex", profile["selection"])
-        assert not launch["duplicate"] and launch["selection_matches"]
-        assert launch["state"] in {"created", "read", "acknowledged"}, launch["state"]
+    reader = profile["reader"]
+    assert Path(reader["command"]).samefile(node) and script.samefile(reader["args"][0])
+    assert reader["tools"]["include"] == list(coordinator.READER)
+    with coordinator.connected({"infinity_notch": reader, "infinity_paseo": config}) as call:
+        print("Hermes MCP registered two reader and two coordinator tools", flush=True)
+        preview = coordinator.coordinate(call, profile["project"], "meter", ["store"])
+        assert preview["mode"] == "preview" and preview["evidence_count"] == 2
+        assert "PRIVATE" not in json.dumps(preview)
+        assert not (root.parent / "Support" / "paseo-handoffs-v1").exists()
+        print("Hermes read the brief and verified the selection before launch", flush=True)
+        status = coordinator.coordinate(call, profile["project"], "meter", ["store"], dispatch=True,
+                                        snapshot=preview["selection"]["snapshot"])
+        assert not status["duplicate"] and status["selection_matches"]
+        assert "PRIVATE" not in json.dumps(status)
         print("Paseo created a new Codex session", flush=True)
-        ref = {"reference": launch["reference"], "wait_seconds": 25, "include_agent_state": True}
-        status = call("paseo_codex_status", ref)
+        ref = {"reference": status["reference"], "wait_seconds": 0, "include_agent_state": True}
         state = status["state"]
         if state != "acknowledged":
             steps = (root.parent / "Support" / "steps").read_text(encoding="utf-8")
             raise AssertionError("No receipt, last state " + state + "\n" + steps)
-        again = call("paseo_dispatch_codex", profile["selection"])
-        assert again["duplicate"] and again["reference"] == launch["reference"]
+        again = call("paseo_dispatch_codex", preview["selection"])
+        assert again["duplicate"] and again["reference"] == status["reference"]
         print("Codex verified evidence and acknowledged. Repeat launch deduplicated.", flush=True)
         support = root.parent / "Support"
         expect_approval = (support / "approval").is_file()
@@ -120,8 +110,6 @@ def exercise(source, site, sdk):
         else:
             steps = (support / "steps").read_text(encoding="utf-8")
             raise AssertionError("Daemon did not finish\n" + steps)
-    finally:
-        shutdown_mcp_servers(timeout=12)
 
 
 def main():

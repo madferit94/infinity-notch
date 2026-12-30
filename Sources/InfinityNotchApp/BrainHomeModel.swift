@@ -216,7 +216,7 @@ final class BrainHomeModel: ObservableObject {
                 switch result {
                 case .success(let prompt):
                     board.clearContents()
-                    let message = viaPaseo ? "총괄 Hermes에 붙여 넣으면 새 Codex에 작업을 맡깁니다."
+                    let message = viaPaseo ? "인계 요청을 복사했습니다. Hermes에 붙여 넣거나 터미널에서 --from-notch로 보내세요."
                                             : "인계 요청을 복사했습니다. 같은 프로젝트의 Hermes나 새 세션에 붙여 넣으세요."
                     self.note = board.setString(prompt, forType: .string) ? message : "복사 실패"
                 case .failure:

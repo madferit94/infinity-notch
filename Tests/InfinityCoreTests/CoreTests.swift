@@ -2832,6 +2832,13 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
                                             task: "meter", decisions: ["local"], viaPaseo: true)
     #expect(prompt.contains("paseo_dispatch_codex") && prompt.contains("paseo_codex_status"))
     #expect(!prompt.contains(root) && !prompt.contains(title) && !prompt.contains(event.deliveryId))
+    // scripts/hermes_handoff.py --from-notch consumes this one lookup line as data.
+    #expect(prompt.hasPrefix("총괄 Hermes에게 이 작업 한 건의 자동 인계를 요청합니다. brain_prepare_handoff"))
+    #expect(prompt.utf8.count <= 8192)
+    let copied = try #require(prompt.split(separator: "\n").dropFirst().first)
+    let lookup = try JSONSerialization.data(withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes])
+    #expect(String(copied) == String(decoding: lookup, as: UTF8.self))
+    #expect(prompt.contains("include_agent_state true") && prompt.contains("approval_required"))
     try save(scope, denied: [event.sessionKey])
     #expect(throws: MCPServer.ToolFailure.self) { try check(args) }
     try save(scope, paused: true)
