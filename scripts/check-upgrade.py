@@ -151,13 +151,45 @@ def main():
 
     # 이전 모드에서 대기 중이던 본문을 임의로 고쳐 원본과 다른 출처를 만들면 안 된다.
     text_mode("scanned")
-    send("MOCK-must-wait")
+    marker = "MOCK-must-wait"
+    send(marker)
+
+    def copies_in(folder):
+        return sum(marker.encode() in f.read_bytes() for f in folder.rglob("*") if f.is_file())
+
+    assert copies_in(support / "spool") == 1
+    with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone() == (3,)
+    print("전환 전 대기 파일 1건, 원장 신규 0건")
     text_mode("metadata_only")
     with running(new, "deferred"):
         tool(new, "snap", "--wait", "30", expected=1)
     with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone() == (3,)
         assert db.execute("SELECT last_snapped_seq FROM sessions").fetchall() == [(3,)]
+        ledger, = db.execute("SELECT count(*) FROM events WHERE instr(event_json, ?) > 0", (marker,)).fetchone()
+        project_id, = db.execute("SELECT project_id FROM projects").fetchone()
+
+    # 보존 위치와 공개 범위를 분리해 확인한다. 권한 복원 뒤 출처는 한 번만 저장되어야 한다.
+    pending = copies_in(support / "spool")
+    print("전환 후 대기 파일", pending, "원장 본문", ledger)
+    assert pending + ledger == 1
+    for folder in ("wiki", "handoffs", "snapshots"):
+        assert copies_in(brain / folder) == 0, folder
+    search = tool(new, "context", "search", "--expect-project", project_id, "--text", marker)
+    assert marker not in search and json.loads(search)["entries"] == []
+    frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    ]
+    for i, name in enumerate(("brain_search", "brain_brief", "brain_activity"), 2):
+        frames.append({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": {}}})
+    served = tool(new, "mcp", payload="".join(json.dumps(frame) + "\n" for frame in frames))
+    replies = {row["id"]: row for row in map(json.loads, served.splitlines())}
+    assert set(replies) == {1, 2, 3, 4} and marker not in served
+    assert all(replies[i]["result"]["isError"] is False for i in (2, 3, 4))
+    print("위키·인계·세대 파일, 터미널 검색, 브레인 MCP 검색·요약·활동에 대기 원문 0건")
     text_mode("scanned")
     with running(new, "restored"):
         assert "위키 저장 완료" in tool(new, "snap", "--wait", "30")
