@@ -47,6 +47,16 @@ npm install --prefix build/paseo-loopback --ignore-scripts --no-fund --no-audit 
 "$HERMES_PYTHON" -I -B -X utf8 scripts/check-hermes-handoff.py "$HERMES_ROOT" --late
 ```
 
+**`.venv/bin/python`이 없는 설치(Mac의 Hermes 1.1.1에서 확인).** 이 설치는 공용 Python 하나와 별도 환경 폴더를 쓴다. `hermes --print-runtime-command`의 첫 항목이 그 Python이다. 이 격리 검사에는 패키지 폴더를 `--site`로 알려 준다. 아래는 Hermes 실행기와 같은 방법으로 폴더를 한 번 묻는다.
+
+```bash
+HERMES_PYTHON="$(hermes --print-runtime-command | python3 -c 'import json,sys; print(json.load(sys.stdin)[0])')"
+HERMES_SITE="$(cd /tmp && "$HERMES_PYTHON" -I -B -c 'import os, sys; sys.path.insert(0, sys.argv[1]); sys._hermes_pin_default_home = True; import hermes_bootstrap, mcp; print(os.path.dirname(os.path.dirname(mcp.__file__)))' "$HERMES_ROOT" | tail -1)"
+"$HERMES_PYTHON" -I -B -X utf8 scripts/check-hermes-handoff.py "$HERMES_ROOT" --site "$HERMES_SITE"
+```
+
+2절의 `hermes_handoff.py`는 이 폴더를 스스로 찾는다(`--site`로 직접 지정할 수도 있다). `--connect-app`은 찾은 폴더를 연결 파일에 기록하고 앱 버튼이 그대로 넘긴다. Hermes를 업데이트해 환경 폴더가 바뀌면 `--connect-app`을 다시 실행한다.
+
 두 번 모두 마지막 `PASS`와 종료 코드 0을 확인한다. 두 번째 검사는 수신 도구를 일부러 첫 모델 요청보다 늦게 공개한다. 이 경우에 한해 `get_goal`로 새 스레드의 목표를 확인하고 같은 세션에서 한 번 더 도구를 찾는다. 이 검사에는 `get_goal`을 제공하는 Codex가 필요하다.
 
 인수가 늦는 경우에는 아래 검사도 실행한다. `--slow-ack`는 작업을 읽은 후 응답을 33.5초 늦춰 총괄의 첫 대기 시간을 넘긴다. 처음에는 `created` 또는 `read`가 보이고 이후 같은 인계 기록이 `acknowledged`로 바뀌어야 한다. 이때 재전송하지 않는다. 격리 검사에서는 비밀번호로 보호한 같은 데몬에서 사용량 도구의 조회와 관찰 연결도 확인한다.
@@ -99,7 +109,7 @@ BRIDGE="$INOTCH_REPO/scripts/paseo-handoff.mjs" &&
 
 ### A. 앱 버튼 연결과 한 건 인계
 
-1절의 `HERMES_ROOT`와 `HERMES_PYTHON`을 새 터미널에도 지정한다. 설치 형태가 다르면 두 경로만 맞춘다. 4단계까지 마친 테스트 프로젝트에서 실행한다. `--decision`은 생략하거나 서로 다른 키로 두 번까지 붙일 수 있다.
+1절의 `HERMES_ROOT`와 `HERMES_PYTHON`을 새 터미널에도 지정한다. 설치 형태가 다르면 두 경로만 맞춘다. `.venv`가 없는 설치는 1절의 `hermes --print-runtime-command` 방법으로 `HERMES_PYTHON`만 정하면 된다. 4단계까지 마친 테스트 프로젝트에서 실행한다. `--decision`은 생략하거나 서로 다른 키로 두 번까지 붙일 수 있다.
 
 ```bash
 HERMES_ROOT="$HOME/.hermes/hermes-agent"
