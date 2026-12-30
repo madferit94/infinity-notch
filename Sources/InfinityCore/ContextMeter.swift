@@ -14,6 +14,10 @@ public struct ContextSample: Codable, Equatable, Sendable {
     public let percent: Double?
     public let measuredAt: Date
     public static let lifetime: TimeInterval = 120
+    /// A session waiting for its user does not change its context. The value reported after
+    /// its last turn stays true until the next request, compaction or ending clears it, so it
+    /// is kept while the session waits (as long as a waiting session is shown as live at all).
+    public static let settledLifetime: TimeInterval = 12 * 60 * 60
     public static let warning: Double = 80
 
     public static func key(root: String, agent: AgentType, session: String) -> String {
@@ -23,6 +27,12 @@ public struct ContextSample: Codable, Equatable, Sendable {
     public func fresh(at now: Date) -> Bool {
         let elapsed = now.timeIntervalSince(measuredAt)
         return elapsed >= 0 && elapsed < Self.lifetime
+    }
+
+    /// Still worth keeping: fresh, or possibly the standing value of a waiting session.
+    public func kept(at now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(measuredAt)
+        return elapsed >= 0 && elapsed < Self.settledLifetime
     }
 
     // Decode identity strictly. A provider can omit a window or change a numeric
@@ -198,6 +208,7 @@ public struct ContextMeter {
     /// The last fresh value of a session at the moment it ended. Ending clears the live
     /// value, yet the save scheduled by that same ending still has to know how full it was.
     private var parting: [String: ContextSample] = [:]
+    private var swept: Date?
     /// The end-of-session save runs after the quiet moment, so the value outlives it by a little.
     public static let partingLifetime: TimeInterval = 300
     public init() {}
@@ -206,7 +217,12 @@ public struct ContextMeter {
     public mutating func receive(_ samples: [ContextSample], now: Date, paseoEnabled: Bool = false) -> Bool {
         var changed = false
         let count = latest.count
-        latest = latest.filter { $0.value.fresh(at: now) && (paseoEnabled || $0.value.source != .paseo) }
+        latest = latest.filter { $0.value.kept(at: now) && (paseoEnabled || $0.value.source != .paseo) }
+        // A value that stopped being fresh since the last look changes what a working session shows.
+        if let before = swept, latest.values.contains(where: { $0.fresh(at: before) && !$0.fresh(at: now) }) {
+            changed = true
+        }
+        swept = now
         parting = parting.filter {
             now.timeIntervalSince($0.value.measuredAt) < Self.partingLifetime && (paseoEnabled || $0.value.source != .paseo)
         }
@@ -226,7 +242,7 @@ public struct ContextMeter {
             if let old, sample.source == .paseo {
                 // Direct provider reports win while fresh. A late clear from a
                 // previous bridge must not erase a different live listing.
-                if old.source != .paseo && old.percent != nil { continue }
+                if old.source != .paseo && old.percent != nil && old.fresh(at: now) { continue }
                 if sample.percent == nil && old.listingKey != sample.listingKey { continue }
             }
             if old?.percent != sample.percent || old?.source != sample.source ||
@@ -248,9 +264,11 @@ public struct ContextMeter {
             }
             if let sample = latest[key], sample.measuredAt <= event.timestamp {
                 latest[key] = nil
-                if event.eventType == .sessionEnded, sample.percent != nil, sample.fresh(at: event.timestamp),
+                if event.eventType == .sessionEnded, sample.percent != nil, sample.kept(at: event.timestamp),
                    parting.count < 64 || parting[key] != nil {
-                    parting[key] = sample
+                    // Counted from the ending: the session may have waited a long time at this value.
+                    parting[key] = ContextSample(key: sample.key, listingKey: sample.listingKey, example: sample.example,
+                                                 source: sample.source, percent: sample.percent, measuredAt: event.timestamp)
                 }
             }
         default: break
@@ -269,10 +287,13 @@ public struct ContextMeter {
             candidate = latest[key]
         }
         guard let sample = candidate, (sample.example == true) == session.hasMockEvents,
-              sample.fresh(at: now), let value = sample.percent,
+              sample.fresh(at: now) || (Self.waits(session.status) && sample.kept(at: now)),
+              let value = sample.percent,
               (0...100).contains(value) else { return nil }
         return sample
     }
+
+    private static func waits(_ status: SessionStatus) -> Bool { status == .waitingInput || status == .idle }
 
     /// What an ended session last reported, for the one save its ending scheduled.
     /// Never shown as a live gauge: only a completed, exactly matching session gets it.

@@ -88,7 +88,7 @@ private struct MeterFixture {
     var other = ended
     other.sessionId = "other"
     #expect(meter.partingReading(for: other, now: f.now.addingTimeInterval(25)) == nil)
-    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(ContextMeter.partingLifetime)) == nil)
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(5 + ContextMeter.partingLifetime)) == nil)
     // A second ending (a hook delivered twice) does not erase it.
     meter.invalidate(event(.sessionEnded, after: 6))
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(25))?.percent == 90 && !meter.isEmpty)
@@ -96,10 +96,12 @@ private struct MeterFixture {
     meter.invalidate(event(.sessionStarted, after: 30))
     #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(31)) == nil)
 
-    // A value that had already expired, or a compaction, leaves nothing behind.
+    // A session that waited a long time at its value and then ended still has it for that save.
     meter.receive([try #require(f.claude())], now: f.now)
-    meter.invalidate(event(.sessionEnded, after: 121))
-    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(122)) == nil)
+    meter.invalidate(event(.sessionEnded, after: 1200))
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(1220))?.percent == 90)
+    meter.invalidate(event(.sessionStarted, after: 1230))
+    // A compaction leaves nothing behind.
     meter.receive([try #require(f.claude("95", after: 200))], now: f.now.addingTimeInterval(200))
     meter.invalidate(event(.compactStarted, after: 201))
     meter.invalidate(event(.sessionEnded, after: 202))
@@ -154,7 +156,23 @@ private struct MeterFixture {
     other = f.session
     other.hasMockEvents = true
     #expect(meter.percent(for: other, now: f.now) == nil)
-    #expect(meter.percent(for: f.session, now: f.now.addingTimeInterval(120)) == nil)
+    // While the agent works, a value nobody refreshed for two minutes is no longer claimed.
+    var working = f.session
+    working.status = .running
+    #expect(meter.percent(for: working, now: f.now.addingTimeInterval(119)) == 90)
+    #expect(meter.percent(for: working, now: f.now.addingTimeInterval(120)) == nil)
+    // A session waiting for its user has not changed: the value after its last turn stands,
+    // through later arrivals for other sessions, until a request, compaction or ending clears it.
+    #expect(meter.percent(for: f.session, now: f.now.addingTimeInterval(1800)) == 90)
+    #expect(meter.receive([], now: f.now.addingTimeInterval(60)) == false)
+    #expect(meter.receive([], now: f.now.addingTimeInterval(1800)) == true)      // it stopped being fresh: redraw
+    #expect(meter.receive([], now: f.now.addingTimeInterval(1900)) == false)
+    #expect(meter.percent(for: f.session, now: f.now.addingTimeInterval(1900)) == 90)
+    #expect(meter.percent(for: f.session, now: f.now.addingTimeInterval(ContextSample.settledLifetime)) == nil)
+    meter.invalidate(CommonEvent(agentType: .claude, sessionId: "abc", projectId: "p_test", projectRoot: f.root,
+        eventType: .promptSubmitted, timestamp: f.now.addingTimeInterval(1901), origin: .hook, sourceName: "test"))
+    #expect(meter.percent(for: f.session, now: f.now.addingTimeInterval(1902)) == nil)
+    meter.receive([sample], now: f.now)
     meter.invalidate(CommonEvent(agentType: .claude, sessionId: "abc", projectId: "p_test",
         projectRoot: f.root, eventType: .compactStarted, timestamp: f.now, origin: .hook, sourceName: "test"))
     #expect(meter.isEmpty)

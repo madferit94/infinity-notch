@@ -16,8 +16,8 @@ context to the next agent.
 > Missing or expired usage stays *Unknown*. A snap never compacts an agent's context.
 
 See [Mac verification and handoff](HANDOFF-2026-12-30.md) and the [Claude Code prompt](MAC-CLAUDE.md).
-`inotch meter` accepts a Claude status line, a Codex app-server notification or a Paseo reading. Readings expire
-after 120 seconds. The panel can recommend a snap at 80%. The optional 90% gate requires an exact native session
+`inotch meter` accepts a Claude status line, a Codex app-server notification or a Paseo reading. While an agent works, a
+reading expires after 120 seconds; a session waiting for input keeps its last reading until the next request, compaction or end. The panel can recommend a snap at 80%. The optional 90% gate requires an exact native session
 and a quiet turn. A matched Paseo listing without a native hook can display the reading only.
 
 In the second brain, open a user-authored task and choose **인계 요청 복사** to copy lookup keys for Hermes or a new
