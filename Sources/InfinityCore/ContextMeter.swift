@@ -213,6 +213,8 @@ public struct ContextMeter {
     // A provider may replay its last window after a compaction. Do not treat
     // the wall-clock arrival of that same value as a new observation.
     private var compacted: [String: ContextSample] = [:]
+    // 입력 대기 중 유지하는 제공값은 보존한다. 작업 중에만 보여 줄 최신 추정치는 별도로 둔다.
+    private var workingEstimates: [String: ContextSample] = [:]
     private var swept: Date?
     /// The end-of-session save runs after the quiet moment, so the value outlives it by a little.
     public static let partingLifetime: TimeInterval = 300
@@ -224,6 +226,9 @@ public struct ContextMeter {
         compacted = compacted.filter { paseoEnabled && $0.value.kept(at: now) }
         let count = latest.count
         latest = latest.filter { $0.value.kept(at: now) && (paseoEnabled || $0.value.source != .paseo) }
+        let estimateCount = workingEstimates.count
+        workingEstimates = workingEstimates.filter { latest[$0.key]?.source == .paseo && $0.value.fresh(at: now) }
+        if workingEstimates.count != estimateCount { changed = true }
         // A value that stopped being fresh since the last look changes what a working session shows.
         if let before = swept, latest.values.contains(where: { $0.fresh(at: before) && !$0.fresh(at: now) }) {
             changed = true
@@ -242,11 +247,19 @@ public struct ContextMeter {
                 compacted[sample.key] = nil
             }
             if sample.source == .codex, let old = latest[sample.key], old.source == .paseo,
-               old.percent != nil, old.fresh(at: now) { continue }
+               old.percent != nil {
+                if let prior = workingEstimates[sample.key], prior.measuredAt > sample.measuredAt { continue }
+                if old.example == sample.example {
+                    if !old.fresh(at: now), workingEstimates[sample.key]?.percent != sample.percent { changed = true }
+                    workingEstimates[sample.key] = sample
+                }
+                continue
+            }
             if let alias = sample.listingKey,
                let prior = latest.values.first(where: { $0.listingKey == alias && $0.key != sample.key }) {
                 guard prior.measuredAt <= sample.measuredAt else { continue }
                 latest[prior.key] = nil
+                workingEstimates[prior.key] = nil
                 changed = true
             }
             guard latest.count < 512 || latest[sample.key] != nil else { continue }
@@ -261,6 +274,7 @@ public struct ContextMeter {
                 old?.listingKey != sample.listingKey || old?.example != sample.example {
                 changed = true
             }
+            workingEstimates[sample.key] = nil
             latest[sample.key] = sample
         }
         return changed
@@ -282,6 +296,7 @@ public struct ContextMeter {
                     }
                     compacted[key] = sample
                 }
+                workingEstimates[key] = nil
                 latest[key] = nil
                 if event.eventType == .sessionEnded, sample.percent != nil, sample.kept(at: event.timestamp),
                    parting.count < 64 || parting[key] != nil {
@@ -303,7 +318,12 @@ public struct ContextMeter {
             guard allowListing else { return nil }
             candidate = latest.values.first { $0.listingKey == key }
         } else {
-            candidate = latest[key]
+            if let provider = latest[key], provider.source == .paseo, !provider.fresh(at: now),
+               !Self.waits(session.status), let estimate = workingEstimates[key], estimate.fresh(at: now) {
+                candidate = estimate
+            } else {
+                candidate = latest[key]
+            }
         }
         guard let sample = candidate, (sample.example == true) == session.hasMockEvents,
               sample.fresh(at: now) || (Self.waits(session.status) && sample.kept(at: now)),

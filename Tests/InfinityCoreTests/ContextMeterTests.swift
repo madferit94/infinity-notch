@@ -295,3 +295,51 @@ private struct MeterFixture {
         #expect(meter.percent(for: session, now: now) == 12)
     }
 }
+
+@Test func waitingPaseoReadingSurvivesLateCodexEstimateUntilEndOrCompaction() throws {
+    let f = MeterFixture()
+    var session = f.session
+    session.agentType = .codex
+    session.sessionKey = "codex:abc"
+    func time(_ offset: Double) -> Date { f.now.addingTimeInterval(offset) }
+    func sample(_ source: AgentType, _ value: Int, _ offset: Double) throws -> ContextSample {
+        let direct = #"{"method":"thread/tokenUsage/updated","params":{"threadId":"abc","tokenUsage":{"last":{"totalTokens":\#(value)},"modelContextWindow":100}}}"#
+        let bridge = #"{"provider":"codex","sessionId":"abc","cwd":"/tmp/MOCK-meter","contextWindowUsedTokens":\#(value),"contextWindowMaxTokens":100}"#
+        return try #require(ContextSample.parse(Data((source == .paseo ? bridge : direct).utf8), agent: source,
+                                               cwd: f.root, policy: f.policy, now: time(offset)))
+    }
+    func event(_ type: EventType, _ offset: Double) -> CommonEvent {
+        CommonEvent(agentType: .codex, sessionId: "abc", projectId: "p_test", projectRoot: f.root,
+                    eventType: type, timestamp: time(offset), origin: .hook, sourceName: "MOCK")
+    }
+    var meter = ContextMeter()
+    meter.receive([try sample(.paseo, 93, 0)], now: f.now, paseoEnabled: true)
+    meter.receive([try sample(.codex, 18, 1800)], now: time(1800), paseoEnabled: true)
+    #expect(meter.reading(for: session, now: time(1801))?.measuredForSnap == 93)
+    var working = session
+    working.status = .running
+    working.lastEventAt = time(1800)
+    #expect(meter.reading(for: working, now: time(1801))?.percent == 18)
+    #expect(meter.reading(for: working, now: time(1801))?.measuredForSnap == nil)
+    #expect(meter.reading(for: working, now: time(1920)) == nil)
+    var idle = session
+    idle.status = .idle
+    #expect(meter.reading(for: idle, now: time(1801))?.measuredForSnap == 93)
+    var ended = session
+    ended.status = .completed
+    var ending = meter
+    ending.invalidate(event(.sessionEnded, 1802))
+    #expect(ending.partingReading(for: ended, now: time(1822))?.measuredForSnap == 93)
+    ending.receive([], now: time(1823), paseoEnabled: false)
+    #expect(ending.partingReading(for: ended, now: time(1823)) == nil)
+    meter.invalidate(event(.compactCompleted, 1802))
+    meter.receive([try sample(.paseo, 93, 1803)], now: time(1803), paseoEnabled: true)
+    #expect(meter.reading(for: session, now: time(1803)) == nil)
+    meter.receive([try sample(.paseo, 12, 1804)], now: time(1804), paseoEnabled: true)
+    #expect(meter.reading(for: session, now: time(1804))?.measuredForSnap == 12)
+    meter.invalidate(event(.promptSubmitted, 1805))
+    meter.receive([try sample(.codex, 99, 1806)], now: time(1806), paseoEnabled: true)
+    #expect(meter.reading(for: session, now: time(1806))?.percent == 99)
+    meter.invalidate(event(.sessionEnded, 1807))
+    #expect(meter.partingReading(for: ended, now: time(1827))?.measuredForSnap == nil)
+}
