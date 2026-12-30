@@ -20,7 +20,7 @@ struct HandoffSheet: View {
     @State private var password = ""
     @State private var link: HermesButton.Link?
     @State private var checked: HermesButton.Selection?
-    @State private var receipt: PaseoReceipt?
+    @State private var inspectedReceipt: PaseoReceipt?
     @State private var report: HermesButton.Report?
     @State private var setupNote = ""
     @State private var failure = ""
@@ -53,6 +53,11 @@ struct HandoffSheet: View {
         return HermesButton.Selection(page: page, root: draft.root, task: task, decisions: decisions.sorted())
     }
     private var finished: Bool { report != nil || !failure.isEmpty }
+    private var receipt: PaseoReceipt? {
+        let updated = home.receiptForReview(selection, draftID: draft.id)
+        guard checked == selection, let initial = inspectedReceipt else { return updated }
+        return initial.advanced(by: updated)
+    }
     private var canSend: Bool {
         selection != nil && checked == selection && link != nil && receipt == nil &&
             !home.sendingHandoff && !finished
@@ -119,10 +124,16 @@ struct HandoffSheet: View {
                     home.terminal = true
                 }.accessibilityIdentifier("handoff-open-setup")
             }
-        } else if !failure.isEmpty {
-            Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Color.orange)
+        } else if finished && selection == nil {
+            Text("최신 스냅이나 읽기 권한이 바뀌었습니다. 창을 닫고 기존 인계 기록을 확인하세요.")
         } else if let report {
-            progress(report.receipt, agent: report.agent, duplicate: report.duplicate)
+            progress(report.receipt.advanced(by: receipt), agent: report.agent, duplicate: report.duplicate)
+        } else if !failure.isEmpty {
+            if let receipt {
+                progress(receipt, agent: nil, duplicate: false)
+            } else {
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Color.orange)
+            }
         } else if home.page?.state != "verified" || tasks.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("인계할 사용자 할 일이 없습니다.").font(.headline)
@@ -171,7 +182,7 @@ struct HandoffSheet: View {
                     }
                 }
                 if let receipt {
-                    progress(receipt, agent: nil, duplicate: true)
+                    progress(receipt, agent: nil, duplicate: !home.sendingHandoff)
                 } else if link != nil {
                     SecureField("Paseo 비밀번호가 있을 때만 입력", text: $password)
                 } else if !setupNote.isEmpty {
@@ -197,25 +208,32 @@ struct HandoffSheet: View {
                 case .reserved, .uncertain:
                     Text("생성 여부 확인이 필요합니다. 다시 보내지 말고 Paseo에서 위 제목을 확인하세요.")
                 case .created: Text("새 세션 생성 · 작업 조회 대기 중")
-                case .read: Text("작업 조회 · 근거 확인 대기 중")
+                case .read:
+                    Text("작업 조회 · 근거 확인 대기 중").accessibilityIdentifier("codex-handoff-read")
                 case .acknowledged:
                     Label("Codex가 작업과 근거를 받았습니다.", systemImage: "checkmark.circle.fill").foregroundStyle(accent)
+                        .accessibilityIdentifier("codex-handoff-acknowledged")
                 }
             }
+            if value.phase != .acknowledged && (value.matchesSelection || value.phase == .reserved) {
+                Text("이 창을 열어 두면 같은 인계 기록을 자동으로 다시 확인합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if agent == .approvalRequired {
-                Label("사용자 승인 대기 · Paseo에서 요청을 검토하세요.", systemImage: "hand.raised.fill")
+                Label("조회 당시 사용자 승인 대기 · Paseo에서 요청을 검토하세요.", systemImage: "hand.raised.fill")
                     .foregroundStyle(Color.orange)
             } else if agent == .error || agent == .closed {
                 Text("세션이 중지됐거나 오류가 발생했습니다. Paseo에서 확인하세요.").foregroundStyle(Color.orange)
             }
             Text("작업 완료 여부와 변경 파일은 Paseo에서 확인하세요.").font(.callout).foregroundStyle(.secondary)
-        }.accessibilityIdentifier("codex-handoff-result")
+        }.accessibilityElement(children: .contain).accessibilityIdentifier("codex-handoff-result")
     }
 
     private func inspect(_ selected: HermesButton.Selection?) {
         let ticket = UUID()
         request = ticket
-        link = nil; checked = nil; receipt = nil; setupNote = ""
+        home.watchReview(selected, draftID: draft.id)
+        link = nil; checked = nil; inspectedReceipt = nil; setupNote = ""
         guard let selected, !home.sendingHandoff, !finished else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let paths = RuntimePaths()
@@ -224,7 +242,7 @@ struct HandoffSheet: View {
             let connected = try? HermesButton.Link.load(paths: paths, root: selected.root)
             DispatchQueue.main.async {
                 guard request == ticket, selection == selected else { return }
-                receipt = existing
+                inspectedReceipt = existing
                 link = connected
                 checked = selected
                 if connected == nil {

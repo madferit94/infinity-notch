@@ -58,6 +58,21 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result, {"mode": "preview", "selection": self.selection, "evidence_count": 2})
         self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_reversed_keys_are_canonical_before_prepare_and_dispatch(self):
+        self.selection["decision_keys"] = ["storage", "ui"]
+        self.packet["decisions"].append(dict(DECISION, topic="ui", src=["d_ui"]))
+
+        def invoke(name, args):
+            if name in ("brain_prepare_handoff", "paseo_dispatch_codex"):
+                self.assertEqual(args, self.selection)
+            return self.invoke(name, args)
+
+        original = ["ui", "storage"]
+        result = run.coordinate(invoke, PROJECT, "meter", original, dispatch=True, snapshot=SNAP)
+        self.assertEqual(result["selection"]["decision_keys"], ["storage", "ui"])
+        self.assertEqual(original, ["ui", "storage"])
+        self.assertEqual(self.calls.count("paseo_dispatch_codex"), 1)
+
     def test_pairing_is_exclusive_and_cannot_launch_or_select_a_task(self):
         base = ["hermes_handoff.py", "/MOCK", "--model", "example", "--connect-app"]
         for extra in (["--dispatch"], ["--from-notch"], ["--task", "meter"], ["--decision", "store"],

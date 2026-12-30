@@ -123,6 +123,8 @@ def choose(call, project, task, decisions, snapshot=None):
             "프로젝트와 검증된 스냅을 확인하세요.")
     require(snapshot is None or snapshot == latest, "스냅이 바뀌었습니다. 최신 선택부터 다시 확인하세요.")
     # This also handles explicit task keys outside the three-row short list.
+    # The same two decisions have one identity across the Mac, CLI and Hermes.
+    decisions = sorted(decisions)
     selection = {"project": project, "snapshot": latest, "task_key": task, "decision_keys": decisions}
     packet = call("brain_prepare_handoff", dict(selection, decision_keys=list(decisions)))
     require(packet.get("selection") == selection and packet.get("project") == project and

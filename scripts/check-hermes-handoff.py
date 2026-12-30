@@ -77,13 +77,20 @@ def exercise(source, site, sdk):
         print("Paseo created a new Codex session", flush=True)
         ref = {"reference": status["reference"], "wait_seconds": 0, "include_agent_state": True}
         state = status["state"]
+        support = root.parent / "Support"
+        if (support / "slow-ack").is_file():
+            assert state in ("read", "created"), "Expected an initial receipt before ACK"
+            later = call("paseo_codex_status", {"reference": ref["reference"], "wait_seconds": 25})
+            assert later["reference"] == ref["reference"] and later["session_title"] == status["session_title"]
+            state = later["state"]
+            assert state == "acknowledged"
+            print("Late ACK recovered on the same local receipt without another dispatch.", flush=True)
         if state != "acknowledged":
             steps = (root.parent / "Support" / "steps").read_text(encoding="utf-8")
             raise AssertionError("No receipt, last state " + state + "\n" + steps)
         again = call("paseo_dispatch_codex", preview["selection"])
         assert again["duplicate"] and again["reference"] == status["reference"]
         print("Codex verified evidence and acknowledged. Repeat launch deduplicated.", flush=True)
-        support = root.parent / "Support"
         expect_approval = (support / "approval").is_file()
         if (support / "work").is_file():
             # The approval can arrive just after ACK. Inspect this worker only,
@@ -118,6 +125,7 @@ def main():
     parser.add_argument("--site", type=Path, help="optional isolated Hermes Python dependencies")
     parser.add_argument("--sdk", type=Path, default=Path("build/paseo-loopback"))
     parser.add_argument("--late", action="store_true", help="delay MCP startup until the first Codex request")
+    parser.add_argument("--slow-ack", action="store_true", help="delay ACK beyond the initial 20-second status wait")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--work", action="store_true", help="require one OK file in the empty fixture after ACK")
     action.add_argument("--expect-approval", action="store_true", help="require approval pending and no file after ACK")
@@ -138,6 +146,8 @@ def main():
             directory.mkdir(mode=0o700)
         if args.late:
             (top / "Support" / "late").touch(exist_ok=False)
+        if args.slow_ack:
+            (top / "Support" / "slow-ack").touch(exist_ok=False)
         if args.work or args.expect_approval:
             (top / "Support" / "work").touch(exist_ok=False)
         if args.expect_approval:
@@ -148,9 +158,11 @@ def main():
                                            "XDG_DATA_HOME", "XDG_CACHE_HOME")})
         env["HERMES_HOME"] = str(home / ".hermes")
         command = [sys.executable, "-I", "-B", "-X", "utf8", Path(__file__).resolve(), *paths, "--child"]
-        subprocess.run(command, check=True, cwd=root, env=env, timeout=120)
+        subprocess.run(command, check=True, cwd=root, env=env, timeout=165 if args.slow_ack else 120)
         # The daemon also verifies the ordered local responses and exactly one visible agent.
         assert (top / "Support" / "passed").is_file(), "Local Paseo verification or shutdown failed"
+        assert (top / "Support" / "meter-authenticated").is_file()
+        print("Authenticated meter refresh and watch succeeded for the same single worker.")
         if args.work:
             out = root / "HANDOFF-OK.md"
             assert list(root.iterdir()) == [out] and not out.is_symlink()

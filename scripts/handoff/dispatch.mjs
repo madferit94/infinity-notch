@@ -49,6 +49,14 @@ function receiptFor(ctx, packet) {
   return digest(["notch-dispatch-1", ctx.root, ctx.project, packet.task.id, packet.task.src[0]]);
 }
 
+// Decision keys are a set of at most two ASCII identifiers. Older senders
+// recorded their input order. Never rewrite an existing or in-flight receipt.
+function matchesSelection(row, selection) {
+  if (row.has(digest(selection))) return true;
+  const keys = selection.decision_keys;
+  return keys.length === 2 && row.has(digest({ ...selection, decision_keys: [keys[1], keys[0]] }));
+}
+
 function directory(path, create = false) {
   let made = false;
   if (create) {
@@ -195,10 +203,11 @@ export async function waitForReceipt(ctx, args, signal) {
 
 export async function dispatch(ctx, args, signal) {
   const selection = selectionOf(args);
+  selection.decision_keys.sort(); // selectionOf made a private copy
   const ref = receiptFor(ctx, verify(ctx, selection));
   // An earlier acknowledgement only covers the earlier selection. Report a
   // mismatch instead of silently implying that new decisions were delivered.
-  const duplicate = row => ({ ...row.status(), duplicate: true, selection_matches: row.has(digest(selection)) });
+  const duplicate = row => ({ ...row.status(), duplicate: true, selection_matches: matchesSelection(row, selection) });
   const existing = receipt(ctx, ref);
   if (existing) return duplicate(existing);
   requireValue(!signal?.aborted, "cancelled");
@@ -240,7 +249,7 @@ export function recipient(ctx, ref, input) {
   function load() {
     const packet = verify(ctx, selection);
     const row = receipt(ctx, ref);
-    requireValue(row && receiptFor(ctx, packet) === ref && row.has(digest(selection)), "receipt_mismatch");
+    requireValue(row && receiptFor(ctx, packet) === ref && matchesSelection(row, selection), "receipt_mismatch");
     return { row, packet, proof: acknowledgement(packet) };
   }
   return {

@@ -18,8 +18,14 @@ final class BrainHomeModel: ObservableObject {
     @Published private(set) var localExample: String?
     @Published private(set) var receipts: [String] = []
     @Published private(set) var handoffReceipt: PaseoReceipt?
-    private(set) var handoffWatch: PaseoReceipt.Watch?
-    @Published var handoffDraft: HandoffDraft?
+    private var detailWatch: PaseoReceipt.Watch?
+    private var reviewTarget: HermesButton.Selection?
+    @Published private var reviewReceipt: PaseoReceipt?
+    @Published var handoffDraft: HandoffDraft? {
+        didSet {
+            if handoffDraft?.id != oldValue?.id { reviewTarget = nil; reviewReceipt = nil }
+        }
+    }
     @Published private(set) var sendingHandoff = false
     @Published private(set) var loadingPage = false
     @Published var terminal = false
@@ -40,7 +46,7 @@ final class BrainHomeModel: ObservableObject {
     func reload(root preferred: String? = nil) {
         revision += 1
         loadingPage = true
-        handoffWatch = nil; handoffReceipt = nil
+        detailWatch = nil; handoffReceipt = nil
         pageRevision += 1
         let ticket = pageRevision, desired = preferred ?? root ?? lastRequestedRoot
         lastRequestedRoot = desired
@@ -95,16 +101,45 @@ final class BrainHomeModel: ObservableObject {
     func checkDisplayedPolicy(_ disk: Policy?, revision: Int, watch: PaseoReceipt.Watch?, receipt: PaseoReceipt?) {
         guard revision == pageRevision else { return }
         guard displayedDiskPolicy == disk else { reload(); return }
-        if watch == handoffWatch && receipt != handoffReceipt { handoffReceipt = receipt }
+        guard let watch, watch == handoffWatch else { return }
+        if watch == detailWatch && receipt != handoffReceipt { handoffReceipt = receipt }
+        if let receipt { recordReview(receipt, watch: watch) }
+    }
+
+    // Reuse the window's existing, read-only policy/receipt poll. A review
+    // opened from the notch does not necessarily have a task detail underneath.
+    var handoffWatch: PaseoReceipt.Watch? {
+        guard let draft = handoffDraft else { return detailWatch }
+        guard let target = reviewTarget, target.root == draft.root, target.root == root,
+              target.snapshot == page?.snapshot, scope?.paseoHandoffAllowed == true, !policy.paused,
+              reviewReceipt?.phase != .acknowledged else { return nil }
+        return target.watch
+    }
+
+    func watchReview(_ target: HermesButton.Selection?, draftID: UUID) {
+        guard handoffDraft?.id == draftID, reviewTarget != target else { return }
+        reviewTarget = target
+        reviewReceipt = nil
+    }
+
+    func receiptForReview(_ target: HermesButton.Selection?, draftID: UUID) -> PaseoReceipt? {
+        guard handoffDraft?.id == draftID, let target, reviewTarget == target else { return nil }
+        return reviewReceipt
+    }
+
+    private func recordReview(_ receipt: PaseoReceipt, watch: PaseoReceipt.Watch) {
+        guard handoffDraft != nil, reviewTarget?.watch == watch else { return }
+        let next = reviewReceipt?.advanced(by: receipt) ?? receipt
+        if next != reviewReceipt { reviewReceipt = next }
     }
 
     func watchHandoff(decisions: [String]) {
         guard let root, let page, let task = entry?.topic, scope?.paseoHandoffAllowed == true else {
-            handoffWatch = nil; handoffReceipt = nil
+            detailWatch = nil; handoffReceipt = nil
             return
         }
         let watch = BrainMCP.paseoReceiptWatch(page, root: root, task: task, decisions: decisions)
-        if handoffWatch != watch { handoffWatch = watch; handoffReceipt = nil }
+        if detailWatch != watch { detailWatch = watch; handoffReceipt = nil }
     }
 
     func reviewHandoff(decisions: [String]) {
@@ -135,8 +170,11 @@ final class BrainHomeModel: ObservableObject {
                 self.sendingHandoff = false
                 guard self.handoffDraft?.id == draft.id, self.root == selection.root,
                       self.scope?.paseoHandoffAllowed == true, !self.policy.paused else { return }
-                if case .success(let report) = result, self.handoffWatch == selection.watch {
-                    self.handoffReceipt = report.receipt
+                if case .success(let report) = result {
+                    self.recordReview(report.receipt, watch: selection.watch)
+                    if self.detailWatch == selection.watch {
+                        self.handoffReceipt = self.handoffReceipt?.advanced(by: report.receipt) ?? report.receipt
+                    }
                 }
                 completion(result)
             }
@@ -145,7 +183,7 @@ final class BrainHomeModel: ObservableObject {
 
     func choose(_ id: String?, reviewing: Bool = false) {
         revision += 1
-        handoffWatch = nil; handoffReceipt = nil
+        detailWatch = nil; handoffReceipt = nil
         self.reviewing = reviewing; selected = id; source = nil; terminal = false; ontologyOpen = false; stone = nil; records = nil; note = ""
     }
     func showStone(_ value: Stone) {

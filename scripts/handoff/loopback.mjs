@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { example, selection } from "./fixtures.mjs";
 import { codexModels, hermesSettings, loadMCP, loadModule, mcpServer, options, paseoClient } from "../paseo-handoff.mjs";
+import { meterClientOptions, watch } from "../paseo-meter.mjs";
 
 const root = realpathSync(process.cwd()), top = dirname(root);
 assert.equal(dirname(top), realpathSync(tmpdir()));
@@ -20,6 +21,7 @@ const home = join(top, "EmptyHome"), support = join(top, "Support"), brain = joi
 for (const dir of [home, support, brain]) assert.equal(realpathSync(dir), dir);
 const sdkFile = join(support, "sdk.txt");
 const late = existsSync(join(support, "late"));
+const slowAck = existsSync(join(support, "slow-ack"));
 const work = existsSync(join(support, "work"));
 const approval = existsSync(join(support, "approval"));
 const artifact = join(root, "HANDOFF-OK.md");
@@ -126,6 +128,9 @@ async function responses(session) {
         return res.writeHead(422).end();
       }
       report("turn " + (count + 1));
+      // Hold the reply after the worker has read the selection. Exceed the
+      // coordinator's twenty-second wait without blocking receipt polling.
+      if (slowAck && expected === "call_1") await delay(33500);
       const item = response(body, ++count);
       expected = item.call_id ?? "finished";
       report(item.name ?? "final");
@@ -203,7 +208,9 @@ async function serve(sdk) {
     ctx.client = () => paseoClient(target.port, { INOTCH_PASEO_PASSWORD: password }, sdk);
     assert.ok(Array.isArray((await codexModels(ctx)).models));
     report("catalog");
-    observer = await ctx.client();
+    // Observe independently with the actual read-only meter transport.
+    const { createPaseoClient } = await loadModule("@getpaseo/client", sdk);
+    observer = createPaseoClient(meterClientOptions(target.port, { INOTCH_PASEO_PASSWORD: password }));
     await observer.connect();
     assert.equal((await observer.agents.list()).entries.length, 0);
     const mcp = mcpServer(api, ctx, options(["serve", ctx.model]));
@@ -211,7 +218,7 @@ async function serve(sdk) {
     mcp.onclose = () => { closed = true; };
     await mcp.connect(new api.StdioServerTransport());
     const finished = () => existsSync(join(support, "finished")) && model.done();
-    for (let i = 0; i < 600 && !finished() && !closed; i++) {
+    for (let i = 0; i < (slowAck ? 1050 : 600) && !finished() && !closed; i++) {
       await delay(100);
       if (i % 50 === 49) {
         const rows = (await observer.agents.list()).entries;
@@ -222,6 +229,14 @@ async function serve(sdk) {
     assert.ok(model.done(), "missing complete local Codex turn");
     const { entries } = await observer.agents.list();
     assert.equal(entries.length, 1);
+    const agentId = entries[0].agent.id;
+    assert.equal((await observer.agents.ref(agentId).refresh()).agent?.id, agentId);
+    const stop = new AbortController();
+    let reports = 0;
+    await watch(observer, agentId, () => assert.fail("initial sample is only a baseline"),
+      stop.signal, 0, () => { reports++; stop.abort(); });
+    assert.equal(reports, 1);
+    writeFileSync(join(support, "meter-authenticated"), "", { flag: "wx" });
     if (approval) {
       assert.ok(entries[0].agent.pendingPermissions.length > 0);
       assert.ok(!existsSync(artifact));

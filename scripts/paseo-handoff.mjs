@@ -225,6 +225,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main().catch(error => {
     const code = error instanceof HandoffError ? error.message : "helper_or_sdk_unavailable";
     console.error("인계 준비 실패 · " + code + " · 프로젝트 루트, 읽기·인계 허용, 개발 앱, SDK를 확인하세요.");
+    if (code === "paseo_unavailable" && process.argv[2] === "models") {
+      console.error("로컬 데몬과 포트를 확인하세요. 인증된 Paseo는 모델 조회에도 INOTCH_PASEO_PASSWORD가 필요합니다.");
+    }
     process.exitCode = 1;
   });
 }

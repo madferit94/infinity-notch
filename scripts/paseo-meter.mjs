@@ -50,6 +50,25 @@ export function options(argv) {
   return { ids, port, probe };
 }
 
+// Probe and watch use the same loopback transport. Only the SDK needs the
+// daemon password. The native meter gets neither it nor other shell secrets.
+export function meterClientOptions(port, env = process.env) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid port");
+  const password = env.INOTCH_PASEO_PASSWORD;
+  if (password != null && (typeof password !== "string" || Buffer.byteLength(password) > 4096 ||
+      password.includes("\0"))) throw new Error("invalid credential");
+  return { url: "ws://127.0.0.1:" + port + "/ws", ...(password ? { password } : {}),
+    connectTimeoutMs: 8000, reconnect: { enabled: false } };
+}
+
+export function meterHelperEnvironment(support, env = process.env) {
+  const child = { INOTCH_SUPPORT: support };
+  for (const key of ["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "INOTCH_BRAIN", "SystemRoot", "WINDIR"]) {
+    if (env[key]) child[key] = env[key];
+  }
+  return child;
+}
+
 // Refetching an old lastUsage is NOT a new measurement. Prime on first sight, resume
 // and identity change. A transition to a missing value explicitly clears the gauge.
 const clear = row => ({ ...row, contextWindowUsedTokens: null, contextWindowMaxTokens: null });
@@ -103,14 +122,16 @@ async function main() {
   const { ids, port, probe } = config;
   const support = process.env.INOTCH_SUPPORT || join(homedir(), "Library/Application Support/InfinityNotch");
   const helper = join(support, "bin/inotch");
+  const transport = meterClientOptions(port);
+  const helperEnv = meterHelperEnvironment(support);
+  delete process.env.INOTCH_PASEO_PASSWORD;
   const local = createRequire(new URL("../build/paseo-meter/package.json", import.meta.url));
   const { createPaseoClient } = await import(pathToFileURL(local.resolve("@getpaseo/client")).href);
-  const client = createPaseoClient({ url: "ws://127.0.0.1:" + port + "/ws",
-    connectTimeoutMs: 8000, reconnect: { enabled: false } });
+  const client = createPaseoClient(transport);
   const active = new Map();
   function send(row) {
     const sent = spawnSync(helper, ["meter", "paseo"], {
-      input: JSON.stringify(row), encoding: "utf8", timeout: 2500, maxBuffer: 4096
+      input: JSON.stringify(row), encoding: "utf8", timeout: 2500, maxBuffer: 4096, env: helperEnv
     });
     if (sent.status !== 0) throw new Error("meter unavailable");
     if (row.contextWindowUsedTokens == null) active.delete(row.paseoId);
@@ -153,7 +174,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(() => {
-    console.error("연결 중단 · SDK 설치, 로컬 데몬과 포트, 전체 ID, 앱 helper를 확인하세요.");
+    console.error("연결 중단 · SDK, 로컬 포트, 전체 ID와 앱 helper를 확인하세요. 인증된 Paseo는 INOTCH_PASEO_PASSWORD가 필요합니다.");
     process.exitCode = 1;
   });
 }

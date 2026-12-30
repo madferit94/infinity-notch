@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { dispatch, dispatchStatus, HandoffError, recipient, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
@@ -75,6 +75,54 @@ test("race across Hermes calls and a later unrelated snapshot cannot create a du
   };
   assert.equal((await dispatch(ctx, newer)).duplicate, false);
   assert.equal(ctx.calls.length, 2);
+});
+
+test("decision order is immaterial, including pre-upgrade receipts and recipients", async t => {
+  const ctx = fixture(t);
+  Object.assign(ctx, { root: "/tmp/MOCK Project", brain: "/tmp/Brain", project: "p_1e667d88" });
+  const input = { ...selection, project: ctx.project, decision_keys: ["ui", "storage"] };
+  const ordered = { ...input, decision_keys: ["storage", "ui"] };
+  const result = await dispatch(ctx, input);
+  assert.deepEqual(input.decision_keys, ["ui", "storage"]);
+  const sent = JSON.parse(ctx.calls[0].config.mcpServers.inotch_receiver.env.INOTCH_SELECTION);
+  assert.deepEqual(sent, ordered);
+  const dir = join(ctx.support, "paseo-handoffs-v1", "0b4dee52081f0cb0b2e2af72044baee2b052d0ddeb0a2ee52ff616cc6c13ccec",
+    result.reference);
+  const canonical = "896176b1cb13a37b0872b5cc7c9a589d44c9fe80f3d2d0e8fd8e28aaecc88551";
+  const legacy = "df1db8d7b2ddb65d4041b33b536b54d1546ae43253a2d5c1b0b54f32f83444f4";
+  for (const old of [false, true]) {
+    if (old) renameSync(join(dir, canonical), join(dir, legacy));
+    for (const request of [input, ordered]) {
+      const reply = await dispatch(ctx, request);
+      assert.ok(reply.duplicate && reply.selection_matches);
+      const worker = recipient(ctx, result.reference, request);
+      const evidence = worker.read({}).acknowledgement;
+      assert.equal(worker.acknowledge(evidence).state, "acknowledged");
+    }
+    for (const patch of [{ decision_keys: [] }, { decision_keys: ["storage"] },
+        { decision_keys: ["ui", "other"] }, { snapshot: "s_aaaaaaaaaaaaaaaa" }]) {
+      const changed = { ...input, ...patch };
+      const duplicate = await dispatch(ctx, changed);
+      assert.ok(duplicate.duplicate && !duplicate.selection_matches);
+      assert.throws(() => recipient(ctx, result.reference, changed).read({}), /receipt_mismatch/);
+    }
+  }
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("a late ACK is observable through the original receipt without another launch", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const worker = recipient(ctx, reference, selection);
+  const { acknowledgement } = worker.read({});
+  const early = await waitForReceipt(ctx, { reference, wait_seconds: 0 });
+  assert.equal(early.state, "read");
+  ctx.client = () => { throw new Error("a local receipt update must not connect to Paseo"); };
+  worker.acknowledge(acknowledgement);
+  const later = await waitForReceipt(ctx, { reference });
+  assert.equal(later.state, "acknowledged");
+  assert.equal(early.session_title, later.session_title);
+  assert.equal(ctx.calls.length, 1);
 });
 
 test("no startup, prompt injection, permission override or path supplied through tool arguments", async t => {

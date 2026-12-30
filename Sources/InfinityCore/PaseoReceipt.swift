@@ -8,10 +8,29 @@ public struct PaseoReceipt: Equatable, Sendable {
     public let sessionTitle: String
     public let matchesSelection: Bool
 
+    /// An older disk read can finish after a newer command response. Apply only
+    /// progress for the same watch, never a phase regression or another session.
+    public func advanced(by update: Self?) -> Self {
+        guard let update, update.sessionTitle == sessionTitle,
+              matchesSelection == update.matchesSelection || (phase == .reserved && !matchesSelection)
+        else { return self }
+        func rank(_ stage: Phase) -> Int {
+            switch stage {
+            case .reserved: 0
+            case .uncertain: 1
+            case .created: 2
+            case .read: 3
+            case .acknowledged: 4
+            }
+        }
+        return rank(update.phase) >= rank(phase) ? update : self
+    }
+
     /// Values are derived from one permitted, verified page. Keep only hashes and the
     /// project scope for polling, never the text of a task, a decision or a conversation.
     public struct Watch: Equatable, Sendable {
         let root, project, reference, selectionHash: String
+        private let legacySelectionHash: String?
 
         // JSON.stringify in scripts/handoff/dispatch.mjs. All selection fields have
         // already passed the key grammar in BrainMCP. Protocol vectors are in CoreTests.
@@ -20,9 +39,15 @@ public struct PaseoReceipt: Equatable, Sendable {
             self.root = root
             self.project = project
             self.reference = try Self.hash(["notch-dispatch-1", root, project, taskID, source])
-            let keys = String(decoding: try Self.json(decisions), as: UTF8.self)
-            let canonical = #"{"project":"\#(project)","snapshot":"\#(snapshot)","task_key":"\#(task)","decision_keys":\#(keys)}"#
-            self.selectionHash = Hashing.sha256Hex(canonical)
+            func digest(_ order: [String]) throws -> String {
+                let keys = String(decoding: try Self.json(order), as: UTF8.self)
+                let canonical = #"{"project":"\#(project)","snapshot":"\#(snapshot)","task_key":"\#(task)","decision_keys":\#(keys)}"#
+                return Hashing.sha256Hex(canonical)
+            }
+            let ordered = decisions.sorted()
+            self.selectionHash = try digest(ordered)
+            // Older CLI and chat runs could persist the opposite order.
+            self.legacySelectionHash = ordered.count == 2 ? try digest(Array(ordered.reversed())) : nil
         }
 
         static func json(_ fields: [String]) throws -> Data {
@@ -54,7 +79,7 @@ public struct PaseoReceipt: Equatable, Sendable {
             let progress: [Phase] = [.acknowledged, .read, .created, .uncertain]
             let phase = progress.first { marked($0.rawValue) } ?? .reserved
             return PaseoReceipt(phase: phase, sessionTitle: "Notch " + String(reference.prefix(12)),
-                                matchesSelection: marked(selectionHash))
+                                matchesSelection: marked(selectionHash) || legacySelectionHash.map(marked) == true)
         }
     }
 }

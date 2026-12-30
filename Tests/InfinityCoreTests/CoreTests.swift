@@ -2911,6 +2911,61 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(watch.read(paths: paths, policy: policy) == nil)
 }
 
+@Test func receiptRecognizesExistingDecisionPairsInBothOrders() throws {
+    let f = try Fixture(), root = "/tmp/MOCK Project", project = "p_1e667d88"
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": f.dir.path, "INOTCH_BRAIN": "/tmp/Brain"])
+    var scope = Policy.Project(root: root)
+    scope.terminalReadAllowed = true
+    scope.paseoHandoffAllowed = true
+    let policy = Policy(projects: [scope])
+    func watch(_ keys: [String], snapshot: String = "s_0123456789abcdef") throws -> PaseoReceipt.Watch {
+        try PaseoReceipt.Watch(root: root, project: project, snapshot: snapshot, task: "meter",
+                               decisions: keys, taskID: "t_0123456789abcdef1234", source: "d_111")
+    }
+    let sorted = try watch(["storage", "ui"])
+    let reversed = try watch(["ui", "storage"])
+    #expect(sorted == reversed)
+    #expect(sorted.selectionHash == "896176b1cb13a37b0872b5cc7c9a589d44c9fe80f3d2d0e8fd8e28aaecc88551")
+    let group = try PaseoReceipt.Watch.hash([root, paths.brain.path, project])
+    var dir = paths.support
+    func make(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    // Only the historical, unsorted marker exists. The brain path here is
+    // part of the Node test vector and is never opened or written.
+    for part in ["paseo-handoffs-v1", group, sorted.reference] {
+        dir.appendPathComponent(part)
+        try make(dir)
+    }
+    try make(dir.appendingPathComponent("df1db8d7b2ddb65d4041b33b536b54d1546ae43253a2d5c1b0b54f32f83444f4"))
+    try make(dir.appendingPathComponent("acknowledged"))
+    #expect(sorted.read(paths: paths, policy: policy)?.matchesSelection == true)
+    #expect(reversed.read(paths: paths, policy: policy)?.phase == .acknowledged)
+    for keys in [[], ["storage"], ["ui", "other"]] {
+        #expect(try watch(keys).read(paths: paths, policy: policy)?.matchesSelection == false)
+    }
+    let changed = try watch(["storage", "ui"], snapshot: "s_1111111111111111")
+    #expect(changed.read(paths: paths, policy: policy)?.matchesSelection == false)
+}
+
+@Test func slowReceiptOnlyAdvancesTheSameSelection() {
+    func receipt(_ phase: PaseoReceipt.Phase, _ matches: Bool = true, _ title: String = "Notch test") -> PaseoReceipt {
+        PaseoReceipt(phase: phase, sessionTitle: title, matchesSelection: matches)
+    }
+    var shown = receipt(.reserved, false)
+    for phase in [PaseoReceipt.Phase.reserved, .uncertain, .created, .read, .acknowledged] {
+        shown = shown.advanced(by: receipt(phase))
+        #expect(shown.phase == phase && shown.matchesSelection)
+    }
+    #expect(shown.advanced(by: receipt(.read)) == shown)
+    #expect(shown.advanced(by: nil) == shown)
+    let read = receipt(.read)
+    #expect(read.advanced(by: receipt(.acknowledged, true, "Notch other")) == read)
+    #expect(read.advanced(by: receipt(.acknowledged, false)) == read)
+    #expect(receipt(.read, false).advanced(by: shown).matchesSelection == false)
+}
+
 @Test func manualHermesButtonRechecksScopeAndUsesOnlyOneReceipt() throws {
     let f = try Fixture(), fm = FileManager.default
     let base = f.dir.resolvingSymlinksInPath()

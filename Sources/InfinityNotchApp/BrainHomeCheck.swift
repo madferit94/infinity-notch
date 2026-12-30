@@ -350,6 +350,69 @@ extension Delegate {
             try require(!FileManager.default.fileExists(atPath: support.appendingPathComponent(directory).path))
         }
         print("manualHandoffGate=true")
+        // Only the isolated development fixture may exercise the real-marker
+        // branch. No button pairing, interpreter or external daemon is present.
+        let sandbox = support.deletingLastPathComponent()
+        try require(RuntimePaths.isDevelopmentBundle && sandbox.lastPathComponent.hasPrefix("sessions-") &&
+                    sandbox.deletingLastPathComponent().lastPathComponent == "build" &&
+                    support.lastPathComponent == "Support" && paths.brain.path == sandbox.appendingPathComponent("Brain").path &&
+                    sandbox.resolvingSymlinksInPath().path == sandbox.path &&
+                    support.resolvingSymlinksInPath().path == support.path &&
+                    paths.brain.resolvingSymlinksInPath().path == paths.brain.path)
+        let fixture = CommonEvent(agentType: .codex, sessionId: "MOCK-receipt", projectId: projectID,
+            projectRoot: projectRoot, eventType: .promptSubmitted, origin: .hook, sourceName: "MOCK receipt test",
+            payload: ["text": "[할일 lateack] MOCK 인수 기록 표시 검사"], verification: .userStated)
+        try await wait("ready for receipt fixture") { !model.busy }
+        model.run { engine in
+            guard let ledger = engine.coordinator else { throw ContextError.invalid }
+            guard try ledger.store.insert(fixture), try ledger.snap(projectId: projectID).status == .verified
+            else { throw ContextError.invalid }
+            return nil
+        }
+        try await wait("receipt fixture snap") { !model.busy }
+        home.choose(nil)
+        home.reload(root: projectRoot)
+        try await wait("receipt fixture visible") { home.page?.entries.contains { $0.topic == "lateack" } == true }
+        guard let page = home.page, let snap = page.snapshot, let item = page.entries.first(where: { $0.topic == "lateack" }),
+              let choice = HermesButton.Selection(page: page, root: projectRoot, task: "lateack", decisions: [])
+        else { throw ContextError.invalid }
+        // Construct the wire markers independently, not through a write API in the app.
+        func hash(_ value: Any) throws -> String {
+            Hashing.sha256Hex(try JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]))
+        }
+        let group = try hash([projectRoot, paths.brain.path, projectID])
+        let ref = try hash(["notch-dispatch-1", projectRoot, projectID, item.id, fixture.deliveryId])
+        let key = Hashing.sha256Hex(#"{"project":"\#(projectID)","snapshot":"\#(snap)","task_key":"lateack","decision_keys":[]}"#)
+        func mark(_ path: URL) throws {
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        var directory = support
+        for name in ["paseo-handoffs-v1", group, ref] {
+            directory.appendPathComponent(name)
+            try mark(directory)
+        }
+        try mark(directory.appendingPathComponent(key))
+        try mark(directory.appendingPathComponent("read"))
+        let draft = HandoffDraft(root: projectRoot, task: "lateack")
+        home.handoffDraft = draft
+        try await wait("review read without detail view") {
+            home.selected == nil && home.handoffWatch == choice.watch &&
+                w.attachedSheet?.diagnosticControl("codex-handoff-read") != nil
+        }
+        guard let review = w.attachedSheet else { throw ContextError.invalid }
+        try mark(directory.appendingPathComponent("acknowledged"))
+        try await wait("same open sheet received delayed ACK") {
+            w.attachedSheet === review && home.handoffDraft?.id == draft.id &&
+                home.receiptForReview(choice, draftID: draft.id)?.phase == .acknowledged &&
+                review.diagnosticControl("codex-handoff-acknowledged") != nil
+        }
+        try require(home.handoffWatch == nil && !home.sendingHandoff && board.string(forType: .string) == prompt)
+        guard let close = review.diagnosticControl("cancel-codex-handoff") else { throw ContextError.invalid }
+        try press(close)
+        try await wait("review stopped after close") { home.handoffDraft == nil && w.attachedSheet == nil }
+        try require(home.receiptForReview(choice, draftID: draft.id) == nil && home.handoffWatch == nil)
+        print("lateReceiptInOpenSheet=true")
         home.setRead(false)
         try await wait("handoff revoked") {
             home.scope?.terminalReadAllowed != true && home.scope?.paseoHandoffAllowed != true && !model.busy && home.page != nil
