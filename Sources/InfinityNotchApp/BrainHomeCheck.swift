@@ -176,6 +176,12 @@ extension Delegate {
         let copied = board.string(forType: .string) ?? ""
         try require(copied.contains("context questions") && copied.contains("context search") && copied.contains(card.session.projectId))
         try await capture("brain-terminal.png")
+        home.choose(todo.id)
+        try await wait("agent task") { home.entry?.isAgentWrittenTask == true }
+        try require(control("copy-task-handoff") == nil)
+        home.copyHandoff(decisions: [], to: board)
+        try require(board.string(forType: .string) == copied)
+        home.choose(nil)
         // The ontology page: the same records as objects and relations, with every rule holding.
         try await pressWhenEnabled("home-ontology")
         try await wait("ontology page") { home.ontologyOpen && home.ontology != nil }
@@ -270,13 +276,18 @@ extension Delegate {
             origin: .devMock, sourceName: "개발용 예시(MOCK)",
             payload: ["text":"[결정 recovery] 복구 검사 유지 이유: 회귀 방지 inotch:run:" + observed.deliveryId],
             verification: .userStated)
+        let action = CommonEvent(agentType: .codex, sessionId: "MOCK-review", projectId: projectID,
+            projectRoot: projectRoot, eventType: .promptSubmitted, timestamp: observed.timestamp.addingTimeInterval(0.2),
+            origin: .devMock, sourceName: "개발용 예시(MOCK)", providerKeys: ["prompt_id": "MOCK-action"],
+            payload: ["text":"[할일 inspect] 회귀 원인 찾기\nMOCK-private-line"], verification: .userStated)
         model.run { engine in
             _ = try engine.paths.spool.write(observed)
             _ = try engine.paths.spool.write(declaration)
+            _ = try engine.paths.spool.write(action)
             return nil
         }
         try await wait("linked run inputs") {
-            !model.busy && model.cards.filter { $0.session.projectId == projectID }.reduce(0) { $0 + $1.session.unsnappedCount } == 2
+            !model.busy && model.cards.filter { $0.session.projectId == projectID }.reduce(0) { $0 + $1.session.unsnappedCount } == 3
         }
         try await pressWhenEnabled("home-project-snap")
         try await wait("linked run saved") {
@@ -292,6 +303,24 @@ extension Delegate {
         try require(home.source?.storedText?.contains("swift test") == true && home.source?.line == 1)
         try await capture("brain-linked-run.png")
         print("decisionRunSource=true")
+        home.closeSource()
+        guard let task = home.page?.entries.first(where: { $0.topic == "inspect" }) else { throw ContextError.invalid }
+        home.choose(task.id)
+        try await wait("read gate") { control("handoff-read-settings") != nil }
+        try require(control("copy-task-handoff") == nil)
+        home.setRead(true)
+        try await wait("handoff permission") { home.scope?.terminalReadAllowed == true && !model.busy && home.page != nil }
+        home.choose(task.id)
+        try await pressWhenEnabled("copy-task-handoff")
+        try await wait("selection copy") { board.string(forType: .string)?.contains("brain_prepare_handoff") == true }
+        let prompt = board.string(forType: .string) ?? ""
+        try require(prompt.contains("MOCK") && prompt.contains("inspect") && prompt.contains(projectID)
+                    && !prompt.contains("회귀 원인") && !prompt.contains("MOCK-private-line")
+                    && !prompt.contains(action.sessionId) && !prompt.contains(projectRoot))
+        try await capture("brain-task-handoff.png")
+        home.setRead(false)
+        try await wait("handoff revoked") { home.scope?.terminalReadAllowed != true && !model.busy && home.page != nil }
+        print("taskHandoffCopy=true")
         // Exercise the same fallback used when the optional stone images cannot be decoded.
         var fallbackSelection: Stone?
         let fallback = BrainStoneRing(project: "Notch", states: [:], select: { fallbackSelection = $0 }, image: { _ in nil })

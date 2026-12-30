@@ -25,6 +25,7 @@ run() {
 run build-app scripts/bundle-app.sh
 if [ $failed -ne 0 ]; then echo "앱을 만들지 못해 검사를 돌리지 않았습니다 · 기록 $logs"; exit 1; fi
 run unit-tests scripts/test.sh
+run check-context-lab python3 scripts/check-context-lab.py
 for check in app sounds window-keys auto-snap graph-files; do run "check-$check" "scripts/check-$check.sh"; done
 for check in workflow sessions erase paseo-status paseo-link hook-install freshness terminal visuals graph brain-home snap-visible; do
     run "check-$check" python3 "scripts/check-$check.py"

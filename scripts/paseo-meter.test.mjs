@@ -59,6 +59,17 @@ test("a baseline never grants permission to clear another reading", () => {
   assert.equal(changed(null), null);
   for (const port of ["+6767", " 6767", "0x1A6F", "1e3", "1.5"]) assert.equal(options(["a1", port]), null);
 });
+test("Paseo internal helpers and unavailable providers retract stale values", () => {
+  for (const state of [{ internal: true }, { providerUnavailable: true }]) {
+    const changed = observe("a1");
+    const gone = { ...row, ...state };
+    assert.equal(projectUsage(gone, "a1"), null);
+    assert.equal(changed(row), null);
+    assert.equal(changed({ ...row, lastUsage: { ...row.lastUsage, contextWindowUsedTokens: 93 } }).contextWindowUsedTokens, 93);
+    assert.equal(changed(gone).contextWindowUsedTokens, null);
+    assert.equal(changed(row), null);
+  }
+});
 test("polling uses only the requested ref and refresh, without resending a baseline", async () => {
   const stop = new AbortController(), emitted = [];
   let i = 0;

@@ -175,6 +175,32 @@ final class BrainHomeModel: ObservableObject {
         board.clearContents()
         note = board.setString(text, forType: .string) ? "프로젝트 폴더의 터미널에서 실행하세요." : "복사 실패"
     }
+    func copyHandoff(decisions: [String], to board: NSPasteboard) {
+        guard let root, scope?.terminalReadAllowed == true, scope?.textMode == .scanned,
+              let item = entry, BrainMCP.assignable(item), let task = item.topic,
+              let page, let snapshot = page.snapshot else { note = "읽기 허용과 열린 할 일을 확인하세요."; return }
+        revision += 1
+        let ticket = revision
+        note = "최신 스냅과 근거 확인 중…"
+        panel.withStorage { [weak self] engine in
+            let result = Result {
+                try BrainMCP.handoffPrompt(paths: engine.paths, cwd: root, project: page.project, snapshot: snapshot,
+                                           task: task, decisions: decisions)
+            }
+            DispatchQueue.main.async {
+                guard let self, self.revision == ticket, self.entry?.id == item.id,
+                      self.page?.snapshot == snapshot, self.root == root else { return }
+                switch result {
+                case .success(let prompt):
+                    board.clearContents()
+                    self.note = board.setString(prompt, forType: .string)
+                        ? "인계 요청을 복사했습니다. 같은 프로젝트의 Hermes나 새 세션에 붙여 넣으세요." : "복사 실패"
+                case .failure:
+                    self.note = "인계할 수 없습니다. 읽기 권한을 확인하고 프로젝트를 다시 열어 최신 할 일을 선택하세요."
+                }
+            }
+        }
+    }
     func copyQuestion(_ question: BrainReviewQuestion, to board: NSPasteboard) {
         guard scope?.textMode == .scanned, let snapshot = page?.snapshot,
               questions.contains(where: { $0.id == question.id }) else { note = "질문을 다시 열어 주세요."; return }

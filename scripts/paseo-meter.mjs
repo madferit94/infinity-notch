@@ -12,7 +12,8 @@ const supported = new Set(["claude", "codex", "hermes", "antigravity", "antigrav
 
 export function projectUsage(agent, expectedId) {
   if (!agent || agent.id !== expectedId || !validId(expectedId) ||
-      agent.archivedAt != null || !["running", "idle"].includes(agent.status)) return null;
+      agent.archivedAt != null || agent.internal === true || agent.providerUnavailable === true ||
+      !["running", "idle"].includes(agent.status)) return null;
   const { runtimeInfo, persistence, lastUsage, provider, cwd } = agent;
   if (!supported.has(provider) || typeof cwd !== "string" || !cwd.startsWith("/") || cwd.includes("\0")) return null;
   const handles = [runtimeInfo, persistence].filter(h => h != null);

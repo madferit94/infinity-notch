@@ -123,7 +123,9 @@ struct BrainHomeView: View {
                             else if home.reviewing, home.scope?.textMode == .scanned { reviewPage }
                             else if let stone = home.stone, let scope = home.scope { stonePage(stone, scope) }
                             else { overview(height: available.size.height) }
-                            if !home.note.isEmpty { Text(home.note).font(.callout).foregroundStyle(cyan) }
+                            if !home.note.isEmpty && home.entry.map(BrainMCP.assignable) != true {
+                                Text(home.note).font(.callout).foregroundStyle(cyan)
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
                     }
                 }
@@ -382,6 +384,13 @@ struct BrainHomeView: View {
                     if !home.note.isEmpty { Text(home.note).font(.caption).foregroundStyle(cyan) }
                 }
             }
+            if BrainMCP.assignable(entry) {
+                TaskHandoff(home: home, board: queryBoard)
+                    .id(entry.id + (home.page?.snapshot ?? ""))
+            } else if entry.isAgentWrittenTask && entry.state == "open" {
+                Label("에이전트가 제안한 일입니다. 직접 할 일로 기록한 뒤 스냅하면 인계할 수 있습니다.", systemImage: "person.crop.circle.badge.questionmark")
+                    .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+            }
             if !agents.isEmpty { BrainBranches(stone: stone, sessions: agents) }
             Label("근거 세션 " + String(agents.count) + "개", systemImage: "link").font(.headline)
             ForEach(entry.citations) { citationCard($0) }
@@ -509,6 +518,64 @@ struct BrainHomeView: View {
             Text(home.policy.paused ? "수집 일시정지" : "수집 허용")
             ForEach(home.receipts, id: \.self) { Text($0).font(.caption).foregroundStyle(secondaryInk) }
         }
+    }
+}
+
+private struct TaskHandoff: View {
+    @ObservedObject var home: BrainHomeModel
+    let board: NSPasteboard
+    @State private var keys: Set<String> = []
+
+    private var decisions: [BrainEntry] {
+        (home.page?.entries ?? []).filter { $0.kind == "decision" && $0.state == "current" && $0.topic != nil }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("다음 세션에 인계", systemImage: "arrow.triangle.branch").font(.headline)
+                Spacer()
+                if home.scope?.terminalReadAllowed == true {
+                    Button { home.copyHandoff(decisions: keys.sorted(), to: board) } label: {
+                        Label("인계 요청 복사", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent).tint(gold).foregroundStyle(ink)
+                    .accessibilityIdentifier("copy-task-handoff")
+                } else {
+                    Button("읽기 설정 보기") { home.choose(nil); home.terminal = true }
+                        .buttonStyle(.bordered).accessibilityIdentifier("handoff-read-settings")
+                }
+            }
+            if home.scope?.terminalReadAllowed == true {
+                Text("프로젝트와 스냅 ID, 작업·결정 키만 복사합니다. Hermes와 새 세션은 각자 근거를 확인합니다.")
+                    .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
+                if !decisions.isEmpty {
+                    HStack(spacing: 10) {
+                        Menu {
+                            ForEach(decisions) { decision in
+                                if let key = decision.topic {
+                                    Toggle(key + " · " + String(decision.title.prefix(45)), isOn: Binding(
+                                        get: { keys.contains(key) },
+                                        set: { selected in
+                                            if selected && keys.count < 2 { keys.insert(key) }
+                                            if !selected { keys.remove(key) }
+                                        }))
+                                        .disabled(keys.count == 2 && !keys.contains(key))
+                                }
+                            }
+                        } label: { Label("결정 선택 \(keys.count)/2", systemImage: "link") }
+                        .fixedSize().accessibilityIdentifier("handoff-choose-decisions")
+                        Text(keys.isEmpty ? "선택 사항" : keys.sorted().joined(separator: " · "))
+                            .font(.caption).lineLimit(2).foregroundStyle(cyan)
+                    }
+                }
+                if !home.note.isEmpty { Text(home.note).font(.caption).foregroundStyle(cyan) }
+            } else {
+                Text("이 프로젝트에서 브레인 읽기를 허용하면 인계 요청을 복사할 수 있습니다.")
+                    .font(.callout).foregroundStyle(secondaryInk)
+            }
+        }
+        .padding(14).background(cyan.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(cyan.opacity(0.20)))
     }
 }
 

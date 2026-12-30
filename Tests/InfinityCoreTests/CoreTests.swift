@@ -2733,6 +2733,16 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(handover["mock"] as? Bool == true && selection.count == 4)
     #expect((handover["decisions"] as? [[String: Any]])?.first?["src"] as? [String] == [citation])
     #expect(try call(shared, prepare, selection).text == package.text)
+    func clipboard() throws -> String {
+        try BrainMCP.handoffPrompt(paths: paths, cwd: real, project: project, snapshot: assignedID,
+                                   task: "meter", decisions: ["store"])
+    }
+    let prompt = try clipboard()
+    #expect(prompt.contains("MOCK") && prompt.contains(prepare) && prompt.contains("brain_source"))
+    #expect(!prompt.contains(real) && !prompt.contains("사용량 확인") && !prompt.contains("JSON 파일"))
+    let payload = try #require(prompt.split(separator: "\n").first { $0.hasPrefix("{") })
+    let pasted = try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+    #expect(try call(shared, prepare, pasted).text == package.text)
     for (field, invalid) in [("decision_keys", ["store", "store"] as Any), ("decision_keys", ["absent"] as Any),
                              ("task_key", "agent-only" as Any), ("project", "p_other" as Any), ("extra", true as Any)] {
         var bad = selection
@@ -2742,6 +2752,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     try record("[완료 meter]", time: 22, agent: true)
     request["snapshot"] = try snap.snap(projectId: project).snapId
     #expect(try call(shared, prepare, selection).text.hasPrefix("stale_snapshot"))
+    #expect(throws: MCPServer.ToolFailure.self) { try clipboard() }
     #expect(try call(shared, prepare, request).text.hasPrefix("selection_unavailable"))
     try record("[완료 meter]", time: 23)
     request["snapshot"] = try snap.snap(projectId: project).snapId
@@ -2756,6 +2767,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // Revoking read permission takes effect on the next call of an already running server.
     scope.terminalReadAllowed = false
     try Policy(projects: [scope]).save(to: paths.policy)
+    #expect(throws: ContextError.denied) { try clipboard() }
     for tool in ["brain_status", "brain_brief", "brain_prepare_handoff", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
         let refused = try call(server, tool)
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
