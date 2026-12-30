@@ -1,5 +1,7 @@
 # 맥북 Claude Code 인계 · Infinity Notch
 
+> **과거 Windows 인계 기록입니다.** 현재 Mac의 로컬 작업을 이어받을 때는 [최신 Claude Code 인계 프롬프트](CLAUDE-HANDOFF.md)를 사용하세요. 아래 복제·브랜치·연결 절차는 당시의 기록입니다.
+
 아래 요청 전체를 맥북 Claude Code에 붙여넣으세요. 이미 앱 버튼을 연결했다면 이번 수정으로 스크립트 해시가 바뀌었으므로 테스트 프로젝트에서 다시 연결해야 합니다.
 
 ```text
