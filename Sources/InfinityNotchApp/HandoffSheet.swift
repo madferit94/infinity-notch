@@ -22,6 +22,9 @@ struct HandoffSheet: View {
     @State private var checked: HermesButton.Selection?
     @State private var inspectedReceipt: PaseoReceipt?
     @State private var report: HermesButton.Report?
+    /// What the button sent. From then on the sheet follows this one record, even
+    /// when a new snap replaces the page underneath (an auto snap, Quick Snap).
+    @State private var sent: HermesButton.Selection?
     @State private var setupNote = ""
     @State private var failure = ""
     @State private var request = UUID()
@@ -54,7 +57,8 @@ struct HandoffSheet: View {
     }
     private var finished: Bool { report != nil || !failure.isEmpty }
     private var receipt: PaseoReceipt? {
-        let updated = home.receiptForReview(selection, draftID: draft.id)
+        let updated = home.receiptForReview(sent ?? selection, draftID: draft.id)
+        if sent != nil { return updated }
         guard checked == selection, let initial = inspectedReceipt else { return updated }
         return initial.advanced(by: updated)
     }
@@ -124,8 +128,6 @@ struct HandoffSheet: View {
                     home.terminal = true
                 }.accessibilityIdentifier("handoff-open-setup")
             }
-        } else if finished && selection == nil {
-            Text("최신 스냅이나 읽기 권한이 바뀌었습니다. 창을 닫고 기존 인계 기록을 확인하세요.")
         } else if let report {
             progress(report.receipt.advanced(by: receipt), agent: report.agent, duplicate: report.duplicate)
         } else if !failure.isEmpty {
@@ -133,6 +135,14 @@ struct HandoffSheet: View {
                 progress(receipt, agent: nil, duplicate: false)
             } else {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Color.orange)
+            }
+        } else if sent != nil, snapshot != home.page?.snapshot {
+            // Still waiting for the coordinator while a new snap arrived.
+            if let receipt {
+                progress(receipt, agent: nil, duplicate: false)
+            } else {
+                Text("보낸 인계를 확인하는 중입니다. 새 스냅이 저장됐지만 이 인계에는 영향이 없습니다.")
+                    .foregroundStyle(.secondary)
             }
         } else if home.page?.state != "verified" || tasks.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -230,6 +240,8 @@ struct HandoffSheet: View {
     }
 
     private func inspect(_ selected: HermesButton.Selection?) {
+        // After sending, the record being followed no longer depends on the current page.
+        guard sent == nil else { return }
         let ticket = UUID()
         request = ticket
         home.watchReview(selected, draftID: draft.id)
@@ -256,6 +268,7 @@ struct HandoffSheet: View {
         guard canSend, let selected = selection, let link else { return }
         let secret = password
         password = ""
+        sent = selected
         home.sendHandoff(selected, link: link, password: secret) { result in
             switch result {
             case .success(let value): report = value

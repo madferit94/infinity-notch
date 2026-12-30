@@ -23,10 +23,13 @@ final class BrainHomeModel: ObservableObject {
     @Published private var reviewReceipt: PaseoReceipt?
     @Published var handoffDraft: HandoffDraft? {
         didSet {
-            if handoffDraft?.id != oldValue?.id { reviewTarget = nil; reviewReceipt = nil }
+            if handoffDraft?.id != oldValue?.id { reviewTarget = nil; reviewReceipt = nil; reviewSent = false }
         }
     }
     @Published private(set) var sendingHandoff = false
+    /// The open sheet pressed the button for `reviewTarget`. Its record is then followed
+    /// to the end, whatever snap the page shows meanwhile. Closing the sheet clears it.
+    private var reviewSent = false
     @Published private(set) var loadingPage = false
     @Published var terminal = false
     /// The ontology page is open.
@@ -111,13 +114,13 @@ final class BrainHomeModel: ObservableObject {
     var handoffWatch: PaseoReceipt.Watch? {
         guard let draft = handoffDraft else { return detailWatch }
         guard let target = reviewTarget, target.root == draft.root, target.root == root,
-              target.snapshot == page?.snapshot, scope?.paseoHandoffAllowed == true, !policy.paused,
+              reviewSent || target.snapshot == page?.snapshot, scope?.paseoHandoffAllowed == true, !policy.paused,
               reviewReceipt?.phase != .acknowledged else { return nil }
         return target.watch
     }
 
     func watchReview(_ target: HermesButton.Selection?, draftID: UUID) {
-        guard handoffDraft?.id == draftID, reviewTarget != target else { return }
+        guard handoffDraft?.id == draftID, !reviewSent, reviewTarget != target else { return }
         reviewTarget = target
         reviewReceipt = nil
     }
@@ -162,14 +165,16 @@ final class BrainHomeModel: ObservableObject {
             return
         }
         sendingHandoff = true
+        if reviewTarget == selection { reviewSent = true }
         // Keep both the UI and the ledger queue free while the coordinator waits for ACK.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try HermesButton.send(selection, paired: link, paths: RuntimePaths(), password: password) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sendingHandoff = false
-                guard self.handoffDraft?.id == draft.id, self.root == selection.root,
-                      self.scope?.paseoHandoffAllowed == true, !self.policy.paused else { return }
+                // The sheet that sent it always learns what happened: a session may exist now.
+                // What it shows for another project or a revoked permission is the sheet's choice.
+                guard self.handoffDraft?.id == draft.id else { return }
                 if case .success(let report) = result {
                     self.recordReview(report.receipt, watch: selection.watch)
                     if self.detailWatch == selection.watch {
