@@ -116,6 +116,12 @@ public struct ContextSample: Codable, Equatable, Sendable {
         return "컨텍스트 \(Int(percent))%"
     }
 
+    /// The short gauge of a session row. A Codex value is "recent call ÷ model window",
+    /// an approximation, and must not read like a measurement.
+    public static func short(_ percent: Double, source: AgentType?) -> String {
+        (source == .codex ? "약 " : "") + "\(Int(percent))%"
+    }
+
     public static func originLabel(_ source: AgentType?) -> String {
         switch source {
         case .claude: return "Claude 상태 줄"

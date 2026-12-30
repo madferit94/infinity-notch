@@ -160,9 +160,11 @@ struct ProjectSessions: View {
                                 HStack(spacing: 5) {
                                     Text("\(s.agentType.title) \(s.number)").fontWeight(.semibold)
                                     if let percent = s.contextUsage, !s.unconfirmed {
-                                        Text("\(Int(percent))%").font(.caption2).monospacedDigit()
+                                        Text(ContextSample.short(percent, source: s.contextSource)).font(.caption2).monospacedDigit()
                                             .foregroundStyle(percent >= ContextSample.warning ? Color.orange : Color.secondary)
-                                            .accessibilityLabel(ContextSample.label(percent))
+                                            .help(ContextSample.originLabel(s.contextSource))
+                                            .accessibilityLabel(ContextSample.label(percent) +
+                                                (s.contextSource == .codex ? " · 추정" : ""))
                                     }
                                     if s.viaPaseo { Text("Paseo 경유").font(.caption2).foregroundStyle(.secondary) }
                                     if s.hasMockEvents { Text("개발용 예시(MOCK)").font(.caption2).foregroundStyle(.secondary) }

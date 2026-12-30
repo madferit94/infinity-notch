@@ -129,6 +129,12 @@ private struct MeterFixture {
     #expect(receipts.lines(now: f.now.addingTimeInterval(500)) == ["Claude 상태 줄 · 5분 전 · 수치 없음(Unknown)"])
 }
 
+@Test func anEstimateDoesNotReadLikeAMeasurement() {
+    #expect(ContextSample.short(91.9, source: .claude) == "91%")
+    #expect(ContextSample.short(12, source: .paseo) == "12%")
+    #expect(ContextSample.short(91.9, source: .codex) == "약 91%")
+}
+
 @Test func meterSessionIsolationExpirationAndReset() throws {
     let f = MeterFixture()
     var meter = ContextMeter()
