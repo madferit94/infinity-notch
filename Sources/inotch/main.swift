@@ -120,6 +120,7 @@ let usage = """
                                             새 기록을 위키에 저장합니다 (앱의 Quick Snap과 같음)
       inotch mcp setup                      에이전트가 위키를 직접 조회하게 하는 등록 명령을 보여 줍니다
       inotch mcp hermes                     이 프로젝트 전용 Hermes 읽기 설정 예시를 JSON으로 출력합니다
+      inotch mcp codex-session              Codex 한 세션용 브레인 조회 명령을 출력합니다
       inotch ontology [check] [--json]      이 프로젝트의 객체·관계와 규칙 검사 결과 (schema, rules: 정의 보기)
       inotch context status|search|source|handoff|questions --expect-project <id> …
                                             이전 결정·원문·인계 문서를 읽습니다 (프로젝트 폴더 안에서, 읽기 허용 필요)
@@ -501,19 +502,26 @@ case "mcp":
     //            inotch mcp                               (same, the project is the one containing the folder)
     //            inotch mcp setup                         (prints the commands that register it in Claude Code / Codex)
     let folder = FileManager.default.currentDirectoryPath
-    if args == ["mcp", "setup"] || args == ["mcp", "hermes"] {
+    if args.count == 2 && ["setup", "hermes", "codex-session"].contains(args[1]) {
         let real = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
         guard let policy = try? Policy.load(from: paths.policy).get(), let scope = policy.project(containing: real), scope.excluded != true else {
             fputs("이 폴더는 허용한 프로젝트가 아닙니다. 프로젝트 폴더에서 실행하세요.\n", stderr); exit(1)
         }
         let project = ProjectIdentity.projectId(root: scope.root)
         let helper = HookInstaller.stableHelperPath(support: paths.support)
-        if args[1] == "hermes" {
-            guard scope.terminalReadAllowed == true, scope.textMode == .scanned,
-                  let settings = try? TerminalGuide.sessionSettings(helper: helper, paths: paths, hermesProject: project) else {
+        if args[1] != "setup" {
+            guard scope.terminalReadAllowed == true, scope.textMode == .scanned else {
                 fputs("프로젝트의 브레인 읽기 허용과 텍스트 수집 설정, 앱 경로를 확인하세요.\n", stderr); exit(1)
             }
-            print(settings)
+            do {
+                if args[1] == "hermes" {
+                    print(try TerminalGuide.sessionSettings(helper: helper, paths: paths, hermesProject: project))
+                } else {
+                    print(try TerminalGuide.codexSession(helper: helper, paths: paths, project: project))
+                }
+            } catch {
+                fputs("설정 예시를 만들 수 없습니다. 앱과 프로젝트 경로를 확인하세요.\n", stderr); exit(1)
+            }
             exit(0)
         }
         print(TerminalGuide.mcpSetup(helper: helper, paths: paths, project: project))
@@ -523,7 +531,7 @@ case "mcp":
         exit(0)
     }
     guard args.count == 1 || (args.count == 3 && args[1] == "--expect-project") else {
-        fputs("inotch mcp [--expect-project <project id>] | inotch mcp setup|hermes\n", stderr); exit(64)
+        fputs("inotch mcp [--expect-project <project id>] | inotch mcp setup|hermes|codex-session\n", stderr); exit(64)
     }
     let server = BrainMCP.server(paths: paths, cwd: folder, expectedProject: args.count == 3 ? args[2] : nil, version: "0.1")
     server.serve(readLine: { readLine(strippingNewline: true) }) { reply in

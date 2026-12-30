@@ -2699,6 +2699,15 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let setup = TerminalGuide.mcpSetup(helper: "/MOCK's folder/bin/inotch", paths: paths, project: project)
     #expect(setup.contains("claude mcp add infinity-notch") && setup.contains("-- '/MOCK'\\''s folder/bin/inotch' mcp --expect-project '\(project)'"))
     #expect(setup.contains("codex mcp add infinity-notch") && setup.hasSuffix("-- '/MOCK'\\''s folder/bin/inotch' mcp"))
+    let single = try TerminalGuide.codexSession(helper: "/MOCK's folder/bin/inotch", paths: paths, project: project)
+    #expect(single.hasPrefix("codex -c ") && single.contains("mcp_servers.inotch_" + project + ".command="))
+    #expect(!single.contains("mcp add") && single.contains("brain_prepare_handoff") && !single.contains("brain_handoff"))
+    #expect(throws: ContextError.invalid) {
+        try TerminalGuide.codexSession(helper: "/MOCK/bin/inotch", paths: paths, project: "p_test.command")
+    }
+    #expect(throws: ContextError.invalid) {
+        try TerminalGuide.sessionSettings(helper: "/MOCK\n/bin/inotch", paths: paths)
+    }
 
     // A coordinator selects one user task. Another process has to check it with its own
     // working folder and permissions. Agent-authored work stays in the review group.

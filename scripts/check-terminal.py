@@ -72,6 +72,15 @@ def main():
         assert hermes["command"] == str(support / "bin/inotch")
         assert hermes["env"] == {"INOTCH_SUPPORT": str(support), "INOTCH_BRAIN": str(brain)}
         assert set(hermes["tools"]["include"]) == {"brain_status", "brain_brief", "brain_prepare_handoff", "brain_source", "brain_related"}
+        # Parse the preview, never invoke Codex during a MOCK test.
+        flags = shlex.split(tool("mcp", "codex-session").stdout)
+        assert flags[0] == "codex" and flags[1::2] == ["-c"] * 5 and len(flags) == 11
+        prefix = "mcp_servers.inotch_" + hermes["args"][2] + "."
+        fields = {key: json.loads(value) for key, value in (arg.split("=", 1) for arg in flags[2::2])}
+        assert fields == {prefix + "command": hermes["command"], prefix + "args": hermes["args"],
+                          prefix + "env.INOTCH_SUPPORT": str(support), prefix + "env.INOTCH_BRAIN": str(brain),
+                          prefix + "enabled_tools": hermes["tools"]["include"]}
+        assert tool("mcp", "codex-session", cwd=other).returncode != 0
         assert tool("meter", "setup", cwd=other).returncode != 0 and tool("mcp", "hermes", cwd=other).returncode != 0
         assert before == policy.read_bytes() and not (project / ".claude").exists()
         sample = {"cwd": real, "session_id": "MOCK-meter", "context_window": {"used_percentage": 91},

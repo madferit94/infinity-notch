@@ -222,19 +222,44 @@ public extension SnapCoordinator {
 }
 
 public enum TerminalGuide {
-    // Return configuration to stdout only. The caller chooses the single Claude session
-    // or the isolated Hermes profile that will use it. Never touch an agent's settings.
-    public static func sessionSettings(helper: String, paths: RuntimePaths, hermesProject: String? = nil) throws -> String {
+    private static let handoffTools = ["brain_status", "brain_brief", "brain_prepare_handoff", "brain_source", "brain_related"]
+
+    private static func validatePaths(helper: String, paths: RuntimePaths) throws {
         let values = [helper, paths.support.path, paths.brain.path]
         guard values.allSatisfy({ $0.hasPrefix("/") && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
             throw ContextError.invalid
         }
+    }
+
+    /// Only this invocation gets the server. Quote each TOML value first, then the whole CLI argument.
+    public static func codexSession(helper: String, paths: RuntimePaths, project: String) throws -> String {
+        try validatePaths(helper: helper, paths: paths)
+        guard project.utf8.count == 10, project.range(of: #"^p_[0-9a-f]{8}$"#, options: .regularExpression) != nil else {
+            throw ContextError.invalid
+        }
+        let prefix = "mcp_servers.inotch_" + project + "."
+        let fields: [(String, Any)] = [
+            ("command", helper), ("args", ["mcp", "--expect-project", project]),
+            ("env.INOTCH_SUPPORT", paths.support.path), ("env.INOTCH_BRAIN", paths.brain.path),
+            ("enabled_tools", handoffTools)
+        ]
+        let flags = try fields.map { key, value -> String in
+            let bytes = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+            return "-c " + shellArgument(prefix + key + "=" + String(decoding: bytes, as: UTF8.self))
+        }
+        return "codex " + flags.joined(separator: " ")
+    }
+
+    // Return configuration to stdout only. The caller chooses the single Claude session
+    // or the isolated Hermes profile that will use it. Never touch an agent's settings.
+    public static func sessionSettings(helper: String, paths: RuntimePaths, hermesProject: String? = nil) throws -> String {
+        try validatePaths(helper: helper, paths: paths)
         let settings: [String: Any]
         if let project = hermesProject {
             let server: [String: Any] = [
                 "command": helper, "args": ["mcp", "--expect-project", project],
                 "env": ["INOTCH_SUPPORT": paths.support.path, "INOTCH_BRAIN": paths.brain.path],
-                "tools": ["include": ["brain_status", "brain_brief", "brain_prepare_handoff", "brain_source", "brain_related"]]
+                "tools": ["include": handoffTools]
             ]
             settings = ["mcp_servers": ["infinity_notch": server]]
         } else {
