@@ -129,6 +129,13 @@ public enum BrainMCP {
               inputSchema: object([:]), readOnly: true),
         .init(name: "brain_brief", description: "인계 시작용 짧은 목록입니다. 현재 결정·열린 작업·확인 대기 항목을 3개씩 보여 줍니다. agent_claim과 done_claimed는 확정이 아닙니다. 원문은 snapshot과 src로 brain_source에서 확인하세요.",
               inputSchema: object([:]), readOnly: true),
+        .init(name: "brain_prepare_handoff", description: "brain_brief에서 선택한 사용자 작업 하나와 현재 결정 최대 두 개를 최신 검증 스냅에서 확인합니다. 새 세션에서 selection을 그대로 인자로 다시 호출하고 src를 확인하세요. 실행하거나 전송하지 않습니다.",
+              inputSchema: object(["project": ["type": "string", "description": "brain_brief 결과의 project"],
+                                   "snapshot": ["type": "string", "minLength": 1, "maxLength": 512],
+                                   "task_key": ["type": "string", "description": "tasks 항목의 topic"],
+                                   "decision_keys": ["type": "array", "items": ["type": "string"],
+                                                     "maxItems": 2, "uniqueItems": true, "description": "decisions 항목의 topic 목록"]],
+                                  required: ["project", "snapshot", "task_key"]), readOnly: true),
         .init(name: "brain_search", description: "이전 세션에서 내린 결정(이유 포함)과 할 일을 찾습니다. query를 비우면 전부, 넣으면 그 낱말이 들어간 항목만 돌려줍니다. 각 항목에는 상태(current, superseded, pending 등)와 출처(src 아이디, 세션, 줄 번호)가 붙습니다. pending은 사용자가 아직 확정하지 않은 후보입니다.",
               inputSchema: object(["query": ["type": "string", "description": "찾을 낱말. 비우면 전체."]]), readOnly: true),
         .init(name: "brain_source", description: "brain_search 결과의 출처 한 건을 원문 그대로 확인합니다. 결정이 실제로 그렇게 말해졌는지 검증할 때 씁니다.",
@@ -166,31 +173,88 @@ public enum BrainMCP {
         return try SnapCoordinator(store: Store(path: database.path, readOnly: true), brain: paths.brain).ontology(project: scope, policy: policy)
     }
 
-    /// Small working set for a coordinator or a fresh agent. Keep the snapshot id and source
-    /// pointers, never raw request text or tool bodies. Input is the normal policy-filtered result.
+    private static func personal(_ citation: BrainCitation) -> Bool {
+        citation.verification == VerificationStatus.userStated.rawValue ||
+            citation.verification == VerificationStatus.userConfirmed.rawValue
+    }
+
+    private static func assignable(_ item: BrainEntry) -> Bool {
+        item.kind == "todo" && item.state == "open" && item.pendingReason == nil &&
+            item.topic != nil && item.citations.contains(where: personal)
+    }
+
+    /// Keep a pointer to the newest user evidence even if many agents repeated the task.
+    private static func compactRow(_ item: BrainEntry) -> [String: Any] {
+        let sources = item.citations.sorted { a, b in
+            if personal(a) != personal(b) { return personal(a) }
+            return (a.timestamp, a.id) > (b.timestamp, b.id)
+        }
+        var row: [String: Any] = [
+            "id": item.id, "state": item.state, "kind": item.kind,
+            "title": SecretScanner.truncate(item.title, maxBytes: 240),
+            "src": sources.prefix(2).map(\.id),
+            "mock": item.citations.contains(where: { $0.mock })
+        ]
+        row["topic"] = item.topic
+        row["pendingReason"] = item.pendingReason
+        if !item.reason.isEmpty { row["reason"] = SecretScanner.truncate(item.reason, maxBytes: 160) }
+        return row
+    }
+
+    private static func compactJSON(_ object: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        return notice + "\n" + String(decoding: data, as: UTF8.self)
+    }
+
+    /// Input is the normal policy-filtered result. No raw request text or tool bodies.
     static func brief(_ result: ContextResult) throws -> String {
         var groups: [String: Any] = ["project": result.project, "state": result.state]
         groups["snapshot"] = result.snapshot
         var omitted = 0
-        for (name, states) in [("tasks", ["open"]), ("decisions", ["current"]), ("review", ["pending", "done_claimed"])] {
-            let items = result.entries.filter { states.contains($0.state) }
+        let tasks = result.entries.filter(assignable)
+        let decisions = result.entries.filter { $0.state == "current" }
+        let review = result.entries.filter {
+            $0.state == "pending" || $0.state == "done_claimed" || ($0.state == "open" && !assignable($0))
+        }
+        for (name, items) in [("tasks", tasks), ("decisions", decisions), ("review", review)] {
             omitted += max(0, items.count - 3)
-            groups[name] = items.prefix(3).map { item -> [String: Any] in
-                var row: [String: Any] = [
-                    "state": item.state, "kind": item.kind,
-                    "title": SecretScanner.truncate(item.title, maxBytes: 240),
-                    "src": Array(item.citations.prefix(2).map(\.id)),
-                    "mock": item.citations.contains(where: { $0.mock })
-                ]
-                row["topic"] = item.topic
-                row["pendingReason"] = item.pendingReason
-                if !item.reason.isEmpty { row["reason"] = SecretScanner.truncate(item.reason, maxBytes: 160) }
-                return row
-            }
+            groups[name] = items.prefix(3).map(compactRow)
         }
         groups["omitted"] = omitted
-        let bytes = try JSONSerialization.data(withJSONObject: groups, options: [.sortedKeys, .withoutEscapingSlashes])
-        return notice + "\n" + String(decoding: bytes, as: UTF8.self)
+        return try compactJSON(groups)
+    }
+
+    /// The caller gets only references to repeat under the recipient's own policy.
+    /// Always read the latest verified snapshot, never a caller-specified historical one.
+    static func prepareHandoff(_ result: ContextResult, arguments: [String: Any]) throws -> String {
+        func key(_ value: String) -> Bool {
+            (1...64).contains(value.utf8.count) &&
+                value.range(of: #"^[a-z0-9][a-z0-9._-]*$"#, options: .regularExpression) == (value.startIndex..<value.endIndex)
+        }
+        guard Set(arguments.keys).isSubset(of: ["project", "snapshot", "task_key", "decision_keys"]),
+              let project = arguments["project"] as? String,
+              let snapshot = arguments["snapshot"] as? String, (1...512).contains(snapshot.utf8.count),
+              let taskKey = arguments["task_key"] as? String, key(taskKey),
+              let keys = (arguments["decision_keys"] ?? [String]()) as? [String],
+              keys.count <= 2, Set(keys).count == keys.count, keys.allSatisfy(key) else { throw ContextError.invalid }
+        guard result.project == project else { throw ContextError.projectMismatch }
+        guard result.state == "verified", result.snapshot == snapshot else {
+            throw MCPServer.ToolFailure("stale_snapshot: brain_brief를 다시 읽고 작업을 선택하세요.")
+        }
+        func one(_ matches: [BrainEntry]) throws -> BrainEntry {
+            guard matches.count == 1, let item = matches.first, !item.citations.isEmpty else {
+                throw MCPServer.ToolFailure("selection_unavailable: 사용자가 남긴 열린 작업과 현재 결정만 선택하세요.")
+            }
+            return item
+        }
+        let task = try one(result.entries.filter { $0.topic == taskKey && assignable($0) })
+        let decisions = try keys.map { topic in
+            try one(result.entries.filter { $0.kind == "decision" && $0.topic == topic && $0.state == "current" })
+        }
+        let selection: [String: Any] = ["project": project, "snapshot": snapshot, "task_key": taskKey, "decision_keys": keys]
+        let mock = ([task] + decisions).contains { $0.citations.contains(where: { $0.mock }) }
+        return try compactJSON(["project": result.project, "selection": selection, "state": result.state,
+                                "mock": mock, "task": compactRow(task), "decisions": decisions.map(compactRow)])
     }
 
     static let relatedLimit = 8
@@ -278,6 +342,9 @@ public enum BrainMCP {
         case "brain_brief":
             guard arguments.isEmpty else { throw ContextError.invalid }
             return try brief(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy))
+        case "brain_prepare_handoff":
+            return try prepareHandoff(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy),
+                                      arguments: arguments)
         case "brain_search":
             let query = try text("query") ?? ""
             return try json(missing ? .empty(project: expected) : coordinator().context(project: scope, policy: policy, query: query))

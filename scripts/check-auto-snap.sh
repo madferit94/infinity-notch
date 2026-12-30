@@ -8,3 +8,4 @@ d="$(mktemp -d "$PWD/build/auto-snap-XXXXXX")"
     --env "INOTCH_SUPPORT=$d/Support" --env "INOTCH_BRAIN=$d/Brain" build/InfinityNotch.app --args --check-auto-snap || true
 cat "$d/app.log"
 if ! grep -q '^autoSnap=true' "$d/app.log"; then cat "$d/errors.log" >&2; exit 1; fi
+grep -q '^contextGate=true unknown=skip 89=skip 90=oneAfterStop' "$d/app.log"

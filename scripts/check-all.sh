@@ -9,7 +9,9 @@
 #
 # Everything runs in isolated folders under build/ with development examples (MOCK); nothing real is touched.
 cd "$(dirname "$0")/.." || exit 1
-logs="$(mktemp -d "$PWD/build/check-all-XXXXXX")"
+if [[ -L build ]]; then echo "검사 폴더 build는 심볼릭 링크일 수 없습니다." >&2; exit 1; fi
+mkdir -p build || exit 1
+logs="$(mktemp -d "$PWD/build/check-all-XXXXXX")" || exit 1
 failed=0; skipped=0; passed=0
 run() {
     local name="$1"; shift

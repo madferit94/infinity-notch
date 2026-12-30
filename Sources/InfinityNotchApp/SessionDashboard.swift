@@ -101,7 +101,8 @@ struct SessionWing: View {
         HStack(spacing: 3) {
             ForEach(wing) { card in
                 let s = card.session
-                let title = "\(s.agentType.title) \(s.number) · \(s.displayLabel)"
+                let title = "\(s.agentType.title) \(s.number) · \(s.displayLabel)" +
+                    (s.contextUsage == nil ? "" : " · " + ContextSample.label(s.contextUsage))
                 HStack(spacing: 2) {
                     Image(systemName: s.displaySymbol)
                     Text(String(s.number)).monospacedDigit()
@@ -109,6 +110,11 @@ struct SessionWing: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(s.displayTint).frame(minWidth: 21)
                 .padding(.vertical, 3).background(s.displayTint.opacity(0.12), in: Capsule())
+                .overlay(alignment: .topTrailing) {
+                    if let value = s.contextUsage, value >= ContextSample.warning {
+                        Circle().fill(Color.orange).frame(width: 5, height: 5)
+                    }
+                }
                 .accessibilityElement(children: .ignore).accessibilityLabel(title)
                 .help(title + " · " + s.sessionId + (s.hasMockEvents ? " · 개발용 예시(MOCK)" : ""))
             }

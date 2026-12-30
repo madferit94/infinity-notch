@@ -8,6 +8,7 @@ the Trash.
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import tempfile
@@ -18,7 +19,7 @@ import unicodedata
 def main():
     build = Path(__file__).resolve().parents[1] / "build"
     root = Path(tempfile.mkdtemp(prefix="terminal-", dir=build))
-    support, brain, project, other = root / "Support", root / "Brain", root / "MOCK-terminal", root / "MOCK-not-allowed"
+    support, brain, project, other = root / "MOCK's Support", root / "Brain", root / "MOCK-terminal", root / "MOCK-not-allowed"
     keep, trash = root / "MOCK-keep", root / "Trash"
     for folder in (support, project, other, keep):
         folder.mkdir()
@@ -62,9 +63,21 @@ def main():
                 break
             time.sleep(0.05)
         assert (support / "context-v1.fifo").is_fifo()
+        before = policy.read_bytes()
+        settings = json.loads(tool("meter", "setup").stdout)
+        command = shlex.split(settings["statusLine"]["command"])
+        assert command == ["/usr/bin/env", "INOTCH_SUPPORT=" + str(support), str(support / "bin/inotch"), "meter", "claude"]
+        hermes = json.loads(tool("mcp", "hermes").stdout)["mcp_servers"]["infinity_notch"]
+        assert hermes["args"][:2] == ["mcp", "--expect-project"]
+        assert hermes["command"] == str(support / "bin/inotch")
+        assert hermes["env"] == {"INOTCH_SUPPORT": str(support), "INOTCH_BRAIN": str(brain)}
+        assert set(hermes["tools"]["include"]) == {"brain_status", "brain_brief", "brain_prepare_handoff", "brain_source", "brain_related"}
+        assert tool("meter", "setup", cwd=other).returncode != 0 and tool("mcp", "hermes", cwd=other).returncode != 0
+        assert before == policy.read_bytes() and not (project / ".claude").exists()
         sample = {"cwd": real, "session_id": "MOCK-meter", "context_window": {"used_percentage": 91},
                   "prompt": "DO-NOT-COPY-MOCK"}
-        sent = tool("meter", "claude", stdin=json.dumps(sample))
+        sent = subprocess.run(command, env={"PATH": env["PATH"]}, cwd=project, text=True, capture_output=True,
+                              input=json.dumps(sample), timeout=5)
         assert sent.returncode == 0 and sent.stdout.strip() == "Claude Code · 컨텍스트 91%", sent
         denied = tool("meter", "claude", stdin=json.dumps({**sample, "cwd": str(other)}))
         assert denied.stdout.strip() == "Claude Code · 컨텍스트 Unknown", denied
@@ -204,6 +217,36 @@ def main():
         assert "문서 쓰기" in page_file.read_text()
         quiet = tool("snap", "--wait", "30")
         assert quiet.returncode == 0 and quiet.stdout.strip() == "새로운 내용 없음", quiet
+
+        # Each request starts a fresh stdio process. Test the generated coordinator
+        # configuration and a recipient with a separate, folder-scoped registration.
+        def mcp(name, arguments=None, coordinator=False):
+            call = {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments or {}}}
+            payload = "".join(json.dumps(line) + "\n" for line in lines[:2] + [call])
+            if coordinator:
+                result = subprocess.run([hermes["command"], *hermes["args"]], cwd=project,
+                                        env={**hermes["env"], "PATH": env["PATH"]},
+                                        text=True, capture_output=True, input=payload, timeout=15)
+            else:
+                result = tool("mcp", stdin=payload)
+            assert result.returncode == 0, result
+            return next(r for r in map(json.loads, result.stdout.splitlines()) if r["id"] == 9)
+
+        current = body(mcp("brain_brief", coordinator=True))
+        assert current["tasks"][0]["topic"] == "docs" and current["project"] == hermes["args"][2]
+        args = {"project": current["project"], "snapshot": current["snapshot"], "task_key": "docs", "decision_keys": ["store"]}
+        packet = body(mcp("brain_prepare_handoff", args, coordinator=True))
+        assert packet["selection"] == args and packet["mock"] and packet["task"]["topic"] == "docs"
+        assert body(mcp("brain_prepare_handoff", packet["selection"])) == packet
+        source = body(mcp("brain_source", {"snapshot": args["snapshot"], "id": packet["task"]["src"][0]}))
+        assert "문서 쓰기" in source["entries"][0]["citations"][0]["storedText"]
+        hook("UserPromptSubmit", prompt="[완료 docs] 확인함")
+        assert tool("snap", "--wait", "30").returncode == 0
+        stale = mcp("brain_prepare_handoff", packet["selection"])["result"]
+        assert stale["isError"] and stale["content"][0]["text"].startswith("stale_snapshot")
+        assert not body(mcp("brain_brief"))["tasks"]
+        print("MOCK · 세션 설정 출력 → 총괄의 작업 선택 → 새 클라이언트 재검증 → 완료 후 재전달 거부 통과")
     finally:
         (root / "stop").write_text("")
         try:

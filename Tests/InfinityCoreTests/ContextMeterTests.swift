@@ -4,7 +4,7 @@ import Testing
 
 private struct MeterFixture {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let root = URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath().appendingPathComponent("MOCK-meter").path
+    let root = URL(fileURLWithPath: "/tmp/MOCK-meter").standardizedFileURL.resolvingSymlinksInPath().path
     var policy: Policy { Policy(projects: [.init(root: root)]) }
     var session: SessionInfo {
         SessionInfo(sessionKey: "claude:abc", agentType: .claude, sessionId: "abc", projectId: "p_test",
@@ -101,6 +101,65 @@ private struct MeterFixture {
     #expect(project.allowsQuietSnap(percent: 90))
     project.wiki = false
     #expect(!project.allowsQuietSnap(percent: 100))
+}
+
+@Test func directUsageWinsAndAnUnavailableWindowClearsRatherThanRepeats() throws {
+    let f = MeterFixture()
+    let now = f.now.addingTimeInterval(1)
+    let direct = try #require(f.claude("42"))
+    let data = Data(#"{"provider":"claude","sessionId":"abc","cwd":"/tmp/MOCK-meter","contextWindowUsedTokens":96,"contextWindowMaxTokens":100}"#.utf8)
+    let bridge = try #require(ContextSample.parse(data, agent: .paseo, cwd: "/", policy: f.policy, now: now))
+    var meter = ContextMeter()
+    meter.receive([direct, bridge], now: now, paseoEnabled: true)
+    #expect(meter.percent(for: f.session, now: now) == 42)
+    for input in ["true", "\"91\"", "{}", "null"] {
+        let invalid = try #require(f.claude(input, after: 1))
+        meter.receive([bridge, invalid], now: now, paseoEnabled: true)
+        #expect(meter.percent(for: f.session, now: now) == nil)
+    }
+    let missing = Data(#"{"session_id":"abc","workspace":{"current_dir":"/tmp/MOCK-meter"}}"#.utf8)
+    let cleared = try #require(ContextSample.parse(missing, agent: .claude, cwd: "/", policy: f.policy, now: now))
+    meter.receive([bridge, cleared], now: now, paseoEnabled: true)
+    #expect(meter.percent(for: f.session, now: now) == nil)
+    let totalOnly = Data(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"abc","tokenUsage":{"total":{"totalTokens":999},"modelContextWindow":1000}}}"#.utf8)
+    let codex = try #require(ContextSample.parse(totalOnly, agent: .codex, cwd: f.root, policy: f.policy, now: now))
+    #expect(codex.percent == nil)
+}
+
+@Test func paseoCanDisplayAPermittedListingButCannotSnapIt() throws {
+    let f = MeterFixture()
+    var policy = f.policy
+    let data = Data(#"{"provider":"claude","sessionId":"abc","paseoId":"p1","cwd":"/tmp/MOCK-meter","contextWindowUsedTokens":94,"contextWindowMaxTokens":100}"#.utf8)
+    let sample = try #require(ContextSample.parse(data, agent: .paseo, cwd: "/", policy: policy, now: f.now))
+    var listing = f.session
+    listing.viaPaseo = true
+    listing.sessionId = "paseo-p1"
+    var meter = ContextMeter()
+    meter.receive([sample], now: f.now, paseoEnabled: true)
+    #expect(meter.reading(for: listing, now: f.now, allowListing: true)?.percent == 94)
+    #expect(meter.percent(for: listing, now: f.now) == nil)
+    #expect(meter.percent(for: f.session, now: f.now) == 94)
+    listing.projectRoot += "/elsewhere"
+    #expect(meter.reading(for: listing, now: f.now, allowListing: true) == nil)
+    policy.sessionsDeny = ["claude:paseo-p1"]
+    let denied = try #require(ContextSample.parse(data, agent: .paseo, cwd: "/", policy: policy, now: f.now))
+    #expect(denied.listingKey == nil)
+    policy.sessionsDeny = ["claude:abc"]
+    #expect(ContextSample.parse(data, agent: .paseo, cwd: "/", policy: policy, now: f.now) == nil)
+    #expect(!policy.hasSameMeterScope(as: f.policy))
+    policy = f.policy
+    policy.projects[0].highContextOnly = true
+    #expect(policy.hasSameMeterScope(as: f.policy))
+}
+
+@Test func antigravityCLIListingUsesTheNativeProviderName() throws {
+    let f = MeterFixture()
+    let list = Data(#"[{"id":"p1","provider":"antigravity-cli/model","status":"idle","cwd":"/tmp/MOCK-meter"}]"#.utf8)
+    let rows = try PaseoLink.evaluate(list: list, permits: nil, policy: f.policy, mock: true)
+    #expect(rows.events.count == 1)
+    #expect(rows.events.first?.agentType == .antigravity)
+    #expect(rows.events.first?.sessionId == "paseo-p1")
+    #expect(rows.events.first?.eventType == .statusObserved)
 }
 
 @Test func meterPipeDoesNotQueueToDisk() throws {

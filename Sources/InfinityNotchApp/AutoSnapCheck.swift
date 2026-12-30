@@ -7,7 +7,7 @@ extension Delegate {
     /// unless the person asked to watch auto snaps), waits when the user goes on, and stops when the setting on
     /// disk is turned off. The quiet moment is shortened for the check.
     func checkAutoSnap() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { fputs("autoSnap: timeout\n", stderr); exit(1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 125) { fputs("autoSnap: timeout\n", stderr); exit(1) }
         AutoSnapSchedule.settle = 2
         afterStorage { [self] in
             guard model.ready, model.cards.isEmpty, ProcessInfo.processInfo.environment["INOTCH_SUPPORT"] != nil else {
@@ -184,6 +184,51 @@ extension Delegate {
                 await wait("receive without context") { unsnapped() == 3 }
                 await stays("saved without context in high-only mode", seconds: settle + 2) { unsnapped() == 3 }
                 print("skipsUnknownContext=true")
+
+                // The real pipe and panel receive only a MOCK sample for this MOCK row.
+                // Observe the meter before Stop so no timing assumption about the polling cycle is needed.
+                func reading(_ percent: Int) {
+                    let json: [String: Any] = ["session_id": "MOCK_auto", "cwd": root,
+                                               "context_window": ["used_percentage": percent]]
+                    guard let data = try? JSONSerialization.data(withJSONObject: json),
+                          let sample = ContextSample.parse(data, agent: .claude, cwd: root,
+                              policy: try? Policy.load(from: paths.policy).get(), example: true),
+                          ContextPipe.send(sample, support: paths.support) else {
+                        fputs("autoSnap: MOCK meter delivery failed\n", stderr); exit(1)
+                    }
+                }
+                @MainActor func gauge() -> Double? {
+                    self.model.displayCards.first { $0.session.sessionId == "MOCK_auto" }?.session.contextUsage
+                }
+                func generationCount() -> Int {
+                    let dir = paths.brain.appendingPathComponent("snapshots")
+                    guard let folders = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
+                        fputs("autoSnap: generations unavailable\n", stderr); exit(1)
+                    }
+                    return folders.filter { !$0.hasPrefix(".") }.count
+                }
+                let before = generationCount()
+                write(.promptSubmitted, ["text": "개발용 예시(MOCK) 89%"])
+                await wait("89 prompt") { unsnapped() == 4 }
+                reading(89)
+                await wait("89 displayed") { gauge() == 89 }
+                write(.turnStopped, ["last_assistant_message": "개발용 예시(MOCK) 89% 보류"])
+                await wait("89 stop") { unsnapped() == 5 }
+                await stays("saved at 89", seconds: settle + 2) { unsnapped() == 5 && generationCount() == before }
+                write(.promptSubmitted, ["text": "개발용 예시(MOCK) 90%"])
+                await wait("new prompt clears 89") { unsnapped() == 6 && gauge() == nil }
+                reading(90)
+                await wait("90 displayed") { gauge() == 90 }
+                await stays("saved during active turn", seconds: settle + 1) { unsnapped() == 6 }
+                write(.turnStopped, ["last_assistant_message": "개발용 예시(MOCK) 90% 저장"])
+                await wait("90 stop and verified save") {
+                    !self.model.busy && unsnapped() == 0 && self.model.sequence == nil && generationCount() == before + 1
+                }
+                reading(90)
+                await stays("duplicate or wrong session", seconds: settle + 1) {
+                    generationCount() == before + 1 && unsnapped("MOCK_other") == 2 && self.model.selection == other.id
+                }
+                print("contextGate=true unknown=skip 89=skip 90=oneAfterStop")
                 print("autoSnap=true")
                 exit(0)
             }

@@ -310,6 +310,7 @@ struct VisualCapture {
         // Presentation fixture only. Never inject simulated telemetry into the live meter.
         var high = initial.session
         high.contextUsage = 91
+        high.contextSource = .codex
         model.cards = [Engine.Card(session: high, source: initial.source, states: initial.states)]
         try panel(model, expanded: true, to: output.appendingPathComponent("panel-context-high.png"))
         model.cards = [initial]

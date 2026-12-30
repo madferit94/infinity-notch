@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectUsage, observe, watch } from "./paseo-meter.mjs";
+import { projectUsage, observe, watch, capability, options } from "./paseo-meter.mjs";
 
 const row = {
   id: "a1", cwd: "/tmp/MOCK", provider: "claude", status: "idle",
@@ -10,7 +10,7 @@ const row = {
 };
 test("only sends the native identity and current window pair", () => {
   assert.deepEqual(projectUsage(row, "a1"), {
-    provider: "claude", cwd: "/tmp/MOCK", sessionId: "c1",
+    provider: "claude", cwd: "/tmp/MOCK", sessionId: "c1", paseoId: "a1",
     contextWindowUsedTokens: 80, contextWindowMaxTokens: 100
   });
   for (const provider of ["codex", "antigravity-cli", "hermes"]) {
@@ -36,7 +36,28 @@ test("one update per change, explicit clearing, re-prime on session change", () 
   assert.equal(changed(row), null);
   assert.equal(changed({ ...row, lastUsage: null }).contextWindowUsedTokens, null);
   assert.equal(changed(row).contextWindowUsedTokens, 80);
-  assert.equal(changed({ ...row, runtimeInfo: { provider: "claude", sessionId: "c2" } }), null);
+  assert.deepEqual(changed({ ...row, runtimeInfo: { provider: "claude", sessionId: "c2" } }), {
+    ...projectUsage(row, "a1"), contextWindowUsedTokens: null, contextWindowMaxTokens: null
+  });
+});
+test("losing an identity retracts only the last live observation and re-primes", () => {
+  for (const next of [null, { ...row, cwd: "/tmp/MOCK-other" }, { ...row, status: "archived" },
+    { ...row, persistence: { provider: "claude", sessionId: "conflict" } }]) {
+    const changed = observe("a1");
+    assert.equal(changed(row), null);
+    const high = { ...row, lastUsage: { ...row.lastUsage, contextWindowUsedTokens: 95 } };
+    assert.equal(changed(high).contextWindowUsedTokens, 95);
+    assert.deepEqual(changed(next), { ...projectUsage(high, "a1"), contextWindowUsedTokens: null, contextWindowMaxTokens: null });
+    assert.equal(changed(next), null);
+    assert.equal(changed(high), null);
+    assert.equal(changed(row).contextWindowUsedTokens, 80);
+  }
+});
+test("a baseline never grants permission to clear another reading", () => {
+  const changed = observe("a1");
+  assert.equal(changed(row), null);
+  assert.equal(changed(null), null);
+  for (const port of ["+6767", " 6767", "0x1A6F", "1e3", "1.5"]) assert.equal(options(["a1", port]), null);
 });
 test("polling uses only the requested ref and refresh, without resending a baseline", async () => {
   const stop = new AbortController(), emitted = [];
@@ -44,9 +65,44 @@ test("polling uses only the requested ref and refresh, without resending a basel
   const agent = { ...row, async refresh() {
     this.lastUsage = { ...row.lastUsage, contextWindowUsedTokens: [80, 80, 93][i++] };
     if (i > 3) throw Error("unexpected request");
-    return {};
+    return { agent: this };
   }};
   await watch({ agents: { ref(id) { assert.equal(id, "a1"); return agent; } } }, "a1",
     sample => { emitted.push(sample); stop.abort(); }, stop.signal, 0);
   assert.deepEqual(emitted.map(x => x.contextWindowUsedTokens), [93]);
+});
+test("persistence fallback needs one native ID with no provider disagreement", () => {
+  const persistence = { provider: "claude", sessionId: "other" };
+  assert.equal(projectUsage({ ...row, persistence }, "a1"), null);
+  assert.equal(projectUsage({ ...row, persistence: { ...persistence, provider: "codex" } }, "a1"), null);
+  assert.equal(projectUsage({ ...row, persistence, runtimeInfo: null }, "a1").sessionId, "other");
+  assert.equal(projectUsage({ ...row, persistence: row.runtimeInfo }, "a1").sessionId, "c1");
+});
+test("probe reports coverage without echoing private data", () => {
+  const ok = capability(row, "a1");
+  assert.match(ok, /수치 확인됨/);
+  assert.doesNotMatch(ok, /a1|c1|MOCK|80|100|private/);
+  assert.match(capability({ ...row, lastUsage: null }, "a1"), /수치 없음/);
+  assert.match(capability(null, "a1"), /확인 불가/);
+});
+test("only explicitly named agents and a valid port are accepted", () => {
+  assert.deepEqual(options(["--probe", "a1,a2,a3", "7777"]), { probe: true, ids: ["a1","a2","a3"], port: 7777 });
+  assert.deepEqual(options(["a1"]), { probe: false, ids: ["a1"], port: 6767 });
+  for (const args of [[], ["a1,a1"], ["a1,"], ["--probe"], ["a1", "0"], ["a1", "65536"],
+    ["a1", "ws://elsewhere"], ["a1", "6767", "unexpected"], ["a,b,c,d,e,f,g,h,i"]]) {
+    assert.equal(options(args), null);
+  }
+});
+test("a missing agent clears the baseline instead of replaying an old value", async () => {
+  const stop = new AbortController(), emitted = [], diagnostics = [];
+  let tick = 0;
+  const handle = { async refresh() {
+    tick++;
+    if (tick === 2) return null;
+    if (tick === 5) stop.abort();
+    return { agent: { ...row, lastUsage: { ...row.lastUsage, contextWindowUsedTokens: tick } } };
+  }};
+  await watch({ agents: { ref: () => handle } }, "a1", s => emitted.push(s), stop.signal, 0, s => diagnostics.push(s));
+  assert.deepEqual(emitted.map(x => x.contextWindowUsedTokens), [4]);
+  assert.equal(diagnostics.length, 3);
 });

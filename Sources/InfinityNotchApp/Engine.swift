@@ -9,6 +9,7 @@ final class Engine {
     var spoolFailures = 0
     private var contextPipe: ContextPipe?
     private var meter = ContextMeter()
+    private var meterPolicy: Policy?
 
     /// Only the storage queue touches the pipe. Recheck collection policy even for already queued samples.
     func readMeter() -> Bool {
@@ -17,13 +18,22 @@ final class Engine {
         guard let policy = try? Policy.load(from: paths.policy).get(), !policy.paused else {
             let changed = !meter.isEmpty
             meter = ContextMeter()
+            meterPolicy = nil
             return changed
+        }
+        // The digest in a sample cannot be reverse-mapped to recheck a new session deny
+        // list. Discard cached readings and queued aliases when permissions change.
+        let reset = meterPolicy.map { !$0.hasSameMeterScope(as: policy) } ?? false
+        meterPolicy = policy
+        if reset {
+            meter = ContextMeter()
+            return true
         }
         return meter.receive(samples, now: Date(), paseoEnabled: PaseoLink.Setting.load(from: paths.support).enabled)
     }
 
-    func usage(_ session: SessionInfo) -> Double? {
-        meter.percent(for: session, now: Date())
+    func nativeReading(_ session: SessionInfo) -> ContextSample? {
+        meter.reading(for: session, now: Date())
     }
 
     func clearMeter() {
@@ -101,7 +111,9 @@ final class Engine {
         // Revoked or excluded sessions disappear from the list at the next refresh, without deleting the ledger.
         return try Policy.visibleSessions(store.sessions(), policy: try? homePolicy().policy).map { row in
             var s = row
-            s.contextUsage = usage(s)
+            let reading = meter.reading(for: s, now: Date(), allowListing: true)
+            s.contextUsage = reading?.percent
+            s.contextSource = reading?.source
             let states = try store.stoneStates(session: s.id)
             let seq = try store.maxSeq(session: s.id)
             let e = try store.events(session: s.id, after: seq - 1).last?.event
@@ -130,6 +142,10 @@ final class PanelModel: ObservableObject {
             let quiet = SessionFreshness.stale(session, now: now)
             if quiet { silent.insert(card.id) }
             session.unconfirmed = quiet || PaseoLink.unconfirmed(session, linkEnabled: enabled, linkStale: stale)
+            if session.unconfirmed || (session.contextSource == .paseo && (!enabled || stale)) {
+                session.contextUsage = nil
+                session.contextSource = nil
+            }
             return Engine.Card(session: session, source: card.source, states: card.states)
         }
         appliedSilent = silent
@@ -513,7 +529,7 @@ final class PanelModel: ObservableObject {
             let disk = try? Policy.current(at: engine.paths.policy)
             let changed = engine.readMeter()
             let pending = !engine.paths.spool.pending().isEmpty
-            let percent = engine.usage(scheduled.session)
+            let reading = engine.nativeReading(scheduled.session)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingAutoSnap = false
@@ -521,10 +537,15 @@ final class PanelModel: ObservableObject {
                 // The setting may have been turned off, the session excluded or saved by hand, while it waited.
                 guard let disk, !disk.paused, let card = self.cards.first(where: match), card.session.unsnappedContent > 0,
                       let project = disk.project(containing: card.session.projectRoot),
-                      project.allowsQuietSnap(percent: percent),
-                      project.highContextOnly != true || self.displayCards.first(where: match)?.session.unconfirmed == false,
+                      project.allowsQuietSnap(percent: reading?.percent),
                       disk.showsSession(agent: card.session.agentType, sessionId: card.session.sessionId,
                                         projectRoot: card.session.projectRoot) else { return }
+                if project.highContextOnly == true {
+                    let now = Date()
+                    guard let reading, reading.fresh(at: now), !SessionFreshness.stale(card.session, now: now),
+                          self.displayCards.first(where: match)?.session.unconfirmed == false,
+                          reading.source != .paseo || (self.paseoLink.enabled && !self.paseoLink.isStale(now: now)) else { return }
+                }
                 guard !pending, self.ready, !self.busy, !self.processing, self.sequence == nil else {
                     self.autoSnap.postpone(session, until: Date().addingTimeInterval(2)); return
                 }

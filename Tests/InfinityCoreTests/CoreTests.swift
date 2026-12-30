@@ -2631,7 +2631,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(MarkerParser.parse("[완료 help]").first?.kind == .todoDone)        // the form the instructions name is the one that parses
     let listed = try #require(server.respond(to: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
     let catalog = try #require(((try JSONSerialization.jsonObject(with: listed) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-    #expect(catalog.count == 7 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+    #expect(catalog.count == 8 && catalog.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
     #expect(try body(call(server, "brain_brief").text)["state"] as? String == "no_snapshot")
     #expect(try body(call(server, "brain_status").text)["state"] as? String == "no_snapshot")
     #expect(try call(server, "brain_handoff").text.hasPrefix("snapshot_not_found"))
@@ -2700,6 +2700,53 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     #expect(setup.contains("claude mcp add infinity-notch") && setup.contains("-- '/MOCK'\\''s folder/bin/inotch' mcp --expect-project '\(project)'"))
     #expect(setup.contains("codex mcp add infinity-notch") && setup.hasSuffix("-- '/MOCK'\\''s folder/bin/inotch' mcp"))
 
+    // A coordinator selects one user task. Another process has to check it with its own
+    // working folder and permissions. Agent-authored work stays in the review group.
+    func record(_ text: String, time: Double, agent: Bool = false) throws {
+        var event = f.event(text, at: time)
+        event.projectRoot = real
+        event.projectId = project
+        event.providerKeys = ["prompt_id": "p\(Int(time))"]
+        if agent {
+            event.verification = .agentClaim
+            event.eventType = .turnStopped
+            event.payload = ["last_assistant_message": text]
+        }
+        try store.insert(event)
+    }
+    try record("[할일 meter] 사용량 확인\nMOCK-do-not-copy", time: 20)
+    try record("[할일 agent-only] 에이전트의 제안", time: 21, agent: true)
+    let assigned = try snap.snap(projectId: project)
+    let tasks = try body(call(server, "brain_brief").text)
+    #expect((tasks["tasks"] as? [[String: Any]])?.compactMap { $0["topic"] as? String } == ["meter"])
+    #expect((tasks["review"] as? [[String: Any]])?.contains { $0["topic"] as? String == "agent-only" } == true)
+    let prepare = "brain_prepare_handoff"
+    let assignedID = try #require(assigned.snapId)
+    var request: [String: Any] = ["project": project, "snapshot": assignedID, "task_key": "meter"]
+    let minimal = try body(call(server, prepare, request).text)
+    #expect((minimal["decisions"] as? [[String: Any]])?.isEmpty == true)
+    request["decision_keys"] = ["store"]
+    let package = try call(server, prepare, request)
+    #expect(!package.failed && !package.text.contains("MOCK-do-not-copy") && !package.text.contains("agent-only"))
+    let handover = try body(package.text)
+    let selection = try #require(handover["selection"] as? [String: Any])
+    #expect(handover["mock"] as? Bool == true && selection.count == 4)
+    #expect((handover["decisions"] as? [[String: Any]])?.first?["src"] as? [String] == [citation])
+    #expect(try call(shared, prepare, selection).text == package.text)
+    for (field, invalid) in [("decision_keys", ["store", "store"] as Any), ("decision_keys", ["absent"] as Any),
+                             ("task_key", "agent-only" as Any), ("project", "p_other" as Any), ("extra", true as Any)] {
+        var bad = selection
+        bad[field] = invalid
+        #expect(try call(server, prepare, bad).failed)
+    }
+    try record("[완료 meter]", time: 22, agent: true)
+    request["snapshot"] = try snap.snap(projectId: project).snapId
+    #expect(try call(shared, prepare, selection).text.hasPrefix("stale_snapshot"))
+    #expect(try call(shared, prepare, request).text.hasPrefix("selection_unavailable"))
+    try record("[완료 meter]", time: 23)
+    request["snapshot"] = try snap.snap(projectId: project).snapId
+    #expect(try call(shared, prepare, request).text.hasPrefix("selection_unavailable"))
+
     // Started for another project id, or from a folder outside the project: refused.
     let other = BrainMCP.server(paths: paths, cwd: real, expectedProject: "p_00000000", version: "0")
     #expect(try call(other, "brain_search").text.hasPrefix("project_mismatch"))
@@ -2709,7 +2756,7 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     // Revoking read permission takes effect on the next call of an already running server.
     scope.terminalReadAllowed = false
     try Policy(projects: [scope]).save(to: paths.policy)
-    for tool in ["brain_status", "brain_brief", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
+    for tool in ["brain_status", "brain_brief", "brain_prepare_handoff", "brain_search", "brain_handoff", "brain_activity", "brain_related"] {
         let refused = try call(server, tool)
         #expect(refused.failed && refused.text.hasPrefix("denied") && !refused.text.contains("JSON 파일"))
     }

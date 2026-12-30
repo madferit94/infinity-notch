@@ -5,6 +5,11 @@ import Darwin
 /// The hash binds a sample to a *native* session in exactly one allowed project.
 public struct ContextSample: Codable, Equatable, Sendable {
     public let key: String
+    /// Optional, display-only lookup for an existing Paseo listing without a matching native hook.
+    /// A placeholder is never allowed to trigger a save.
+    public let listingKey: String?
+    /// Set only by the isolated app check. Raw input cannot mark itself as an example.
+    fileprivate let example: Bool?
     public let source: AgentType
     public let percent: Double?
     public let measuredAt: Date
@@ -20,19 +25,26 @@ public struct ContextSample: Codable, Equatable, Sendable {
         return elapsed >= 0 && elapsed < Self.lifetime
     }
 
+    // Decode identity strictly. A provider can omit a window or change a numeric
+    // field's type mid-session. That must clear a prior high sample, not prolong it.
+    private struct UsageField<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
     private struct Claude: Decodable {
         struct Window: Decodable { let used_percentage: Double? }
         struct Workspace: Decodable { let current_dir: String? }
         let session_id: String
         let cwd: String?
         let workspace: Workspace?
-        let context_window: Window
+        let context_window: UsageField<Window>?
     }
 
     private struct Codex: Decodable {
         struct Last: Decodable { let totalTokens: Int }
         struct Usage: Decodable { let last: Last; let modelContextWindow: Int? }
-        struct Params: Decodable { let threadId: String; let tokenUsage: Usage }
+        struct Params: Decodable { let threadId: String; let tokenUsage: UsageField<Usage>? }
         let method: String
         let params: Params
     }
@@ -40,15 +52,17 @@ public struct ContextSample: Codable, Equatable, Sendable {
     private struct Paseo: Decodable {
         let provider: AgentType
         let sessionId, cwd: String
-        let contextWindowUsedTokens, contextWindowMaxTokens: Int?
+        let paseoId: String?
+        let contextWindowUsedTokens, contextWindowMaxTokens: UsageField<Int>?
     }
 
     /// One statusLine input or one app-server notification forwarded by a client in the project.
     /// Missing usage clears the previous measurement. Never substitute cumulative totals.
     public static func parse(_ bytes: Data, agent: AgentType, cwd: String, policy: Policy?,
-                             now: Date = Date()) -> Self? {
+                             now: Date = Date(), example: Bool = false) -> Self? {
         guard let policy, !policy.paused, bytes.count <= IngestGate.maxInputBytes else { return nil }
         let id: String, folder: String, value: Double?
+        var paseoID: String?
         var native = agent
         let decoder = JSONDecoder()
         switch agent {
@@ -56,22 +70,23 @@ public struct ContextSample: Codable, Equatable, Sendable {
             guard let input = try? decoder.decode(Claude.self, from: bytes) else { return nil }
             id = input.session_id
             folder = input.cwd ?? input.workspace?.current_dir ?? ""
-            value = input.context_window.used_percentage
+            value = input.context_window?.value?.used_percentage
         case .codex:
             guard let input = try? decoder.decode(Codex.self, from: bytes),
                   input.method == "thread/tokenUsage/updated" else { return nil }
             id = input.params.threadId
             folder = cwd
-            let usage = input.params.tokenUsage
-            if let limit = usage.modelContextWindow, limit > 0, usage.last.totalTokens >= 0 {
+            if let usage = input.params.tokenUsage?.value, let limit = usage.modelContextWindow,
+               limit > 0, usage.last.totalTokens >= 0 {
                 value = 100 * Double(usage.last.totalTokens) / Double(limit)
             } else { value = nil }
         case .paseo:
             guard let input = try? decoder.decode(Paseo.self, from: bytes), input.provider != .paseo else { return nil }
+            paseoID = input.paseoId
             native = input.provider
             id = input.sessionId
             folder = input.cwd
-            if let limit = input.contextWindowMaxTokens, let used = input.contextWindowUsedTokens,
+            if let limit = input.contextWindowMaxTokens?.value, let used = input.contextWindowUsedTokens?.value,
                limit > 0, used >= 0, used <= limit {
                 value = 100 * Double(used) / Double(limit)
             } else { value = nil }
@@ -82,13 +97,32 @@ public struct ContextSample: Codable, Equatable, Sendable {
         let path = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
         guard let project = policy.project(containing: path),
               policy.showsSession(agent: native, sessionId: id, projectRoot: path) else { return nil }
-        return Self(key: key(root: project.root, agent: native, session: id), source: agent,
+        var listingKey: String?
+        if let paseoID {
+            let placeholder = PaseoLink.placeholderPrefix + paseoID
+            guard CommonEvent.safeIdentifier(paseoID), SecretScanner.redact(paseoID).count == 0,
+                  CommonEvent.safeIdentifier(placeholder) else { return nil }
+            if policy.showsSession(agent: native, sessionId: placeholder, projectRoot: path) {
+                listingKey = key(root: project.root, agent: native, session: placeholder)
+            }
+        }
+        return Self(key: key(root: project.root, agent: native, session: id), listingKey: listingKey,
+                    example: example ? true : nil, source: agent,
                     percent: value.flatMap { (0...100).contains($0) ? $0 : nil }, measuredAt: now)
     }
 
     public static func label(_ percent: Double?) -> String {
         guard let percent, (0...100).contains(percent) else { return "컨텍스트 Unknown" }
         return "컨텍스트 \(Int(percent))%"
+    }
+
+    public static func originLabel(_ source: AgentType?) -> String {
+        switch source {
+        case .claude: return "Claude 상태 줄"
+        case .codex: return "Codex 최근 호출 추정"
+        case .paseo: return "Paseo 제공값"
+        default: return ""
+        }
     }
 }
 
@@ -100,15 +134,35 @@ public struct ContextMeter {
     public var isEmpty: Bool { latest.isEmpty }
     @discardableResult
     public mutating func receive(_ samples: [ContextSample], now: Date, paseoEnabled: Bool = false) -> Bool {
-        let previous = latest
+        var changed = false
+        let count = latest.count
         latest = latest.filter { $0.value.fresh(at: now) && (paseoEnabled || $0.value.source != .paseo) }
+        if count != latest.count { changed = true }
         for sample in samples where sample.fresh(at: now) && sample.key.utf8.count == 64 {
-            guard sample.source != .paseo || paseoEnabled else { continue }
+            guard sample.source == .claude || sample.source == .codex || (sample.source == .paseo && paseoEnabled),
+                  sample.listingKey == nil || sample.source == .paseo else { continue }
             if let old = latest[sample.key], old.measuredAt > sample.measuredAt { continue }
+            if let alias = sample.listingKey,
+               let prior = latest.values.first(where: { $0.listingKey == alias && $0.key != sample.key }) {
+                guard prior.measuredAt <= sample.measuredAt else { continue }
+                latest[prior.key] = nil
+                changed = true
+            }
             guard latest.count < 512 || latest[sample.key] != nil else { continue }
+            let old = latest[sample.key]
+            if let old, sample.source == .paseo {
+                // Direct provider reports win while fresh. A late clear from a
+                // previous bridge must not erase a different live listing.
+                if old.source != .paseo && old.percent != nil { continue }
+                if sample.percent == nil && old.listingKey != sample.listingKey { continue }
+            }
+            if old?.percent != sample.percent || old?.source != sample.source ||
+                old?.listingKey != sample.listingKey || old?.example != sample.example {
+                changed = true
+            }
             latest[sample.key] = sample
         }
-        return previous.mapValues(\.percent) != latest.mapValues(\.percent)
+        return changed
     }
 
     public mutating func invalidate(_ event: CommonEvent) {
@@ -120,12 +174,26 @@ public struct ContextMeter {
         }
     }
 
+    public func reading(for session: SessionInfo, now: Date, allowListing: Bool = false) -> ContextSample? {
+        guard !latest.isEmpty, !session.unconfirmed, SessionFreshness.limit(for: session.status) != nil,
+              !SessionFreshness.stale(session, now: now) else { return nil }
+        let key = ContextSample.key(root: session.projectRoot, agent: session.agentType, session: session.sessionId)
+        let candidate: ContextSample?
+        if session.viaPaseo && session.sessionId.hasPrefix(PaseoLink.placeholderPrefix) {
+            guard allowListing else { return nil }
+            candidate = latest.values.first { $0.listingKey == key }
+        } else {
+            candidate = latest[key]
+        }
+        guard let sample = candidate, (sample.example == true) == session.hasMockEvents,
+              sample.fresh(at: now), let value = sample.percent,
+              (0...100).contains(value) else { return nil }
+        return sample
+    }
+
+    /// Only an exact native session match may inform the quiet-turn save gate.
     public func percent(for session: SessionInfo, now: Date) -> Double? {
-        guard !session.hasMockEvents, !session.unconfirmed, SessionFreshness.limit(for: session.status) != nil,
-              !SessionFreshness.stale(session, now: now),
-              let sample = latest[ContextSample.key(root: session.projectRoot, agent: session.agentType, session: session.sessionId)],
-              sample.fresh(at: now), let value = sample.percent, (0...100).contains(value) else { return nil }
-        return value
+        reading(for: session, now: now)?.percent
     }
 }
 

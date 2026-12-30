@@ -200,6 +200,7 @@ public struct SessionInfo: Sendable, Equatable, Identifiable {
     public var unconfirmed: Bool = false
     /// Display-only percentage (0...100). Absent or expired measurements are unknown, never zero.
     public var contextUsage: Double?
+    public var contextSource: AgentType? = nil
 }
 
 public enum ProjectIdentity {

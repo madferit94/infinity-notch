@@ -102,6 +102,15 @@ public struct Policy: Codable, Equatable, Sendable {
         return true
     }
 
+    /// Compare the fields used by showsSession. Toggling auto snap does not invalidate readings.
+    public func hasSameMeterScope(as other: Self) -> Bool {
+        guard paused == other.paused, sessionsAllow == other.sessionsAllow, sessionsDeny == other.sessionsDeny,
+              projects.count == other.projects.count else { return false }
+        return zip(projects, other.projects).allSatisfy { a, b in
+            a.root == b.root && a.mode == b.mode && a.allowedSessions == b.allowedSessions && a.excluded == b.excluded
+        }
+    }
+
     /// Notch list filter. Without a readable policy nothing is shown (fail closed): revoked sessions and their
     /// last request text must not reappear because the policy file is damaged or has wrong permissions.
     public static func visibleSessions(_ sessions: [SessionInfo], policy: Policy?) -> [SessionInfo] {

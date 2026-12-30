@@ -222,6 +222,30 @@ public extension SnapCoordinator {
 }
 
 public enum TerminalGuide {
+    // Return configuration to stdout only. The caller chooses the single Claude session
+    // or the isolated Hermes profile that will use it. Never touch an agent's settings.
+    public static func sessionSettings(helper: String, paths: RuntimePaths, hermesProject: String? = nil) throws -> String {
+        let values = [helper, paths.support.path, paths.brain.path]
+        guard values.allSatisfy({ $0.hasPrefix("/") && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
+            throw ContextError.invalid
+        }
+        let settings: [String: Any]
+        if let project = hermesProject {
+            let server: [String: Any] = [
+                "command": helper, "args": ["mcp", "--expect-project", project],
+                "env": ["INOTCH_SUPPORT": paths.support.path, "INOTCH_BRAIN": paths.brain.path],
+                "tools": ["include": ["brain_status", "brain_brief", "brain_prepare_handoff", "brain_source", "brain_related"]]
+            ]
+            settings = ["mcp_servers": ["infinity_notch": server]]
+        } else {
+            let command = "/usr/bin/env " + shellArgument("INOTCH_SUPPORT=" + paths.support.path)
+                + " " + shellArgument(helper) + " meter claude"
+            settings = ["statusLine": ["type": "command", "command": command]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func prefix(helper: String, paths: RuntimePaths) -> String {
         "INOTCH_SUPPORT=" + shellArgument(paths.support.path) + " INOTCH_BRAIN=" + shellArgument(paths.brain.path)
             + " " + shellArgument(helper) + " context "

@@ -72,7 +72,7 @@ struct ProviderInput {
         // `paseo ls --json` reports "provider/model"; only the provider part is used.
         guard let rawProvider = snapshot["provider"] as? String,
               let provider = rawProvider.split(separator: "/", maxSplits: 1).first.map(String.init),
-              let agent = AgentType(rawValue: provider), agent != .paseo,
+              let agent = AgentType(rawValue: provider == "antigravity-cli" ? "antigravity" : provider), agent != .paseo,
               let id = snapshot["id"] as? String, CommonEvent.safeIdentifier(id), SecretScanner.redact(id).count == 0,
               let cwd = snapshot["cwd"] as? String else { throw DropReason.unidentified }
         var ids = Set<String>()

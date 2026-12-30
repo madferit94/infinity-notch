@@ -2,6 +2,36 @@ import SwiftUI
 import AppKit
 import InfinityCore
 
+/// Keep the data source next to the percentage. A model-window estimate and Claude's own
+/// status line can use different denominators.
+private struct ContextLine: View {
+    let session: SessionInfo
+    let canSnap: Bool
+    var body: some View {
+        let percent = session.contextUsage
+        HStack(spacing: 6) {
+            Text(PanelModel.unsnappedLabel(session))
+            Spacer(minLength: 2)
+            if let percent {
+                ProgressView(value: percent, total: 100)
+                    .progressViewStyle(.linear).frame(width: 56)
+                    .tint(percent >= ContextSample.warning ? Color.orange : Color.mint)
+                    .accessibilityHidden(true)
+            }
+            Text(ContextSample.label(percent)).monospacedDigit().fixedSize()
+                .accessibilityIdentifier("context-meter")
+        }.font(.caption)
+        if let percent {
+            HStack(spacing: 6) {
+                Text(ContextSample.originLabel(session.contextSource)).foregroundStyle(.secondary)
+                if percent >= ContextSample.warning && session.unsnappedContent > 0 && canSnap {
+                    Label("Quick Snap 권장", systemImage: "bolt.fill").foregroundStyle(.orange)
+                }
+            }.font(.caption)
+        }
+    }
+}
+
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     let expanded: Bool
@@ -94,14 +124,8 @@ struct PanelView: View {
                             ProjectSessions(model: model)
                             if let card = model.current {
                                 Text(String((card.session.lastPrompt ?? "—").prefix(80))).font(.callout).lineLimit(2)
-                                let percent = model.displayCards.first(where: { $0.id == card.id && !$0.session.unconfirmed })?.session.contextUsage
-                                Text(PanelModel.unsnappedLabel(card.session) + "  ·  " + ContextSample.label(percent))
-                                    .font(.caption).monospacedDigit()
-                                    .accessibilityIdentifier("context-meter")
-                                if let percent, percent >= ContextSample.warning, card.session.unsnappedContent > 0,
-                                   model.wikiEnabled(card) {
-                                    Label("사용량이 높아요 · Quick Snap 권장", systemImage: "bolt.fill")
-                                        .font(.caption).foregroundStyle(.orange)
+                                if let visible = model.displayCards.first(where: { $0.id == card.id }) {
+                                    ContextLine(session: visible.session, canSnap: model.wikiEnabled(card))
                                 }
                                 Text("최근 출처 · \(card.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(card.source)
                             }

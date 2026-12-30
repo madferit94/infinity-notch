@@ -119,6 +119,7 @@ let usage = """
       inotch snap [--project <폴더>] [--wait 초]
                                             새 기록을 위키에 저장합니다 (앱의 Quick Snap과 같음)
       inotch mcp setup                      에이전트가 위키를 직접 조회하게 하는 등록 명령을 보여 줍니다
+      inotch mcp hermes                     이 프로젝트 전용 Hermes 읽기 설정 예시를 JSON으로 출력합니다
       inotch ontology [check] [--json]      이 프로젝트의 객체·관계와 규칙 검사 결과 (schema, rules: 정의 보기)
       inotch context status|search|source|handoff|questions --expect-project <id> …
                                             이전 결정·원문·인계 문서를 읽습니다 (프로젝트 폴더 안에서, 읽기 허용 필요)
@@ -126,12 +127,24 @@ let usage = """
     에이전트가 부르는 명령 (직접 쓸 일은 없습니다)
       inotch ingest --agent <이름>          훅이 보낸 입력을 받습니다
       inotch meter claude|codex|paseo      상태 줄 또는 사용량 알림 JSON 하나를 받아 노치에 전달합니다
+      inotch meter setup                    Claude 한 세션에 쓸 상태 줄 설정을 JSON으로 출력합니다
       inotch mcp [--expect-project <id>]    읽기 전용 MCP 서버로 동작합니다
     """
 
 switch args.first {
 case "ingest", "ingest-mock": ingest()
 case "meter":
+    if args == ["meter", "setup"] {
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.resolvingSymlinksInPath().path
+        guard let policy = try? Policy.load(from: paths.policy).get(), !policy.paused,
+              let project = policy.project(containing: cwd), project.excluded != true,
+              let settings = try? TerminalGuide.sessionSettings(helper: HookInstaller.stableHelperPath(support: paths.support),
+                                                                 paths: paths) else {
+            fputs("현재 폴더의 수집 허용과 일시 정지 상태, 앱 경로를 확인하세요.\n", stderr); exit(1)
+        }
+        print(settings)
+        exit(0)
+    }
     guard args.count == 2, let agent = AgentType(rawValue: args[1]), [.claude, .codex, .paseo].contains(agent) else {
         fputs("inotch meter claude|codex|paseo\n", stderr); exit(64)
     }
@@ -488,20 +501,29 @@ case "mcp":
     //            inotch mcp                               (same, the project is the one containing the folder)
     //            inotch mcp setup                         (prints the commands that register it in Claude Code / Codex)
     let folder = FileManager.default.currentDirectoryPath
-    if args.count == 2, args[1] == "setup" {
+    if args == ["mcp", "setup"] || args == ["mcp", "hermes"] {
         let real = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
         guard let policy = try? Policy.load(from: paths.policy).get(), let scope = policy.project(containing: real), scope.excluded != true else {
             fputs("이 폴더는 허용한 프로젝트가 아닙니다. 프로젝트 폴더에서 실행하세요.\n", stderr); exit(1)
         }
-        print(TerminalGuide.mcpSetup(helper: HookInstaller.stableHelperPath(support: paths.support), paths: paths,
-                                     project: ProjectIdentity.projectId(root: scope.root)))
+        let project = ProjectIdentity.projectId(root: scope.root)
+        let helper = HookInstaller.stableHelperPath(support: paths.support)
+        if args[1] == "hermes" {
+            guard scope.terminalReadAllowed == true, scope.textMode == .scanned,
+                  let settings = try? TerminalGuide.sessionSettings(helper: helper, paths: paths, hermesProject: project) else {
+                fputs("프로젝트의 브레인 읽기 허용과 텍스트 수집 설정, 앱 경로를 확인하세요.\n", stderr); exit(1)
+            }
+            print(settings)
+            exit(0)
+        }
+        print(TerminalGuide.mcpSetup(helper: helper, paths: paths, project: project))
         if scope.terminalReadAllowed != true {
             print("\n주의: 이 프로젝트는 아직 브레인 읽기가 꺼져 있습니다. 세컨드 브레인 창의 '이 프로젝트의 브레인 읽기 허용'을 켜야 도구가 답합니다.")
         }
         exit(0)
     }
     guard args.count == 1 || (args.count == 3 && args[1] == "--expect-project") else {
-        fputs("inotch mcp [--expect-project <project id>] | inotch mcp setup\n", stderr); exit(64)
+        fputs("inotch mcp [--expect-project <project id>] | inotch mcp setup|hermes\n", stderr); exit(64)
     }
     let server = BrainMCP.server(paths: paths, cwd: folder, expectedProject: args.count == 3 ? args[2] : nil, version: "0.1")
     server.serve(readLine: { readLine(strippingNewline: true) }) { reply in
