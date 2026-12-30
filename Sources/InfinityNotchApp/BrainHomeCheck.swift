@@ -35,9 +35,17 @@ extension Delegate {
         let home = model.home
         try await wait("home entries") { home.page?.entries.count == 3 }
         guard let w = model.homeWindow, w.contentView != nil else { throw ContextError.invalid }
-        func capture(_ name: String) async throws {
+        func capture(_ name: String, window: NSWindow? = nil) async throws {
             try await Task.sleep(for: .milliseconds(180))
-            guard let host = w.contentView else { throw ContextError.invalid }
+            if let window, window.isVisible, window.windowNumber > 0 {
+                let request = support.deletingLastPathComponent().appendingPathComponent(name + ".request")
+                try Data(String(window.windowNumber).utf8).write(to: request, options: .withoutOverwriting)
+                for _ in 0..<60 {
+                    if !FileManager.default.fileExists(atPath: request.path) { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            guard let host = (window ?? w).contentView else { throw ContextError.invalid }
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CocoaError(.fileWriteUnknown) }
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -58,7 +66,8 @@ extension Delegate {
                 return button.isAccessibilityEnabled?() == true
             }
             guard let item = control(id) else { throw ContextError.invalid }
-            try press(item)
+            let button: AnyObject = item
+            guard button.accessibilityPerformPress?() == true else { throw NSError(domain: "press " + id, code: 1) }
         }
         for stone in Stone.allCases {
             let id = "home-stone-" + stone.rawValue
@@ -320,6 +329,8 @@ extension Delegate {
         try await capture("brain-task-handoff.png")
         home.choose(nil)
         home.terminal = true
+        try await wait("permission control") { control("allow-paseo-handoff") != nil }
+        try await capture("brain-handoff-settings.png")
         try await pressWhenEnabled("allow-paseo-handoff")
         try await wait("paseo enabled explicitly") { home.scope?.paseoHandoffAllowed == true && !model.busy && home.page != nil }
         home.choose(task.id)
@@ -401,12 +412,14 @@ extension Delegate {
                 w.attachedSheet?.diagnosticControl("codex-handoff-read") != nil
         }
         guard let review = w.attachedSheet else { throw ContextError.invalid }
+        try await capture("handoff-read.png", window: review)
         try mark(directory.appendingPathComponent("acknowledged"))
         try await wait("same open sheet received delayed ACK") {
             w.attachedSheet === review && home.handoffDraft?.id == draft.id &&
                 home.receiptForReview(choice, draftID: draft.id)?.phase == .acknowledged &&
                 review.diagnosticControl("codex-handoff-acknowledged") != nil
         }
+        try await capture("handoff-ack.png", window: review)
         try require(home.handoffWatch == nil && !home.sendingHandoff && board.string(forType: .string) == prompt)
         guard let close = review.diagnosticControl("cancel-codex-handoff") else { throw ContextError.invalid }
         try press(close)

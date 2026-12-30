@@ -76,7 +76,7 @@ struct HandoffSheet: View {
                     Text("Hermes  →  Paseo  →  Codex").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text(draft.root).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle).help(draft.root)
+            Text((draft.root as NSString).abbreviatingWithTildeInPath).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle).help(draft.root)
             Divider()
             ScrollView {
                 content.frame(maxWidth: .infinity, alignment: .leading)
@@ -90,14 +90,18 @@ struct HandoffSheet: View {
                 }
             }
             HStack {
-                Button(finished ? "닫기" : "취소") { home.handoffDraft = nil }
-                    .keyboardShortcut(.cancelAction).disabled(home.sendingHandoff)
+                Button(home.sendingHandoff ? "로컬 인계 중단" : (finished || receipt != nil ? "닫기" : "취소")) {
+                    if home.sendingHandoff { home.cancelHandoff() }
+                    else { home.handoffDraft = nil }
+                }
+                    .keyboardShortcut(.cancelAction)
+                    .help("이 창의 인계 프로세스만 중단합니다. 이미 생성된 세션은 Paseo에서 확인하세요.")
                     .accessibilityIdentifier("cancel-codex-handoff")
                 Spacer()
                 if home.sendingHandoff {
                     ProgressView().controlSize(.small)
                     Text("인수 확인 중…").foregroundStyle(.secondary)
-                } else if !finished {
+                } else if !finished && receipt == nil {
                     Button(action: send) { Label("Hermes로 인계", systemImage: "paperplane.fill") }
                         .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(Color.black)
                         .disabled(!canSend).accessibilityIdentifier("send-codex-handoff")
@@ -105,6 +109,7 @@ struct HandoffSheet: View {
             }
         }
         .padding(22).frame(width: 500)
+        .background(Color(red: 0.075, green: 0.082, blue: 0.105))
         .preferredColorScheme(.dark).interactiveDismissDisabled(home.sendingHandoff)
         .onChange(of: home.page?.snapshot, initial: true) { _, value in
             if snapshot == nil && home.root == draft.root { snapshot = value }
@@ -141,7 +146,7 @@ struct HandoffSheet: View {
             if let receipt {
                 progress(receipt, agent: nil, duplicate: false)
             } else {
-                Text("보낸 인계를 확인하는 중입니다. 새 스냅이 저장됐지만 이 인계에는 영향이 없습니다.")
+                Text("보낸 인계를 확인하는 중입니다. 새 스냅의 작업과 결정, 근거가 기존 선택과 일치해야 인수할 수 있습니다.")
                     .foregroundStyle(.secondary)
             }
         } else if home.page?.state != "verified" || tasks.isEmpty {
@@ -158,14 +163,18 @@ struct HandoffSheet: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 11) {
-            Picker("맡길 할 일", selection: $task) {
-                Text("직접 작성한 할 일 선택").tag("")
-                ForEach(tasks) { entry in
-                    if let key = entry.topic {
-                        Text(key + " · " + String(entry.title.prefix(38))).tag(key)
+            if receipt != nil && tasks.count == 1 {
+                Text("맡길 할 일 · " + task).font(.headline)
+            } else {
+                Picker("맡길 할 일", selection: $task) {
+                    Text("직접 작성한 할 일 선택").tag("")
+                    ForEach(tasks) { entry in
+                        if let key = entry.topic {
+                            Text(key + " · " + String(entry.title.prefix(38))).tag(key)
+                        }
                     }
-                }
-            }.accessibilityIdentifier("codex-handoff-task")
+                }.accessibilityIdentifier("codex-handoff-task")
+            }
             if let entry = tasks.first(where: { $0.topic == task }) {
                 Text(entry.title).font(.callout).fixedSize(horizontal: false, vertical: true)
                 if !choices.isEmpty {
@@ -274,6 +283,10 @@ struct HandoffSheet: View {
             case .success(let value): report = value
             case .failure(let error):
                 switch error as? HermesButton.Failure {
+                case .notStarted:
+                    failure = "생성을 요청하지 않았습니다. Paseo 연결과 선택한 Codex 모델을 확인한 뒤 다시 시도하세요."
+                case .cancelled:
+                    failure = "로컬 인계를 중단했습니다. 이미 열린 세션은 계속 실행될 수 있으니 Paseo에서 확인하세요."
                 case .uncertain:
                     failure = "인수 상태를 확인할 수 없습니다. 재전송 전에 Paseo의 세션과 연결 설정을 확인하세요."
                 case .unavailable:

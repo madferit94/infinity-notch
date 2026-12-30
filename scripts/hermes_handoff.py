@@ -156,6 +156,9 @@ def coordinate(call, project, task, decisions, *, dispatch=False, snapshot=None)
     # verified keys are independently checked by the Node and Swift bridge.
     try:
         launch = call("paseo_dispatch_codex", selection)
+        if launch in ({"state": "not_started", "reason": "codex_unavailable"},
+                      {"state": "not_started", "reason": "paseo_unavailable"}):
+            return {"mode": "not_started", "reason": launch["reason"]}
         ref = launch.get("reference")
         require(valid(r"[a-f0-9]{64}", ref) and launch.get("session_title") == "Notch " + ref[:12] and
                 isinstance(launch.get("duplicate"), bool) and isinstance(launch.get("selection_matches"), bool))
@@ -365,6 +368,9 @@ def main():
         print("Hermes 버튼 연결 완료 · " + project + " · " + link["model"] + " · 모델 세션을 열지 않았습니다.")
         return 0
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result["mode"] == "not_started":
+        print("생성을 요청하지 않았습니다. Paseo 연결과 선택한 Codex 모델을 확인하세요.", file=sys.stderr)
+        return 4
     if result["mode"] == "preview":
         print("미리보기만 확인했습니다. 새 세션을 열지 않았습니다.", file=sys.stderr)
         return 0

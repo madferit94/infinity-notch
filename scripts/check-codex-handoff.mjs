@@ -123,7 +123,8 @@ if (process.argv[2] === "receive") {
         } catch (e) { startError = e; throw e; }
       }
     });
-    ctx.client = async () => ({ agents: sdk.agents, async connect() {}, close: () => sdk.dispose() });
+    ctx.client = async () => ({ providers: { listModels: async () => ({ provider: "codex", models: [{ provider: "codex", id: "mock-model" }] }) },
+        agents: sdk.agents, async connect() {}, close: () => sdk.dispose() });
     const created = await dispatch(ctx, selection);
     if (startError) throw startError;
     assert.equal(created.state, "created");

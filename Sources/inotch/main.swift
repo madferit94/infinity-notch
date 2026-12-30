@@ -502,10 +502,10 @@ case "mcp":
     //            inotch mcp                               (same, the project is the one containing the folder)
     //            inotch mcp setup                         (prints the commands that register it in Claude Code / Codex)
     let folder = FileManager.default.currentDirectoryPath
-    if args == ["mcp", "dispatch-scope"] || args == ["mcp", "dispatch-check"] {
+    if args == ["mcp", "dispatch-scope"] || args == ["mcp", "dispatch-check"] || args == ["mcp", "dispatch-current"] {
         do {
             var selection: [String: Any]?
-            if args[1] == "dispatch-check" {
+            if args[1] != "dispatch-scope" {
                 var input = Data()
                 while let chunk = try FileHandle.standardInput.read(upToCount: 4097), !chunk.isEmpty {
                     guard input.count + chunk.count <= 4096 else { throw ContextError.invalid }
@@ -516,7 +516,8 @@ case "mcp":
                 }
                 selection = body
             }
-            let data = try BrainMCP.checkPaseoHandoff(paths: paths, cwd: folder, selection: selection)
+            let data = try BrainMCP.checkPaseoHandoff(paths: paths, cwd: folder, selection: selection,
+                                                       latestForReceiver: args[1] == "dispatch-current")
             print(String(decoding: data, as: UTF8.self))
             exit(0)
         } catch {

@@ -7,6 +7,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -72,9 +73,25 @@ def main():
     assert (root/"compact-unsupported.png").stat().st_size > 0
     assert saved_state() == before, "Compact Snap 지원 안내 조회 후 원장·스냅·수집 정책 변경"
     print("Compact Snap 미지원 안내 선택·닫기와 원장·세대 파일·수집 정책 일치 확인", flush=True)
-    subprocess.run(["/usr/bin/open", "-n", "-W", "--stdout", root/"home.log", "--stderr", root/"home-errors.log",
-                    "--env", "INOTCH_SUPPORT="+str(support), "--env", "INOTCH_BRAIN="+str(brain),
-                    app, "--args", "--check-brain-home"], check=True, timeout=65)
+    # Only the two development sheets in this private fixture request a window capture.
+    with subprocess.Popen(["/usr/bin/open", "-n", "-W", "--stdout", root/"home.log", "--stderr", root/"home-errors.log",
+                           "--env", "INOTCH_SUPPORT="+str(support), "--env", "INOTCH_BRAIN="+str(brain),
+                           app, "--args", "--check-brain-home"]) as live:
+        deadline = time.monotonic() + 65
+        while live.poll() is None:
+            if time.monotonic() > deadline:
+                live.terminate()
+                raise TimeoutError("세컨드 브레인 화면 검사 시간 초과")
+            for stage in ("read", "ack"):
+                request = root / ("handoff-" + stage + ".png.request")
+                if request.is_file() and not request.is_symlink():
+                    number = request.read_text()
+                    if number.isdecimal() and int(number) > 0:
+                        subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", number,
+                                        root / ("sheet-" + stage + ".png")], timeout=5)
+                        request.unlink()
+            time.sleep(.05)
+        assert live.returncode == 0
     assert "brainHome=true" in (root/"home.log").read_text(), (root/"home-errors.log").read_text()
     assert "paseoDispatchGate=true" in (root/"home.log").read_text()
     assert "manualHandoffGate=true" in (root/"home.log").read_text()

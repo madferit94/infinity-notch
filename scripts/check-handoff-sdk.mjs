@@ -60,6 +60,15 @@ function loopback(ctx, modern, incoming) {
           protocolVersion: 1, features: { creationLifecycle: modern, agentRequestReceipts: true } } });
       }
       const { message } = item;
+      if (message.type === "list_provider_models_request") {
+        assert.equal(message.provider, "codex");
+        assert.equal(message.cwd, ctx.root);
+        ctx.probes++;
+        return reply({ type: "list_provider_models_response", payload: {
+          requestId: message.requestId, provider: "codex", fetchedAt: new Date().toISOString(),
+          models: [{ provider: "codex", id: ctx.model, label: "MOCK", isSelectable: ctx.probes > 1 }]
+        } });
+      }
       incoming.push(message);
       const agent = {
         id: "MOCK-visible-codex", provider: "codex", model: ctx.model, cwd: ctx.root, status: "running",
@@ -88,6 +97,7 @@ for (const [index, dir] of dirs.entries()) {
       const ctx = fixture(t);
       const sent = [];
       ctx.createTimeout = 2500;
+      ctx.probes = 0;
       ctx.client = async () => createPaseoClient({ url: "ws://127.0.0.1:0/ws", clientId: "MOCK-coordinator",
         reconnect: { enabled: false }, connectTimeoutMs: 1500, transportFactory: () => loopback(ctx, modern, sent) });
       const hermes = await peer(t, ctx, options(["serve", ctx.model]));
@@ -95,7 +105,11 @@ for (const [index, dir] of dirs.entries()) {
       assert.deepEqual(tools.map(x => x.name), ["paseo_dispatch_codex", "paseo_codex_status"]);
       assert.equal(tools[0].annotations.readOnlyHint, false);
       assert.equal(tools[1].annotations.readOnlyHint, true);
+      assert.deepEqual(await hermes.call("paseo_dispatch_codex", selection),
+        { state: "not_started", reason: "codex_unavailable" });
+      assert.equal(sent.length, 0);
       const result = await hermes.call("paseo_dispatch_codex", selection);
+      assert.equal(ctx.probes, 2);
       assert.equal(sent.length, 1);
       const [request] = sent;
       assert.equal(request.type, modern ? "agent.create.request" : "create_agent_request");

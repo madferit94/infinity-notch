@@ -52,6 +52,15 @@ class CoordinatorTests(unittest.TestCase):
     def dispatch(self, **kwargs):
         return run.coordinate(self.invoke, PROJECT, "meter", ["storage"], dispatch=True, **kwargs)
 
+    def test_preflight_failure_is_distinct_from_ambiguous_creation(self):
+        for code in ("paseo_unavailable", "codex_unavailable"):
+            self.launch = {"state": "not_started", "reason": code}
+            self.assertEqual(self.dispatch(), {"mode": "not_started", "reason": code})
+            self.assertNotIn("paseo_codex_status", self.calls)
+        self.launch["reference"] = REF
+        with self.assertRaises(run.Stop):
+            self.dispatch()
+
     def test_preview_reads_two_tools_and_never_registers_launcher(self):
         result = run.coordinate(self.invoke, PROJECT, "meter", ["storage"])
         self.assertEqual(self.calls, list(run.READER))

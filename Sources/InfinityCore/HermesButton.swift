@@ -4,7 +4,15 @@ import Darwin
 /// A click authorizes one selection. Pairing, viewing the selection and running
 /// Quick Snap never create a process. All I/O here belongs off the main queue.
 public enum HermesButton {
-    public enum Failure: Error { case unpaired, invalidLink, changed, unavailable, uncertain }
+    public enum Failure: Error { case unpaired, invalidLink, changed, unavailable, uncertain, notStarted, cancelled }
+
+    public final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        public init() {}
+        public func cancel() { lock.withLock { stopped = true } }
+        var requested: Bool { lock.withLock { stopped } }
+    }
 
     public struct Selection: Equatable, Sendable {
         public let root, project, snapshot, task: String
@@ -135,8 +143,10 @@ public enum HermesButton {
     /// Revalidate on click and independently in the receiver. An existing
     /// receipt, even one whose fate is unclear, prevents a second launch.
     public static func send(_ selection: Selection, paired link: Link, paths: RuntimePaths,
-                            password: String = "") throws -> Report {
-        try send(selection, paired: link, paths: paths, password: password, run: execute)
+                            password: String = "", cancellation: Cancellation = Cancellation()) throws -> Report {
+        try send(selection, paired: link, paths: paths, password: password) {
+            try execute($0, cancellation: cancellation)
+        }
     }
 
     static func send(_ selected: Selection, paired link: Link, paths: RuntimePaths, password: String,
@@ -165,7 +175,14 @@ public enum HermesButton {
                                       environment: environment, input: Data(prompt.utf8)))
         // The local receipt is authoritative. Neither stdout nor a process exit
         // code is enough to claim the selected task reached the worker.
-        guard let stored = try read() else { throw Failure.uncertain }
+        guard let stored = try read() else {
+            if let reply = try? JSONDecoder().decode([String: String].self, from: data),
+               reply.count == 2, reply["mode"] == "not_started",
+               ["paseo_unavailable", "codex_unavailable"].contains(reply["reason"] ?? "") {
+                throw Failure.notStarted
+            }
+            throw Failure.uncertain
+        }
         guard let reply = try? JSONDecoder().decode(Response.self, from: data), reply.mode == "dispatch",
               reply.reference == selected.watch.reference, reply.session_title == stored.sessionTitle,
               reply.selection_matches == stored.matchesSelection else {
@@ -177,7 +194,9 @@ public enum HermesButton {
 
     /// No shell, user clipboard, inherited profile, file output or raw stderr in the UI.
     /// The trusted runner consumes a small stdin and emits a single receipt as JSON.
-    static func execute(_ request: Invocation) throws -> Data {
+    static func execute(_ request: Invocation, timeout: TimeInterval = 150,
+                        cancellation: Cancellation = Cancellation()) throws -> Data {
+        guard !cancellation.requested else { throw Failure.cancelled }
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: request.executable)
         process.currentDirectoryURL = URL(fileURLWithPath: request.cwd, isDirectory: true)
@@ -191,11 +210,30 @@ public enum HermesButton {
         try input.fileHandleForWriting.write(contentsOf: request.input)
         try input.fileHandleForWriting.close()
         do { try process.run() } catch { throw Failure.unavailable }
+        // Foundation starts a separate process group on macOS. Check ownership
+        // before signalling a group. Never target the app's or the daemon's group.
+        let pid = process.processIdentifier
+        let ownsGroup = pid > 1 && getpgid(pid) == pid && pid != getpgrp()
+        func stop() {
+            if ownsGroup {
+                kill(-pid, SIGTERM)
+                for _ in 0..<15 {
+                    if kill(-pid, 0) != 0 { return }
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                kill(-pid, SIGKILL)
+            } else if process.isRunning {
+                process.terminate()
+                Thread.sleep(forTimeInterval: 0.2)
+                if process.isRunning { kill(pid, SIGKILL) }
+            }
+        }
         var result = Data(), buffer = [UInt8](repeating: 0, count: 4096)
-        let deadline = ProcessInfo.processInfo.systemUptime + 150
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while true {
+            if cancellation.requested { stop(); throw Failure.cancelled }
             if ProcessInfo.processInfo.systemUptime >= deadline {
-                if process.isRunning { process.terminate() }
+                stop()
                 throw Failure.uncertain
             }
             // Read once more after observing exit, including when the process
@@ -204,14 +242,14 @@ public enum HermesButton {
             let length = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if length > 0 {
                 guard result.count + length <= 16384 else {
-                    if process.isRunning { process.terminate() }
+                    stop()
                     throw Failure.uncertain
                 }
                 result.append(contentsOf: buffer.prefix(length))
             } else {
                 if length < 0 && errno == EINTR { continue }
                 if length < 0 && errno != EAGAIN {
-                    if process.isRunning { process.terminate() }
+                    stop()
                     throw Failure.uncertain
                 }
                 if exited { break }

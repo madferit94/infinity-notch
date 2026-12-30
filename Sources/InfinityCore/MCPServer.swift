@@ -233,7 +233,8 @@ public enum BrainMCP {
     /// The optional Hermes launcher calls this through the local helper at setup,
     /// immediately before creation, and again when the new Codex session reads or acknowledges.
     /// The regular MCP catalog remains read-only and cannot enable or launch anything.
-    public static func checkPaseoHandoff(paths: RuntimePaths, cwd: String, selection: [String: Any]?) throws -> Data {
+    public static func checkPaseoHandoff(paths: RuntimePaths, cwd: String, selection: [String: Any]?,
+                                          latestForReceiver: Bool = false) throws -> Data {
         guard let policy = try? Policy.load(from: paths.policy).get(), !policy.paused else { throw ContextError.denied }
         let folder = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath().path
         guard let project = policy.project(containing: folder), project.canEnablePaseoHandoff,
@@ -245,7 +246,9 @@ public enum BrainMCP {
             let store = try Store(path: paths.brain.appendingPathComponent("memory.db").path, readOnly: true)
             let reader = SnapCoordinator(store: store, brain: paths.brain)
             let result = try reader.context(project: project, policy: policy)
-            output["packet"] = try handoffPayload(result, arguments: selection, dispatch: true)
+            var requested = selection
+            if latestForReceiver { requested["snapshot"] = result.snapshot }
+            output["packet"] = try handoffPayload(result, arguments: requested, dispatch: true)
         }
         let data = try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys, .withoutEscapingSlashes])
         guard data.count <= 32_768 else { throw MCPServer.ToolFailure("handoff_too_large") }

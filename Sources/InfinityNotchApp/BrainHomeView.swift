@@ -513,7 +513,7 @@ struct BrainHomeView: View {
     private func terminal(_ scope: Policy.Project) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("터미널 연결").font(.system(size: 30, weight: .semibold))
-            Text(scope.root).font(.callout.monospaced()).foregroundStyle(secondaryInk).textSelection(.enabled)
+            Text((scope.root as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced()).foregroundStyle(secondaryInk).textSelection(.enabled)
             if home.localExample == scope.root { Text("개발용 예시(MOCK)입니다. 터미널에서 시험하려면 먼저 이 폴더를 프로젝트로 등록하세요.").foregroundStyle(secondaryInk) }
             Toggle("이 프로젝트의 브레인 읽기 허용", isOn: Binding(get: { scope.terminalReadAllowed == true }, set: home.setRead))
                 .toggleStyle(.switch).disabled(panel.busy || home.localExample == scope.root)
@@ -527,12 +527,23 @@ struct BrainHomeView: View {
                     .help("Claude Code와 Codex가 이전 결정·이유·인계 문서를 읽기 전용 도구로 직접 조회하게 합니다. 한 번만 등록하면 됩니다.")
             }
             Divider()
-            Toggle("Hermes가 Paseo에서 새 Codex 세션을 열어 작업 인계", isOn: Binding(
-                get: { scope.paseoHandoffAllowed == true }, set: home.setPaseoHandoff))
-                .toggleStyle(.switch)
+            let permitted = scope.paseoHandoffAllowed == true
+            HStack(spacing: 12) {
+                Label(permitted ? "Codex 인계 허용됨" : "Codex 인계 꺼짐",
+                      systemImage: permitted ? "checkmark.circle" : "lock")
+                    .font(.headline).foregroundStyle(permitted ? cyan : secondaryInk)
+                Button(permitted ? "인계 권한 끄기" : "인계 권한 켜기") {
+                    home.setPaseoHandoff(!permitted)
+                }
+                .buttonStyle(.bordered)
                 .disabled(panel.busy || home.localExample == scope.root ||
-                          (scope.paseoHandoffAllowed != true && (!scope.canEnablePaseoHandoff || home.policy.paused)))
+                          (!permitted && (!scope.canEnablePaseoHandoff || home.policy.paused)))
                 .accessibilityIdentifier("allow-paseo-handoff")
+            }
+            if !permitted && !scope.canEnablePaseoHandoff {
+                Text("먼저 위키 저장과 마스킹한 텍스트 수집, 브레인 읽기를 허용하세요.")
+                    .font(.callout).foregroundStyle(secondaryInk)
+            }
             Text("Quick Snap은 위키에만 저장합니다. 노치의 ‘Codex 인계’에서 선택한 뒤 ‘Hermes로 인계’를 누르면 새 Codex 세션에 작업과 결정을 보냅니다. 토큰이 소모될 수 있습니다.")
                 .font(.callout).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
             Text("앱 버튼은 프로젝트별로 한 번 연결하세요. 저장소의 HERMES-PASEO.md에서 --connect-app 절차를 확인할 수 있습니다. 이 권한은 직접 요청한 Hermes 채팅·터미널 인계에도 적용됩니다. 끄면 새 인계가 차단됩니다. 이미 시작한 작업은 Paseo에서 중지하세요.")

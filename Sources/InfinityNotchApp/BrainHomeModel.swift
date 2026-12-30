@@ -27,6 +27,8 @@ final class BrainHomeModel: ObservableObject {
         }
     }
     @Published private(set) var sendingHandoff = false
+    private var cancellation: HermesButton.Cancellation?
+    func cancelHandoff() { cancellation?.cancel() }
     /// The open sheet pressed the button for `reviewTarget`. Its record is then followed
     /// to the end, whatever snap the page shows meanwhile. Closing the sheet clears it.
     private var reviewSent = false
@@ -164,13 +166,16 @@ final class BrainHomeModel: ObservableObject {
             completion(.failure(HermesButton.Failure.changed))
             return
         }
+        let token = HermesButton.Cancellation()
+        cancellation = token
         sendingHandoff = true
         if reviewTarget == selection { reviewSent = true }
         // Keep both the UI and the ledger queue free while the coordinator waits for ACK.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try HermesButton.send(selection, paired: link, paths: RuntimePaths(), password: password) }
+            let result = Result { try HermesButton.send(selection, paired: link, paths: RuntimePaths(), password: password, cancellation: token) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.cancellation = nil
                 self.sendingHandoff = false
                 // The sheet that sent it always learns what happened: a session may exist now.
                 // What it shows for another project or a revoked permission is the sheet's choice.

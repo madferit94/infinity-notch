@@ -6,7 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
-import { bounded, dispatch, dispatchStatus, HandoffError, requireValue, sameFolder, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
+import { bounded, selectableModels, dispatch, dispatchStatus, HandoffError, requireValue, sameFolder, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
 import { receiverProtocol, serveLines } from "./handoff/receiver.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -112,10 +112,7 @@ export async function codexModels(ctx) {
   try {
     try { await bounded(() => client.connect(), 8000); }
     catch { throw new HandoffError("paseo_unavailable"); }
-    const result = await bounded(() => client.providers.listModels("codex", { cwd: ctx.root }), 18000);
-    requireValue(result?.provider === "codex" && !result.error && Array.isArray(result.models), "codex_unavailable");
-    const ids = result.models.filter(m => m?.provider === "codex" && m.isSelectable !== false &&
-      typeof m.id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(m.id)).map(m => m.id);
+    const ids = await selectableModels(client, ctx.root);
     ctx.scope();
     return { models: [...new Set(ids)].sort() };
   } catch (error) {
@@ -150,8 +147,8 @@ export function localContext(config, env = process.env, cwd = process.cwd(), inv
   }
   const pinned = config.setup ? read("dispatch-scope").project : env.INOTCH_EXPECT_PROJECT;
   requireValue(typeof pinned === "string" && /^p_[0-9a-f]{8}$/.test(pinned), "project_mismatch");
-  function check(selection) {
-    const data = read(selection ? "dispatch-check" : "dispatch-scope", selection);
+  function check(selection, command = "dispatch-check") {
+    const data = read(selection ? command : "dispatch-scope", selection);
     requireValue(sameFolder(data.root, here) && !/[\0\r\n]/.test(data.root) &&
       (named === null || data.root === named) && data.project === pinned, "project_mismatch");
     named = data.root;
@@ -163,6 +160,7 @@ export function localContext(config, env = process.env, cwd = process.cwd(), inv
   root = named;
   return {
     node: process.execPath, script, support, brain, root, project: pinned, check, scope,
+    current: selection => check(selection, "dispatch-current"),
     model: config.model, port: config.port,
     brainSettings: () => read("hermes"),
     client: () => paseoClient(config.port, env)
@@ -203,6 +201,11 @@ export function mcpServer(api, ctx, config) {
       return { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
     } catch (error) {
       const code = error instanceof HandoffError ? error.message : "handoff_unavailable";
+      // Only these failures occur strictly before receipt reservation and create().
+      if (name === "paseo_dispatch_codex" && ["paseo_unavailable", "codex_unavailable"].includes(code)) {
+        const result = { state: "not_started", reason: code };
+        return { isError: false, content: [{ type: "text", text: JSON.stringify(result) }] };
+      }
       return { isError: true, content: [{ type: "text", text: code }] };
     }
   });

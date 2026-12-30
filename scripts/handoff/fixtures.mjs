@@ -36,6 +36,7 @@ export function fixture(t) {
     scope() {}, check(input) { this.scope(); return example(input); },
     async client() {
       return { async connect() {}, async close() {},
+        providers: { listModels: async () => ({ provider: "codex", models: [{ provider: "codex", id: "mock-model" }] }) },
         agents: { async create(request) {
           calls.push(request);
           return { id: "MOCK-agent", current: () => ({ provider: "codex", id: "MOCK-agent", cwd: ctx.root, status: "running" }) };

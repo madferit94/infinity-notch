@@ -415,7 +415,8 @@ test("the Mac task view and Hermes address the same receipt for one verified sel
   assert.equal(result.reference, "5ebe67d93a2ec40fa769122106be2e896739f01ddf3002dbff1a80aa9d2f8a5f");
   const folder = join(ctx.support, "paseo-handoffs-v1", "0b4dee52081f0cb0b2e2af72044baee2b052d0ddeb0a2ee52ff616cc6c13ccec",
     result.reference);
-  assert.deepEqual(readdirSync(folder).sort(), ["created", "f4c447e29dccd122664ffd0e8e30fc922f7531570dc06e39fce3e2c5ca59a885"]);
+  assert.deepEqual(readdirSync(folder).sort(), ["b6d2177e4ce8fcee04df5815702200d0bc98a4a0f93a63628f267c91210caa5c",
+    "created", "f4c447e29dccd122664ffd0e8e30fc922f7531570dc06e39fce3e2c5ca59a885"]);
 });
 
 test("the receiver frames split UTF-8 and batched lines, rejects malformed and oversized input", async () => {
@@ -428,4 +429,43 @@ test("the receiver frames split UTF-8 and batched lines, rejects malformed and o
   assert.equal(messages[0].error.code, -32700);
   assert.deepEqual(messages.slice(1), [{ id: 1, text: "코덱스" }, { id: 2 }]);
   await assert.rejects(serveLines(m => m, Readable.from(["x".repeat(65537)]), out), /message_too_large/);
+});
+
+test("다른 스냅 뒤에도 선택한 작업·결정·근거가 같을 때만 기존 세션이 인수한다", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const worker = recipient(ctx, reference, selection);
+  const next = { ...selection, snapshot: "s_aaaaaaaaaaaaaaaa" };
+  ctx.check = input => {
+    if (input.snapshot !== next.snapshot) throw new HandoffError("stale_snapshot");
+    return example(input);
+  };
+  ctx.current = () => ctx.check(next);
+  await assert.rejects(dispatch(ctx, selection), /stale_snapshot/);
+  const proof = worker.read({}).acknowledgement;
+  assert.equal(proof.snapshot, next.snapshot);
+  const current = ctx.current;
+  for (const mutate of [p => p.task.title += "!", p => p.decisions[0].reason += "!",
+                        p => p.decisions[0].src.push("later"), p => p.task.state = "done"]) {
+    ctx.current = () => { const p = current(); mutate(p); return p; };
+    assert.throws(() => worker.read({}), /stale_snapshot|selection_unavailable/);
+    assert.throws(() => worker.acknowledge(proof));
+  }
+  ctx.current = current;
+  assert.equal(worker.acknowledge(proof).state, "acknowledged");
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("선택 불가능한 모델은 예약 전에 거절하고 수정 후 딱 한 번 생성한다", async t => {
+  const ctx = fixture(t);
+  const client = await ctx.client();
+  ctx.client = async () => client;
+  const model = { provider: "codex", id: ctx.model, isSelectable: false };
+  client.providers = { listModels: async () => ({ provider: "codex", models: [model] }) };
+  await assert.rejects(dispatch(ctx, selection), /codex_unavailable/);
+  assert.deepEqual(readdirSync(ctx.support), []);
+  assert.equal(ctx.calls.length, 0);
+  model.isSelectable = true;
+  assert.equal((await dispatch(ctx, selection)).state, "created");
+  assert.equal(ctx.calls.length, 1);
 });

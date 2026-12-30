@@ -2844,6 +2844,17 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     try save(scope, paused: true)
     #expect(throws: ContextError.denied) { try check(args) }
     try save(scope)
+    var unrelated = f.event("인계와 무관한 새 작업", at: 8)
+    unrelated.origin = .hook
+    unrelated.projectRoot = root
+    unrelated.projectId = project
+    unrelated.providerKeys = ["prompt_id": "MOCK-unrelated"]
+    try store.insert(unrelated)
+    let newer = try #require(coordinator.snap(projectId: project).snapId)
+    #expect(newer != snapshot)
+    #expect(throws: MCPServer.ToolFailure.self) { try check(args) }
+    let refreshed = try BrainMCP.checkPaseoHandoff(paths: paths, cwd: root, selection: args, latestForReceiver: true)
+    #expect(String(decoding: refreshed, as: UTF8.self).contains(newer))
     var done = f.event("[완료 meter]", at: 10)
     done.origin = .hook
     done.projectRoot = root
@@ -2853,6 +2864,9 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let closed = try coordinator.snap(projectId: project)
     #expect(throws: MCPServer.ToolFailure.self) { try check(args) }
     var now = args
+    #expect(throws: MCPServer.ToolFailure.self) {
+        try BrainMCP.checkPaseoHandoff(paths: paths, cwd: root, selection: args, latestForReceiver: true)
+    }
     now["snapshot"] = closed.snapId
     #expect(throws: MCPServer.ToolFailure.self) { try check(now) }
     for edit in 0...3 {
@@ -3030,6 +3044,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     try Data("modified".utf8).write(to: script)
     #expect(throws: HermesButton.Failure.changed) { try paired() }
     try Data("hermes_handoff.py".utf8).write(to: script)
+    #expect(throws: HermesButton.Failure.notStarted) {
+        try HermesButton.send(selected, paired: connection, paths: paths, password: "") { _ in
+            Data(#"{"mode":"not_started","reason":"codex_unavailable"}"#.utf8)
+        }
+    }
     var calls = 0
     func send(_ choice: HermesButton.Selection, mark: Bool) throws -> HermesButton.Report {
         try HermesButton.send(choice, paired: connection, paths: paths, password: "PRIVATE") { request in
@@ -3109,6 +3128,27 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let request = HermesButton.Invocation(executable: "/bin/cat", cwd: f.dir.path, args: [],
                                            environment: ["PATH": "/usr/bin:/bin"], input: bytes)
     #expect(try HermesButton.execute(request) == bytes)
+}
+
+@Test func coordinatorTimeoutAndCancellationStopOnlyItsOwnProcessGroup() throws {
+    for manual in [false, true] {
+        let f = try Fixture()
+        let token = HermesButton.Cancellation()
+        let request = HermesButton.Invocation(executable: "/bin/sh", cwd: f.dir.path,
+            args: ["-c", "trap '' TERM; /bin/sleep 8 & echo $! > child; wait"],
+            environment: ["PATH": "/usr/bin:/bin"], input: Data())
+        if manual { DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { token.cancel() } }
+        let start = ProcessInfo.processInfo.systemUptime
+        let expected: HermesButton.Failure = manual ? .cancelled : .uncertain
+        #expect(throws: expected) {
+            try HermesButton.execute(request, timeout: manual ? 4 : 0.5, cancellation: token)
+        }
+        let raw = try String(contentsOf: f.dir.appendingPathComponent("child"), encoding: .utf8)
+        let child = try #require(Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+        for _ in 0..<50 where kill(child, 0) == 0 { Thread.sleep(forTimeInterval: 0.02) }
+        #expect(kill(child, 0) == -1 && errno == ESRCH)
+        #expect(ProcessInfo.processInfo.systemUptime - start < 3)
+    }
 }
 
 @Test func autoSnapWaitsForAQuietMomentAfterAnAgentStops() throws {

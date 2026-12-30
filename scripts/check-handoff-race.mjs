@@ -28,6 +28,7 @@ if (process.send && process.argv[2] === "contender") {
           await start;
         },
         async close() {},
+        providers: { listModels: async () => ({ provider: "codex", models: [{ provider: "codex", id: "mock-model" }] }) },
         agents: {
           async create(request) {
             creates++;
