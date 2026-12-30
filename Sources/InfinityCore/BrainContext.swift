@@ -96,6 +96,10 @@ public extension SnapCoordinator {
     }
 
     func reviewQuestion(project: Policy.Project, policy: Policy, snapshot: String, id: String) throws -> BrainReview {
+        if id.hasPrefix(BrainReviewQuestion.Kind.similarDecision.rawValue + "/") {
+            // Both records must still be visible and paired in this exact snapshot.
+            return try context(project: project, policy: policy, snapshot: snapshot).review.selecting(id)
+        }
         let version = id.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).last.map(String.init) ?? ""
         let result = try readContext(project: project, policy: policy, snapshot: snapshot, query: "", citation: nil,
                                      statusOnly: false, focusedVersion: version)

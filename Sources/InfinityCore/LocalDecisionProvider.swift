@@ -42,7 +42,7 @@ struct LocalDecisionProvider: SemanticDecisionProvider {
     }
 
     private static func declaration(in raw: String) -> (String, String?)? {
-        guard raw.utf8.count <= 2048 else { return nil }
+        guard raw.utf8.count <= 2048, !DecisionResolver.needsReview(raw) else { return nil }
         let lines = raw.split(whereSeparator: \.isNewline)
         guard !lines.contains(where: { line in
             !line.allSatisfy(\.isWhitespace) && (line.hasPrefix("    ") || line.prefix(while: \.isWhitespace).contains("\t"))

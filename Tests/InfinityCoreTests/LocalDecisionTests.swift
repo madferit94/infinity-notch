@@ -73,3 +73,12 @@ func naturalDecisionExamplesMatchStatementsReasonsAndOriginalEvents(_ fixture: S
     }
     #expect(LocalDecisionProvider().propose(from: input).isEmpty)
 }
+
+@Test func conditionalReviewAndWithdrawalAreNotNewCommitments() {
+    let texts = ["테스트가 통과하면 배포하기로 했다.", "캐시 사용을 재검토하기로 했다.",
+                 "기존 결정을 철회하기로 했다.", "We decided to deploy if tests pass."]
+    for text in texts {
+        let source = SemanticInput(deliveryId: "MOCK", text: text, verification: .userStated, eventType: .promptSubmitted)
+        #expect(LocalDecisionProvider().propose(from: [source]).isEmpty)
+    }
+}

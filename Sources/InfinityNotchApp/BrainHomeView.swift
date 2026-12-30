@@ -321,10 +321,10 @@ struct BrainHomeView: View {
             } else if home.page?.state == "legacy_snapshot" {
                 Text("이 스냅에는 관계를 조회할 수 있는 색인이 없습니다.").foregroundStyle(secondaryInk)
             } else if home.questions.isEmpty {
-                Text("지금 읽을 수 있는 기록에는 결정 변경, 보류 중인 제안, 여러 세션이 인용된 결정이 없습니다.")
+                Text("현재 읽을 수 있는 기록에서 검토할 관계를 찾지 못했습니다.")
                     .foregroundStyle(secondaryInk)
             } else {
-                Text("현재 스냅에서 확인된 관계를 기준으로 만든 질문입니다. 기록을 열어 근거를 비교하세요.")
+                Text("기록을 열어 근거를 비교하세요. 비슷한 결정은 검토 대상으로만 표시하며 자동으로 합치지 않습니다.")
                     .font(.callout).foregroundStyle(secondaryInk)
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(home.questions) { question in
@@ -347,7 +347,15 @@ struct BrainHomeView: View {
                                         if question.kind == .changedDecision {
                                             Text(item.id == question.records.first?.id ? "이전" : "후속").foregroundStyle(secondaryInk)
                                         }
-                                        Text(item.title)
+                                        if question.kind == .similarDecision, let key = item.topic {
+                                            Text(key).font(.caption.monospaced()).foregroundStyle(cyan)
+                                        }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.title)
+                                            if question.kind == .similarDecision && !item.reason.isEmpty {
+                                                Text(item.reason).font(.caption).foregroundStyle(secondaryInk)
+                                            }
+                                        }
                                         Spacer()
                                         Text("근거 " + String(item.citations.count) + "개").font(.callout).foregroundStyle(secondaryInk)
                                         Image(systemName: "chevron.right")
@@ -373,6 +381,10 @@ struct BrainHomeView: View {
                     if entry.isInferredCandidate {
                         Text("자동 추출한 결정 후보 · 검토 대기").font(.caption).foregroundStyle(secondaryInk)
                             .accessibilityIdentifier("detail-inferred-candidate")
+                    }
+                    if entry.pendingReason == "withdrawn" || entry.pendingReason == "needs_review" {
+                        Text(entry.pendingReason == "withdrawn" ? "사용자가 철회한 결정" : "조건·재검토 확인 필요")
+                            .font(.caption).foregroundStyle(gold)
                     }
                     Text(entry.title).font(.system(size: 25, weight: .semibold))
                     if !entry.reason.isEmpty { Text("결정 이유   " + entry.reason).foregroundStyle(secondaryInk) }

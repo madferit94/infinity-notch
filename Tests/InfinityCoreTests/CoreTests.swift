@@ -4573,6 +4573,35 @@ private struct TwoProjects {
     #expect(try f.store.maxSeq(session: "codex:MOCK_local") == 1)
 }
 
+@Test func conditionalMarkersStayPendingAndDoNotReplaceAUserDecision() throws {
+    let f = try Fixture()
+    try f.store.insert(f.event("[결정 db] SQLite 유지 이유: 로컬"))
+    _ = try f.save()
+    try f.store.insert(f.event("[결정 db] 테스트가 통과하면 전환 이유: 속도", at: 105))
+    _ = try f.save()
+    let rows = try f.store.db.query("SELECT status FROM decision_versions ORDER BY first_ts")
+    #expect(rows.compactMap { $0.str("status") } == ["current", "pending"])
+}
+
+@Test func withdrawalRequiresAUserMarkerAndLeavesNoAssignableDecision() throws {
+    let f = try Fixture()
+    try f.store.insert(f.event("[결정 db] SQLite 유지 이유: 로컬"))
+    _ = try f.save()
+    var proposal = f.event(at: 110)
+    proposal.verification = .agentClaim
+    proposal.eventType = .turnStopped
+    proposal.payload = ["last_assistant_message": "[결정 db] 철회 이유: 제안"]
+    try f.store.insert(proposal)
+    _ = try f.save()
+    #expect(try f.store.db.query("SELECT * FROM decision_versions WHERE status='current'").count == 1)
+    try f.store.insert(f.event("[결정 db] 철회 이유: 요구사항 변경", at: 120))
+    let result = try f.save()
+    #expect(result.status == .verified)
+    #expect(try f.store.db.query("SELECT * FROM decision_versions WHERE status='current'").isEmpty)
+    let page = try String(contentsOf: #require(result.handoff), encoding: .utf8)
+    #expect(page.contains("철회 · 이유: 요구사항 변경"))
+}
+
 @Test(arguments: [false, true]) func paseoReuseCannotCrossProjects(listFirst: Bool) throws {
     let f = try Fixture()
     let a = f.dir.appendingPathComponent("MOCK-A").path

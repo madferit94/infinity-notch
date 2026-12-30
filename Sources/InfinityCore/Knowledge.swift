@@ -81,11 +81,11 @@ public struct RuleFactsExtractor: KnowledgeExtractor {
 public enum MarkerParser {
     // [결정 key] statement 이유: reason   |  [decision key] statement because: reason
     static let decision = try! NSRegularExpression(pattern:
-        "^\\s*\\[(?:결정|decision)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.+?)(?:\\s+(?:이유|because)\\s*[:：]\\s*(.*?))?\\s*$",
+        "^\\h*\\[(?:결정|decision)\\h+([a-z0-9][a-z0-9._-]{0,63})\\]\\h*(\\S.*?)(?:\\h+(?:이유|because)\\h*[:：]\\h*(.*?))?\\h*$",
         options: [.caseInsensitive, .anchorsMatchLines])
-    static let todo = try! NSRegularExpression(pattern: "^\\s*\\[(?:할일|todo)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.+?)\\s*$",
+    static let todo = try! NSRegularExpression(pattern: "^\\h*\\[(?:할일|todo)\\h+([a-z0-9][a-z0-9._-]{0,63})\\]\\h*(\\S.*?)\\h*$",
         options: [.caseInsensitive, .anchorsMatchLines])
-    static let done = try! NSRegularExpression(pattern: "^\\s*\\[(?:완료|done)\\s+([a-z0-9][a-z0-9._-]{0,63})\\]\\s*(.*?)\\s*$",
+    static let done = try! NSRegularExpression(pattern: "^\\h*\\[(?:완료|done)\\h+([a-z0-9][a-z0-9._-]{0,63})\\]\\h*(.*?)\\h*$",
         options: [.caseInsensitive, .anchorsMatchLines])
 
     public struct Marker: Equatable { public let kind: KnowledgeCandidate.Kind; public let key: String; public let statement: String; public let reason: String? }
@@ -173,6 +173,14 @@ public struct DecisionVersion: Codable, Sendable, Equatable {
 public enum DecisionResolver {
     static func norm(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
+    private static let caution = try! NSRegularExpression(pattern:
+        #"(?:재검토|다시 검토|철회|결정 취소|보류|조건부|(?:라면|다면|하면|되면|있으면|없으면)(?:\s|$)|\b(?:if|unless|provided that|reconsider|revisit|withdraw|revoke|pending)\b)"#,
+        options: .caseInsensitive)
+
+    static func needsReview(_ text: String) -> Bool {
+        caution.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     static func versionID(project: String, topic: String, statement: String) -> String {
         "v_" + String(Hashing.sha256Hex("\(project)|decision|\(topic)|\(norm(statement))").prefix(20))
     }
@@ -194,15 +202,35 @@ public enum DecisionResolver {
             }
             for c in sorted {
                 let vid = versionID(project: projectId, topic: key, statement: c.content)
+                let review = needsReview(c.content)
                 let conflict = c.verification == .userStated && sorted.contains {
                     generation($0) == generation(c) && $0.verification == .userStated &&
                     norm($0.content) != norm(c.content) && abs($0.timestamp.timeIntervalSince(c.timestamp)) <= 1
                 }
+                // Only an exact, reasoned user marker can revoke a previous decision.
+                // A suggestion, a question, or a late delivery never revokes anything.
+                if c.origin == .marker, !conflict, c.verification == .userStated || c.verification == .userConfirmed,
+                   ["철회", "withdraw"].contains(norm(c.content).lowercased()), let reason = c.reason,
+                   currentTs.map({ c.timestamp >= $0 }) ?? true {
+                    if let cur = currentId {
+                        versions[cur]?.status = .superseded
+                        versions[cur]?.supersededBy = vid
+                    }
+                    let sources = (versions[vid]?.sources ?? []) + c.sourceDeliveryIds
+                    if versions[vid] == nil { order.append(vid) }
+                    versions[vid] = DecisionVersion(versionId: vid, kind: "decision", topicKey: key,
+                        statement: c.content, reason: reason, status: .pending, supersededBy: nil,
+                        pendingReason: "withdrawn", firstTs: c.timestamp, sources: sources, isMock: c.isMock)
+                    currentId = nil
+                    currentTs = c.timestamp
+                    continue
+                }
                 if var existing = versions[vid] {
                     existing.sources.append(contentsOf: c.sourceDeliveryIds)
-                    if c.origin != .semantic, existing.reason == nil, let r = c.reason { existing.reason = r }
+                    if c.origin != .semantic, existing.reason == nil, let r = c.reason,
+                       c.verification == .userStated || c.verification == .userConfirmed { existing.reason = r }
                     // An explicit reaffirmation moves the ordering watermark even when no new version is created.
-                    if !conflict, c.origin != .semantic, (c.verification == .userStated || c.verification == .userConfirmed),
+                    if !conflict, !review, c.origin != .semantic, (c.verification == .userStated || c.verification == .userConfirmed),
                        (existing.status == .current || c.reason != nil),
                        currentTs.map({ c.timestamp >= $0 }) ?? true {
                         if existing.status != .current {
@@ -223,6 +251,8 @@ public enum DecisionResolver {
                     v.pendingReason = "same_snap_conflict"
                 } else if c.verification != .userStated && c.verification != .userConfirmed {
                     v.pendingReason = "agent_claim"
+                } else if review {
+                    v.pendingReason = "needs_review"
                 } else if c.reason == nil {
                     v.pendingReason = "no_reason"
                 } else if let ts = currentTs, c.timestamp < ts {

@@ -2,7 +2,7 @@ import Foundation
 
 /// A read-only question about specific records in one authorized snapshot.
 public struct BrainReviewQuestion: Encodable, Identifiable {
-    public enum Kind: String, Encodable { case changedDecision, pendingDecision, compareSessions, citedRunFailed }
+    public enum Kind: String, Encodable { case changedDecision, pendingDecision, compareSessions, citedRunFailed, similarDecision }
     public let kind: Kind
     public let prompt: String
     public let records: [BrainEntry]
@@ -12,7 +12,9 @@ public struct BrainReviewQuestion: Encodable, Identifiable {
         self.kind = kind
         self.prompt = prompt
         self.records = [record] + (successor.map { [$0] } ?? [])
-        self.id = kind.rawValue + "/" + record.id
+        // A pair must not silently point at a different record after a permission change.
+        let suffix = kind == .similarDecision ? successor.map { "/" + $0.id } ?? "" : ""
+        self.id = kind.rawValue + "/" + record.id + suffix
     }
 }
 
@@ -41,10 +43,25 @@ public extension ContextResult {
             }
             for entry in decisions where entry.state == "pending" {
                 questions.append(.init(kind: .pendingDecision,
-                    prompt: entry.isInferredCandidate ? "원문에서 이 결정을 내렸다는 근거를 확인할 수 있나요?" :
+                    prompt: entry.pendingReason == "withdrawn" ? "철회된 결정에 의존하는 작업이 남아 있나요?" :
+                        entry.pendingReason == "needs_review" ? "이 결정의 조건이 충족됐거나 재검토가 끝났나요?" :
+                        entry.isInferredCandidate ? "원문에서 이 결정을 내렸다는 근거를 확인할 수 있나요?" :
                         "이 제안을 채택하기 전에 무엇을 확인해야 하나요?", record: entry))
             }
+            // Only group the same words, ignoring case and runs of whitespace.
+            // Keep punctuation (C and C++ differ), reasons and all original entries.
+            var firstByTitle: [String: BrainEntry] = [:]
             for entry in decisions where entry.state == "current" {
+                let title = DecisionResolver.norm(entry.title).lowercased()
+                if !title.isEmpty, entry.topic != nil {
+                    if let first = firstByTitle[title], first.topic != entry.topic {
+                        questions.append(.init(kind: .similarDecision,
+                            prompt: "다른 키에 같은 문장이 있습니다. 근거와 이유를 비교해 하나로 정리할까요?",
+                            record: first, successor: entry))
+                    } else {
+                        firstByTitle[title] = entry
+                    }
+                }
                 if entry.linkedRuns?.contains(where: { $0.outcome == .toolFailed || $0.outcome == .exitedNonzero }) == true {
                     questions.append(.init(kind: .citedRunFailed,
                         prompt: "이 결정에서 인용한 실행은 왜 실패했나요?", record: entry))

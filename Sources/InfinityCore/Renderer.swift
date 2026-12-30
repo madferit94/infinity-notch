@@ -104,8 +104,9 @@ public enum Renderer {
         let candidates = decisions.filter { $0.status == .pending && $0.pendingReason == "semantic_inference" }
         let ds = decisions.filter { $0.status != .pending || $0.pendingReason != "semantic_inference" }
         if ds.isEmpty { s += "- 명시된 결정 없음\n" }
-        for key in Set(ds.map(\.topicKey)).sorted() {
-            let g = ds.filter { $0.topicKey == key }
+        let topics = Dictionary(grouping: ds, by: \.topicKey)
+        for key in topics.keys.sorted() {
+            let g = topics[key] ?? []
             s += "### `\(key)`\n"
             for d in g where d.status == .current {
                 s += "- **현재**: \(quote(d.statement)) · 이유: \(d.reason.map(quote) ?? "—") · \(src(d.sources, v))\(mockTag(d.isMock))\n"
@@ -121,6 +122,10 @@ public enum Renderer {
                 s += "- 이전(대체됨): \(quote(d.statement)) · 이유: \(d.reason.map(quote) ?? "—") · \(src(d.sources, v))\(mockTag(d.isMock))\n"
             }
             for d in latest(waiting, 2) {
+                if d.pendingReason == "withdrawn" {
+                    s += "- 철회 · 이유: \(d.reason.map(quote) ?? "—") · \(src(d.sources, v))\(mockTag(d.isMock))\n"
+                    continue
+                }
                 s += "- 보류(\(d.pendingReason ?? "?")): \(quote(d.statement)) · \(src(d.sources, v))\(mockTag(d.isMock))\n"
             }
             let left = older.count - latest(older, 1).count + waiting.count - latest(waiting, 2).count
