@@ -84,13 +84,11 @@ def exercise(source, site, sdk):
         assert not launch["duplicate"] and launch["selection_matches"]
         assert launch["state"] in {"created", "read", "acknowledged"}, launch["state"]
         print("Paseo created a new Codex session", flush=True)
-        ref = {"reference": launch["reference"]}
-        for _ in range(100):
-            state = call("paseo_codex_status", ref)["state"]
-            if state == "acknowledged":
-                break
-            time.sleep(0.25)
-        assert state == "acknowledged", "No receipt, last state " + state
+        ref = {"reference": launch["reference"], "wait_seconds": 25}
+        state = call("paseo_codex_status", ref)["state"]
+        if state != "acknowledged":
+            steps = (root.parent / "Support" / "steps").read_text(encoding="utf-8")
+            raise AssertionError("No receipt, last state " + state + "\n" + steps)
         again = call("paseo_dispatch_codex", profile["selection"])
         assert again["duplicate"] and again["reference"] == launch["reference"]
         print("Codex verified evidence and acknowledged. Repeat launch deduplicated.", flush=True)
@@ -108,6 +106,7 @@ def main():
     parser.add_argument("source", type=Path, help="trusted Hermes source checkout")
     parser.add_argument("--site", type=Path, help="optional isolated Hermes Python dependencies")
     parser.add_argument("--sdk", type=Path, default=Path("build/paseo-loopback"))
+    parser.add_argument("--late", action="store_true", help="delay MCP startup until the first Codex request")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not sys.flags.isolated or not __debug__:
@@ -123,6 +122,8 @@ def main():
         root, home = top / "MOCK's Project", top / "EmptyHome"
         for directory in (root, home, top / "Support", top / "Brain", home / ".hermes"):
             directory.mkdir(mode=0o700)
+        if args.late:
+            (top / "Support" / "late").touch(exist_ok=False)
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "PATHEXT")
                if k in os.environ}
         env.update({k: str(home) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",

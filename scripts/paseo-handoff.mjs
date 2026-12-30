@@ -6,7 +6,8 @@ import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
-import { dispatch, dispatchStatus, HandoffError, recipient, requireValue, selectionOf } from "./handoff/dispatch.mjs";
+import { bounded, dispatch, dispatchStatus, HandoffError, requireValue, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
+import { receiverProtocol, serveLines } from "./handoff/receiver.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const dependencies = fileURLToPath(new URL("../build/paseo-handoff/", import.meta.url));
@@ -15,7 +16,7 @@ const knownErrors = new Set(["denied", "invalid_arguments", "integrity_error", "
 const instructions = {
   coordinator: "총괄 Hermes 전용입니다. 사용자가 인계를 요청하면 brain_brief와 brain_prepare_handoff로 검증하고 " +
     "원하는 작업 하나의 selection만 paseo_dispatch_codex에 전달하세요. 이 작업은 새 모델 세션을 열고 토큰을 사용합니다. " +
-    "응답의 reference로 paseo_codex_status를 확인하세요. acknowledged는 인수 확인이며 작업 완료를 의미하지 않습니다. " +
+    "응답의 reference와 wait_seconds 20으로 paseo_codex_status를 확인하세요. acknowledged는 인수 확인이며 작업 완료를 의미하지 않습니다. " +
     "selection_matches가 false라면 이전 인계의 결과로, 이번 선택은 전달되지 않았습니다. " +
     "선택이 다르거나 uncertain 또는 reserved라면 재실행하지 말고 Paseo에서 session_title을 확인하세요.",
   receiver: "notch_receive_handoff로 배정된 작업 한 건을 조회하세요. 근거를 대조한 뒤 반환된 acknowledgement를 " +
@@ -39,8 +40,9 @@ const catalog = {
       object({ project: { type: "string", pattern: "^p_[a-f0-9]{8}$" }, snapshot, task_key: key,
         decision_keys: { type: "array", items: key, maxItems: 2, uniqueItems: true } }, ["project", "snapshot", "task_key"]), false, true),
     tool("paseo_codex_status",
-      "인계 영수증으로 예약·세션 생성·조회·인수 확인 상태를 읽습니다. 작업 완료를 표시하지 않습니다.",
-      object({ reference: { type: "string", pattern: "^[0-9a-f]{64}$" } }), true)
+      "인계 상태를 읽습니다. wait_seconds로 최대 25초까지 인수 확인을 기다립니다. 확인 전에는 작업을 다시 보내지 마세요.",
+      object({ reference: { type: "string", pattern: "^[0-9a-f]{64}$" },
+        wait_seconds: { type: "integer", minimum: 0, maximum: 25 } }, ["reference"]), true)
   ],
   receiver: [
     tool("notch_receive_handoff", "배정된 사용자 작업과 결정만 다시 검증하고 읽은 사실을 기록합니다.", object({}), false),
@@ -49,17 +51,29 @@ const catalog = {
   ]
 };
 
+function localPort(value) {
+  requireValue(/^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535);
+  return Number(value);
+}
+
 export function options(args) {
   const [command, value, port = "6767"] = args;
+  if (command === "models") {
+    requireValue(args.length <= 2);
+    return { setup: true, models: true, port: localPort(value ?? "6767") };
+  }
+  if (command === "status") {
+    requireValue(args.length === 2 && /^[a-f0-9]{64}$/.test(value));
+    return { setup: true, ref: value };
+  }
   if (command === "receive") {
     requireValue(args.length === 2 && /^[a-f0-9]{64}$/.test(value));
     return { role: "receiver", ref: value };
   }
-  requireValue(["setup", "serve"].includes(command) && args.length >= 2 && args.length <= 3 &&
-    /^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535);
+  requireValue(["setup", "serve"].includes(command) && args.length >= 2 && args.length <= 3);
   const model = value.replace(/^codex\//, "");
   requireValue(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(model));
-  return { role: "coordinator", setup: command === "setup", model, port: Number(port) };
+  return { role: "coordinator", setup: command === "setup", model, port: localPort(port) };
 }
 
 export function loadModule(name, base = dependencies) {
@@ -87,6 +101,26 @@ export async function paseoClient(port, env = process.env, base = dependencies) 
     url: "ws://127.0.0.1:" + port + "/ws", ...(password ? { password } : {}),
     connectTimeoutMs: 6500, reconnect: { enabled: false }
   });
+}
+
+export async function codexModels(ctx) {
+  ctx.scope();
+  const client = await ctx.client();
+  try {
+    try { await bounded(() => client.connect(), 8000); }
+    catch { throw new HandoffError("paseo_unavailable"); }
+    const result = await bounded(() => client.providers.listModels("codex", { cwd: ctx.root }), 18000);
+    requireValue(result?.provider === "codex" && !result.error && Array.isArray(result.models), "codex_unavailable");
+    const ids = result.models.filter(m => m?.provider === "codex" && m.isSelectable !== false &&
+      typeof m.id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(m.id)).map(m => m.id);
+    ctx.scope();
+    return { models: [...new Set(ids)].sort() };
+  } catch (error) {
+    if (error instanceof HandoffError) throw error;
+    throw new HandoffError("codex_unavailable");
+  } finally {
+    await bounded(() => client.close(), 1500).catch(() => {});
+  }
 }
 
 // The local Swift helper is the sole authority for project identity, current
@@ -140,21 +174,22 @@ export function hermesSettings(ctx) {
   } };
 }
 
+export function receiverRPC(config, context) {
+  requireValue(config.role === "receiver");
+  return receiverProtocol(config, context, catalog.receiver, instructions.receiver);
+}
+
 export function mcpServer(api, ctx, config) {
-  const { role } = config;
-  const server = new api.Server({ name: role === "coordinator" ? "infinity-paseo" : "infinity-receiver", version: "0.1.0" },
-    { capabilities: { tools: {} }, instructions: instructions[role] });
-  const receiver = role === "receiver" ? recipient(ctx, config.ref, config.selection) : null;
-  server.setRequestHandler(api.ListTools, async () => ({ tools: catalog[role] }));
+  requireValue(config.role === "coordinator");
+  const server = new api.Server({ name: "infinity-paseo", version: "0.1.0" },
+    { capabilities: { tools: {} }, instructions: instructions.coordinator });
+  server.setRequestHandler(api.ListTools, async () => ({ tools: catalog.coordinator }));
   server.setRequestHandler(api.CallTool, async ({ params }, extra) => {
     const { name, arguments: args = {} } = params;
     try {
-      requireValue(catalog[role].some(t => t.name === name), "tool_unavailable");
-      let value;
-      if (name === "paseo_dispatch_codex") value = await dispatch(ctx, args, extra.signal);
-      else if (name === "paseo_codex_status") value = dispatchStatus(ctx, args);
-      else if (name === "notch_receive_handoff") value = receiver.read(args);
-      else value = receiver.acknowledge(args);
+      requireValue(catalog.coordinator.some(t => t.name === name), "tool_unavailable");
+      const value = name === "paseo_dispatch_codex" ? await dispatch(ctx, args, extra.signal) :
+        await waitForReceipt(ctx, args, extra.signal);
       return { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
     } catch (error) {
       const code = error instanceof HandoffError ? error.message : "handoff_unavailable";
@@ -168,9 +203,12 @@ async function main() {
   const config = options(process.argv.slice(2));
   if (config.role === "receiver") {
     config.selection = selectionOf(JSON.parse(process.env.INOTCH_SELECTION ?? "null"));
-    process.env.INOTCH_EXPECT_PROJECT = config.selection.project;
+    const env = { ...process.env, INOTCH_EXPECT_PROJECT: config.selection.project };
+    return serveLines(receiverRPC(config, () => localContext(config, env)));
   }
   const ctx = localContext(config);
+  if (config.models) return console.log(JSON.stringify(await codexModels(ctx), null, 2));
+  if (config.setup && config.ref) return console.log(JSON.stringify(dispatchStatus(ctx, { reference: config.ref })));
   const api = await loadMCP();
   if (config.setup) {
     await loadModule("@getpaseo/client");

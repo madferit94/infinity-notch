@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { dispatch, dispatchStatus, HandoffError, recipient, selectionOf } from "./handoff/dispatch.mjs";
-import { options, hermesSettings, localContext } from "./paseo-handoff.mjs";
+import { PassThrough, Readable } from "node:stream";
+import { dispatch, dispatchStatus, HandoffError, recipient, selectionOf, waitForReceipt } from "./handoff/dispatch.mjs";
+import { codexModels, options, hermesSettings, localContext, receiverRPC } from "./paseo-handoff.mjs";
+import { serveLines } from "./handoff/receiver.mjs";
 import { example, fixture, selection } from "./handoff/fixtures.mjs";
 
 test("one visible Codex and initial instruction, with no free text or parent role in the request", async t => {
@@ -205,4 +207,95 @@ test("unsupported roles, providers, shell text and remote addresses are rejected
   for (const argv of [[], ["setup"], ["setup", "claude/other"], ["serve", "mock;echo"], ["setup", "mock", "65536"],
     ["serve", "mock", "0"], ["setup", "mock", "remote:6767"], ["receive", "not-a-receipt"], ["send", "x"]])
     assert.throws(() => options(argv), /invalid_arguments/);
+});
+
+test("status waits locally for ACK, never launches or reports a revoked receipt", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const codex = recipient(ctx, reference, selection);
+  const args = { reference, wait_seconds: 2 };
+  assert.deepEqual(options(["status", reference]), { setup: true, ref: reference });
+  assert.throws(() => options(["status", "not/a/path"]), /invalid_arguments/);
+  for (const seconds of [-1, 0.5, 26, "5", null])
+    await assert.rejects(waitForReceipt(ctx, { reference, wait_seconds: seconds }), /invalid_arguments/);
+  const stop = new AbortController();
+  const cancelled = waitForReceipt(ctx, args, stop.signal);
+  stop.abort();
+  await assert.rejects(cancelled, /cancelled/);
+  const result = waitForReceipt(ctx, args);
+  const proof = codex.read({}).acknowledgement;
+  assert.equal((await waitForReceipt(ctx, { reference })).state, "read");
+  const other = { ...ctx };
+  const revoked = waitForReceipt(other, args);
+  codex.acknowledge(proof);
+  other.deny();
+  const denied = assert.rejects(revoked, /denied/);
+  assert.equal((await result).state, "acknowledged");
+  await denied;
+  assert.equal((await waitForReceipt(ctx, args)).state, "acknowledged");
+  assert.equal(ctx.calls.length, 1);
+});
+
+test("model discovery uses only the project Codex catalog and closes the connection", async t => {
+  assert.equal(options(["models"]).port, 6767);
+  assert.equal(options(["models", "7777"]).port, 7777);
+  for (const arg of ["0", "remote:6767", "327679"]) assert.throws(() => options(["models", arg]), /invalid_arguments/);
+  const ctx = fixture(t);
+  let closed = 0;
+  ctx.client = async () => ({
+    async connect() {}, async close() { closed++; },
+    providers: { async listModels(provider, args) {
+      assert.equal(provider, "codex");
+      assert.deepEqual(args, { cwd: ctx.root });
+      return { provider, models: [
+        { provider, id: "mock-1", label: "PRIVATE" }, { provider, id: "mock-1" },
+        { provider, id: "disabled", isSelectable: false }, { provider: "other", id: "other" },
+        { provider, id: "inject;cmd" }, { provider, id: "mock-2.0" }
+      ] };
+    } }
+  });
+  assert.deepEqual(await codexModels(ctx), { models: ["mock-1", "mock-2.0"] });
+  assert.equal(closed, 1);
+  ctx.deny();
+  await assert.rejects(codexModels(ctx), /denied/);
+  assert.equal(closed, 1);
+});
+
+test("a new receiver advertises two static tools before any project data can be read", async t => {
+  const ctx = fixture(t);
+  const { reference } = await dispatch(ctx, selection);
+  const config = { ...options(["receive", reference]), selection };
+  let starts = 0;
+  const answer = receiverRPC(config, () => { starts++; return ctx; });
+  const rpc = (method, params = {}) => answer({ jsonrpc: "2.0", id: 0, method, params });
+  const read = { name: "notch_receive_handoff", arguments: {} };
+  assert.equal(rpc("tools/call", read).error.code, -32002);
+  assert.equal(rpc("initialize", { protocolVersion: "2025-06-18" }).result.protocolVersion, "2025-06-18");
+  assert.equal(answer({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
+  assert.deepEqual(rpc("ping").result, {});
+  assert.equal(rpc("resources/list").error.code, -32601);
+  assert.equal(rpc("tools/call", []).error.code, -32602);
+  assert.equal(rpc("tools/list").result.tools.length, 2);
+  assert.equal(rpc("tools/call", { name: "paseo_dispatch_codex", arguments: selection }).result.isError, true);
+  assert.equal(starts, 0);
+  const packet = JSON.parse(rpc("tools/call", read).result.content[0].text);
+  assert.equal(packet.task.topic, "meter");
+  assert.equal(starts, 1);
+  ctx.deny();
+  const denied = rpc("tools/call", { name: "notch_acknowledge_handoff", arguments: packet.acknowledgement });
+  assert.equal(denied.result.isError, true);
+  assert.equal(denied.result.content[0].text, "denied");
+  assert.equal(starts, 1);
+});
+
+test("the receiver frames split UTF-8 and batched lines, rejects malformed and oversized input", async () => {
+  const payload = Buffer.from('{\n\n{"id":1,"text":"코덱스"}\r\n{"id":2}\n');
+  const out = new PassThrough();
+  const body = [];
+  out.on("data", chunk => body.push(chunk.toString()));
+  await serveLines(m => m, Readable.from([...payload].map(n => Buffer.from([n]))), out);
+  const messages = body.join("").trim().split("\n").map(s => JSON.parse(s));
+  assert.equal(messages[0].error.code, -32700);
+  assert.deepEqual(messages.slice(1), [{ id: 1, text: "코덱스" }, { id: 2 }]);
+  await assert.rejects(serveLines(m => m, Readable.from(["x".repeat(65537)]), out), /message_too_large/);
 });

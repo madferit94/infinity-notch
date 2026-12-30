@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { example, selection } from "./fixtures.mjs";
-import { hermesSettings, loadMCP, loadModule, mcpServer, options, paseoClient } from "../paseo-handoff.mjs";
+import { codexModels, hermesSettings, loadMCP, loadModule, mcpServer, options, paseoClient } from "../paseo-handoff.mjs";
 
 const root = realpathSync(process.cwd()), top = dirname(root);
 assert.equal(dirname(top), realpathSync(tmpdir()));
@@ -19,6 +19,8 @@ assert.equal(root, join(top, "MOCK's Project"));
 const home = join(top, "EmptyHome"), support = join(top, "Support"), brain = join(top, "Brain");
 for (const dir of [home, support, brain]) assert.equal(realpathSync(dir), dir);
 const sdkFile = join(support, "sdk.txt");
+const late = existsSync(join(support, "late"));
+const report = step => appendFileSync(join(support, "steps"), Date.now() + " " + step + "\n");
 const ctx = {
   root, support, brain, project: selection.project, node: process.execPath,
   script: fileURLToPath(import.meta.url), model: "mock-model", port: 0,
@@ -35,14 +37,22 @@ function toolResult(body) {
   return JSON.parse(text);
 }
 
-// A deterministic stand-in for inference. Only these two tool calls can be
-// emitted. The second is built from the proof actually returned by the first.
+// A deterministic stand-in for inference. The late-start test can only add
+// one thread goal check. The ACK uses the proof actually returned by Codex.
 function response(body, index) {
   assert.equal(body.model, ctx.model);
   const tools = body.tools.flatMap(t => t.tools ?? [t]).map(t => t.name);
   const read = "notch_receive_handoff", ack = "notch_acknowledge_handoff";
-  assert.ok([read, ack].every(name => tools.some(t => t?.endsWith(name))));
   assert.ok(!JSON.stringify(body.tools).includes("paseo_dispatch_codex"));
+  if (late && index === 1) {
+    assert.ok(!tools.some(t => t?.endsWith(read)));
+    assert.ok(tools.includes("get_goal") && JSON.stringify(body.input).includes("get_goal"));
+    const namespace = body.tools.find(t => t.tools?.some(x => x.name === "get_goal"))?.name;
+    return { type: "function_call", id: "fc_wait", call_id: "call_wait", name: "get_goal",
+      ...(namespace ? { namespace } : {}), status: "completed", arguments: "{}" };
+  }
+  if (late) index--;
+  assert.ok([read, ack].every(name => tools.some(t => t?.endsWith(name))));
   if (index === 3) {
     assert.equal(toolResult(body).state, "acknowledged");
     return { type: "message", id: "msg_3", role: "assistant", status: "completed",
@@ -74,7 +84,14 @@ async function responses() {
       let text = "";
       req.setEncoding("utf8");
       for await (const chunk of req) { text += chunk; assert.ok(text.length <= 2000000); }
+      report("turn " + (count + 1));
       const item = response(JSON.parse(text), ++count);
+      report(item.name ?? "final");
+      if (item.name === "get_goal") {
+        // Let the worker start while this simulated first model response streams.
+        writeFileSync(join(support, "first-request"), "", { flag: "wx" });
+        await delay(550);
+      }
       const info = { id: "resp_test_" + count, object: "response", created_at: Math.floor(Date.now() / 1000),
         model: ctx.model, status: "in_progress", output: [] };
       res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -88,7 +105,8 @@ async function responses() {
       emit("response.output_item.done", { output_index: 0, item });
       emit("response.completed", { response: { ...info, status: "completed", output: [item] } });
       res.end();
-    } catch {
+    } catch (error) {
+      report("unexpected response at " + (error.stack?.match(/loopback\.mjs:(\d+)/)?.[1] ?? "unknown"));
       valid = false;
       if (!res.headersSent) res.writeHead(400);
       res.end();
@@ -96,7 +114,7 @@ async function responses() {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { server, done: () => valid && count === 3 };
+  return { server, done: () => valid && count === (late ? 4 : 3) };
 }
 
 async function serve(sdk) {
@@ -136,14 +154,23 @@ async function serve(sdk) {
     const target = daemon.getListenTarget();
     assert.equal(target.host, "127.0.0.1");
     ctx.client = () => paseoClient(target.port, { INOTCH_PASEO_PASSWORD: password }, sdk);
+    assert.ok(Array.isArray((await codexModels(ctx)).models));
+    report("catalog");
     observer = await ctx.client();
     await observer.connect();
+    assert.equal((await observer.agents.list()).entries.length, 0);
     const mcp = mcpServer(api, ctx, options(["serve", ctx.model]));
     let closed = false;
     mcp.onclose = () => { closed = true; };
     await mcp.connect(new api.StdioServerTransport());
     const finished = () => existsSync(join(support, "finished")) && model.done();
-    for (let i = 0; i < 600 && !finished() && !closed; i++) await delay(100);
+    for (let i = 0; i < 600 && !finished() && !closed; i++) {
+      await delay(100);
+      if (i % 50 === 49) {
+        const rows = (await observer.agents.list()).entries;
+        report("workers " + rows.length + " " + (rows[0]?.agent?.status ?? "unknown"));
+      }
+    }
     assert.ok(model.done(), "missing complete local Codex turn");
     const { entries } = await observer.agents.list();
     assert.equal(entries.length, 1);
@@ -164,8 +191,12 @@ if (process.argv[2] === "settings") {
   await serve(readFileSync(sdkFile, "utf8"));
   process.exit(0);
 } else if (process.argv[2] === "receive") {
-  process.env.NOTCH_TEST_SDK = readFileSync(sdkFile, "utf8");
-  await import("../check-codex-handoff.mjs");
+  report("receiver");
+  if (late) {
+    for (let i = 0; i < 150 && !existsSync(join(support, "first-request")); i++) await delay(25);
+  }
+  try { await import("../check-codex-handoff.mjs"); }
+  catch (err) { report("receiver error " + err.code); throw err; }
 } else {
   throw new Error("Use scripts/check-hermes-handoff.py");
 }

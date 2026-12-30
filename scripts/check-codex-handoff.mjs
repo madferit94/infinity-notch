@@ -11,10 +11,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dispatch, dispatchStatus } from "./handoff/dispatch.mjs";
 import { fixture, example, selection } from "./handoff/fixtures.mjs";
-import { loadMCP, loadModule, mcpServer, options } from "./paseo-handoff.mjs";
+import { loadModule, options, receiverRPC } from "./paseo-handoff.mjs";
+import { serveLines } from "./handoff/receiver.mjs";
 
 const script = fileURLToPath(import.meta.url);
-const libraries = resolve(process.argv[2] === "receive" ? process.env.NOTCH_TEST_SDK : process.argv[2] || "build/paseo-handoff");
+const libraries = resolve(process.argv[2] || "build/paseo-handoff");
 
 async function syntheticReceiver() {
   const config = options(process.argv.slice(2));
@@ -28,9 +29,8 @@ async function syntheticReceiver() {
   const support = join(parent, "Support"), brain = join(parent, "Brain");
   assert.equal(process.env.INOTCH_SUPPORT, support);
   assert.equal(process.env.INOTCH_BRAIN, brain);
-  const api = await loadMCP(libraries);
   const ctx = { root, support, brain, project: selection.project, check: example };
-  await mcpServer(api, ctx, config).connect(new api.StdioServerTransport());
+  await serveLines(receiverRPC(config, () => ctx));
 }
 
 async function appServer(ctx) {
@@ -115,7 +115,7 @@ if (process.argv[2] === "receive") {
           const thread = await rpc("thread/start", {
             cwd: config.cwd, ephemeral: true, model: config.model, approvalPolicy: "on-request",
             sandbox: "read-only", config: {
-              "mcp_servers.inotch_receiver": { command, args, env: { ...env, NOTCH_TEST_SDK: libraries } }
+              "mcp_servers.inotch_receiver": { command, args, env }
             }
           });
           threadId = thread.thread.id;

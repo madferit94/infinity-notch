@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { loadMCP, loadModule, mcpServer, options } from "./paseo-handoff.mjs";
+import { loadMCP, loadModule, mcpServer, options, receiverRPC } from "./paseo-handoff.mjs";
 import { fixture, selection } from "./handoff/fixtures.mjs";
 
 // The caller may point to multiple isolated Paseo SDK installations (first
@@ -16,9 +16,20 @@ const { InMemoryTransport } = await loadModule("@modelcontextprotocol/sdk/inMemo
 
 async function peer(t, ctx, config) {
   const [left, right] = InMemoryTransport.createLinkedPair();
-  const server = mcpServer(api, ctx, config);
   const client = new Client({ name: "MOCK-" + config.role, version: "1" });
-  await server.connect(left);
+  let server;
+  if (config.role === "receiver") {
+    const reply = receiverRPC(config, () => ctx);
+    left.onmessage = message => {
+      const response = reply(message);
+      if (response) return left.send(response);
+    };
+    await left.start();
+    server = left;
+  } else {
+    server = mcpServer(api, ctx, config);
+    await server.connect(left);
+  }
   await client.connect(right);
   t.after(async () => { await client.close(); await server.close(); });
   return {
