@@ -234,8 +234,15 @@ extension Delegate {
         try await wait("A conflict") { !model.busy && model.sequence?.outcome == .needsAttention && !model.conflicts.isEmpty }
         try await pressWhenEnabled("home-project-snap")
         try await wait("B waiting for A") { !model.busy && model.sequence?.outcome == .waiting && model.waitingNotice != nil }
-        try require(model.failedSession == nil && model.waitingNotice?.message.contains("Notch") == true && home.page?.state == "no_snapshot")
+        guard let waiting = model.waitingNotice else { throw ContextError.invalid }
+        let portfolio = ProjectIdentity.projectId(root: support.appendingPathComponent("Portfolio").path)
+        try require(model.failedSession == nil && home.page?.state == "no_snapshot" && waiting.project == portfolio)
+        // 요청한 프로젝트와 다음 행동은 보이되, 다른 프로젝트의 이름과 경로는 안내에서 제외한다.
+        try require(waiting.message.hasPrefix("Portfolio 저장 대기") && waiting.message.contains("다시 스냅"))
+        let otherName = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent
+        try require(!waiting.message.contains(otherName) && !waiting.message.contains("/"))
         try await capture("brain-project-wait.png")
+        print("waitingProjectPrivacy=true")
         guard let conflict = model.conflicts.first else { throw ContextError.invalid }
         model.keep(conflict)
         try await wait("conflict resolved") { !model.busy && model.conflicts.isEmpty && model.waitingNotice == nil && home.page != nil }
