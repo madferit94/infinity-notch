@@ -24,11 +24,21 @@ In the second brain, open a user-authored task and choose **인계 요청 복사
 session. You can include up to two current decisions. Both clients must have read access to the same project.
 The receiving session rechecks the latest verified snapshot before using the selection. Copying only prepares the request.
 
-With separate project permission, [Hermes can open one new Codex through Paseo](HERMES-PASEO.md).
+**Quick Snap saves to the wiki. Codex 인계 opens a separate review.** Enable project reading and handoff,
+then [pair the button once](HERMES-PASEO.md) with `--connect-app` (section 2A). Open **Codex 인계** on the notch or
+**새 Codex에 인계…** on the task. Review the task, up to two decisions and the model. Only pressing **Hermes로 인계**
+in that sheet asks Hermes to open one new Codex session through Paseo.
 The selected task shows when the session was created, when it read the task and when it acknowledged the evidence.
-Model use may incur charges. Taking a snap alone never starts a model.
+An acknowledgement can coexist with a pending approval. Check the actual work in Paseo.
+Saving, copying, opening the review and cancelling it never start a session.
 For a terminal handoff, [hermes_handoff.py](scripts/hermes_handoff.py) uses the installed Hermes MCP registry in a temporary profile.
-It previews one verified task by default. Only `--dispatch` enables launch. The result distinguishes acknowledgement from a pending approval.
+It previews one verified task by default. Only `--dispatch` enables launch there. Pick one route per task.
+
+[Screen concept](preview/second-brain-concept.png) · [Editable HTML](preview/second-brain-concept.html)
+
+The second brain is the workspace for saved records. Its ontology describes how a task and a decision
+can cite the same request. The local LLM suggestion in the concept is a design idea. The current
+[decision candidate provider](Sources/InfinityCore/LocalDecisionProvider.swift) uses Korean and English text rules.
 
 ## What it does
 
@@ -190,7 +200,10 @@ contradicts, related_to) are listed in the schema as not recorded.
 
 ## Privacy
 
-- Local only. The app makes no network requests and calls no language model.
+- Capture and wiki storage stay on the Mac. Optional Paseo features connect to the local daemon.
+  A confirmed handoff can send the selected task, decisions, reasons and evidence IDs to the configured model service and incur charges.
+  The handoff permission also covers separately configured Hermes chat and terminal tools.
+  Revoke it to block new handoffs. Stop existing sessions in Paseo.
 - Nothing is collected until you add a project. Pause everything at any time.
 - Collected: session status and start details (model name, permission mode), tool names and exit codes, the paths of
   files a tool worked on (including files that were only read and paths outside the project), and the length of the
