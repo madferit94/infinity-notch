@@ -85,6 +85,7 @@ scripts/test.sh           # Swift Testing 단위 테스트
 scripts/bundle-app.sh     # build/InfinityNotch.app (개발용 번들, ad-hoc 서명)
 open -g build/InfinityNotch.app
 scripts/check-history-scale.sh  # 합성 세션 100개·이벤트 20,001건의 단계별 시간과 저장 결과 대조
+scripts/check-history-scale.sh --series  # 300건 개별 스냅의 처음·마지막 50건, 검색과 중복·누락 대조
 scripts/check-all.sh      # 번들·단위·화면·터미널 검사와 Node 22 이상에서 인계·영수증 검사 (격리 폴더, 합성 데이터)
 ```
 

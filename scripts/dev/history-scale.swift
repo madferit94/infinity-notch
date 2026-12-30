@@ -20,6 +20,40 @@ func add(_ i: Int) throws {
                             payload: ["text": body], verification: .userStated)
     guard try store.insert(event) else { exit(1) }
 }
+// 한 번에 쌓은 이력과 여러 번 저장해 누적한 이력은 비용이 다르다.
+// 실제 앱처럼 각 파일을 교체하기 전에도 이 시험장의 정책을 다시 읽는다.
+if CommandLine.arguments.dropFirst().elementsEqual(["series"]) {
+    let policy = Policy(projects: [scope])
+    try policy.save(to: paths.policy)
+    coordinator.publicationPolicyReader = { try Policy.current(at: paths.policy) }
+    var saves = [Double](), lookups = [Double]()
+    let uptime = { ProcessInfo.processInfo.systemUptime }
+    for i in 1...300 {
+        try add(i)
+        let start = uptime()
+        let result = try coordinator.snap(projectId: id)
+        guard result.status == .verified else { print(i, result.error ?? "검증 실패"); exit(1) }
+        saves.append((uptime() - start) * 1000)
+        if i % 10 == 0 {
+            let t = uptime()
+            let page = try coordinator.context(project: scope, policy: policy, query: "검증 대상 " + String(i))
+            guard page.entries.count == 1, page.entries.first?.citations.count == 1 else { exit(1) }
+            lookups.append((uptime() - t) * 1000)
+        }
+    }
+    func report(_ name: String, _ samples: [Double]) {
+        let sorted = samples.sorted(), n = sorted.count
+        let median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2
+        let p95 = sorted[Int(ceil(0.95 * Double(n))) - 1]
+        print(name, n, "median_ms", median, "p95_ms", p95, "max_ms", sorted[n - 1])
+    }
+    report("all", saves)
+    report("first50", Array(saves.prefix(50)))
+    report("last50", Array(saves.suffix(50)))
+    report("search", lookups)
+    exit(0)
+}
+
 func measure(_ name: String, _ work: () throws -> Void) rethrows {
     let t = ProcessInfo.processInfo.systemUptime
     try work()
