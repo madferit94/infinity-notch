@@ -538,6 +538,28 @@ private struct TaskHandoff: View {
     private var decisions: [BrainEntry] {
         (home.page?.entries ?? []).filter { $0.kind == "decision" && $0.state == "current" && $0.topic != nil }
     }
+    private func stage(_ phase: PaseoReceipt.Phase) -> String {
+        switch phase {
+        case .reserved: "인계 요청 접수"
+        case .uncertain: "세션 생성 여부 확인 필요"
+        case .created: "Codex 세션 생성"
+        case .read: "Codex가 할 일을 조회함"
+        case .acknowledged: "Codex 인수 확인"
+        }
+    }
+    private func detail(_ receipt: PaseoReceipt) -> String {
+        if !receipt.matchesSelection && receipt.phase != .reserved {
+            return "이전 스냅 또는 다른 결정에 대한 인계입니다. 지금 선택한 내용은 전달되지 않았습니다."
+        }
+        switch receipt.phase {
+        case .reserved, .uncertain:
+            return "다시 요청하지 말고 Paseo에서 아래 제목의 세션을 확인하세요."
+        case .created, .read:
+            return "근거 확인을 기다리고 있습니다. 오래 걸리면 Paseo에서 세션과 승인 요청을 확인하세요."
+        case .acknowledged:
+            return "작업과 근거를 받았습니다. 실제 작업 결과는 Paseo에서 확인하세요."
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -579,11 +601,26 @@ private struct TaskHandoff: View {
                 }
                 if home.scope?.paseoHandoffAllowed == true && !home.policy.paused &&
                     home.entry?.citations.contains(where: { $0.mock }) == false {
-                    Button { home.copyHandoff(decisions: keys.sorted(), viaPaseo: true, to: board) } label: {
-                        Label("Hermes 자동 인계 요청 복사", systemImage: "arrow.right.circle")
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let receipt = home.handoffReceipt {
+                            let confirmed = receipt.matchesSelection && receipt.phase == .acknowledged
+                            let earlier = !receipt.matchesSelection && receipt.phase != .reserved
+                            Label((earlier ? "이전 인계 · " : "") + stage(receipt.phase),
+                                  systemImage: confirmed ? "checkmark.circle.fill" : "info.circle")
+                                .font(.callout.weight(.semibold)).foregroundStyle(confirmed ? cyan : gold)
+                                .accessibilityIdentifier("paseo-handoff-receipt")
+                            Text(detail(receipt)).font(.callout).foregroundStyle(secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(receipt.sessionTitle).font(.caption.monospaced()).textSelection(.enabled)
+                        } else {
+                            Button { home.copyHandoff(decisions: keys.sorted(), viaPaseo: true, to: board) } label: {
+                                Label("Hermes 자동 인계 요청 복사", systemImage: "arrow.right.circle")
+                            }
+                            .buttonStyle(.bordered).accessibilityIdentifier("copy-paseo-handoff")
+                            .help("총괄 Hermes에 붙여 넣으면 선택한 작업을 새 Codex에 맡깁니다. 복사만으로 실행되지는 않습니다.")
+                        }
                     }
-                    .buttonStyle(.bordered).accessibilityIdentifier("copy-paseo-handoff")
-                    .help("총괄 Hermes에 붙여 넣으면 선택한 작업을 새 Codex에 맡깁니다. 복사만으로 실행되지는 않습니다.")
+                    .onChange(of: keys, initial: true) { _, chosen in home.watchHandoff(decisions: chosen.sorted()) }
                 }
                 if !home.note.isEmpty { Text(home.note).font(.caption).foregroundStyle(cyan) }
             } else {

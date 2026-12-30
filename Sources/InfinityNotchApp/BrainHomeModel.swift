@@ -17,6 +17,8 @@ final class BrainHomeModel: ObservableObject {
     @Published var searchText = ""
     @Published private(set) var localExample: String?
     @Published private(set) var receipts: [String] = []
+    @Published private(set) var handoffReceipt: PaseoReceipt?
+    private(set) var handoffWatch: PaseoReceipt.Watch?
     @Published var terminal = false
     /// The ontology page is open.
     @Published var ontologyOpen = false
@@ -34,6 +36,7 @@ final class BrainHomeModel: ObservableObject {
 
     func reload(root preferred: String? = nil) {
         revision += 1
+        handoffWatch = nil; handoffReceipt = nil
         pageRevision += 1
         let ticket = pageRevision, desired = preferred ?? root ?? lastRequestedRoot
         lastRequestedRoot = desired
@@ -83,12 +86,24 @@ final class BrainHomeModel: ObservableObject {
         }
     }
 
-    func checkDisplayedPolicy(_ disk: Policy?, revision: Int) {
-        if revision == pageRevision && displayedDiskPolicy != disk { reload() }
+    func checkDisplayedPolicy(_ disk: Policy?, revision: Int, watch: PaseoReceipt.Watch?, receipt: PaseoReceipt?) {
+        guard revision == pageRevision else { return }
+        guard displayedDiskPolicy == disk else { reload(); return }
+        if watch == handoffWatch && receipt != handoffReceipt { handoffReceipt = receipt }
+    }
+
+    func watchHandoff(decisions: [String]) {
+        guard let root, let page, let task = entry?.topic, scope?.paseoHandoffAllowed == true else {
+            handoffWatch = nil; handoffReceipt = nil
+            return
+        }
+        let watch = BrainMCP.paseoReceiptWatch(page, root: root, task: task, decisions: decisions)
+        if handoffWatch != watch { handoffWatch = watch; handoffReceipt = nil }
     }
 
     func choose(_ id: String?, reviewing: Bool = false) {
         revision += 1
+        handoffWatch = nil; handoffReceipt = nil
         self.reviewing = reviewing; selected = id; source = nil; terminal = false; ontologyOpen = false; stone = nil; records = nil; note = ""
     }
     func showStone(_ value: Stone) {

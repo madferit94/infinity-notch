@@ -638,15 +638,19 @@ final class PanelModel: ObservableObject {
 
     private func checkWindowPolicy() {
         let page = homeWindow?.isVisible == true ? home.pageRevision : nil
+        let watch = page == nil ? nil : home.handoffWatch
         let graph = graphWindow?.window.isVisible == true ? graphWindow : nil
         guard !checkingWindowPolicy, page != nil || graph != nil else { return }
         checkingWindowPolicy = true
         withStorage { [weak self, weak graph] engine in
             let disk = try? Policy.current(at: engine.paths.policy)
+            let receipt = disk.flatMap { watch?.read(paths: engine.paths, policy: $0) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingWindowPolicy = false
-                if let page, self.homeWindow?.isVisible == true { self.home.checkDisplayedPolicy(disk, revision: page) }
+                if let page, self.homeWindow?.isVisible == true {
+                    self.home.checkDisplayedPolicy(disk, revision: page, watch: watch, receipt: receipt)
+                }
                 if let graph, graph === self.graphWindow, graph.window.isVisible, graph.diskPolicy != disk {
                     self.refreshGraphWindow(graph, hideOldContent: true)
                 }

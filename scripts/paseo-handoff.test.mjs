@@ -288,6 +288,17 @@ test("a new receiver advertises two static tools before any project data can be 
   assert.equal(starts, 1);
 });
 
+test("the Mac task view and Hermes address the same receipt for one verified selection", async t => {
+  const ctx = fixture(t);
+  // Match the Swift test vector. Only ctx.support (the fixture directory) is written.
+  Object.assign(ctx, { root: "/tmp/MOCK Project", brain: "/tmp/Brain", project: "p_1e667d88" });
+  const result = await dispatch(ctx, { ...selection, project: ctx.project });
+  assert.equal(result.reference, "5ebe67d93a2ec40fa769122106be2e896739f01ddf3002dbff1a80aa9d2f8a5f");
+  const folder = join(ctx.support, "paseo-handoffs-v1", "0b4dee52081f0cb0b2e2af72044baee2b052d0ddeb0a2ee52ff616cc6c13ccec",
+    result.reference);
+  assert.deepEqual(readdirSync(folder).sort(), ["created", "f4c447e29dccd122664ffd0e8e30fc922f7531570dc06e39fce3e2c5ca59a885"]);
+});
+
 test("the receiver frames split UTF-8 and batched lines, rejects malformed and oversized input", async () => {
   const payload = Buffer.from('{\n\n{"id":1,"text":"코덱스"}\r\n{"id":2}\n');
   const out = new PassThrough();

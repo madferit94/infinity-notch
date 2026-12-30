@@ -2823,6 +2823,11 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
     let args: [String: Any] = ["project": project, "snapshot": snapshot, "task_key": "meter", "decision_keys": ["local"]]
     let value = String(decoding: try check(args), as: UTF8.self)
     #expect(value.contains(title + "확인") && !value.contains("비공개로 남길 문장") && value.contains(event.deliveryId))
+    let page = try coordinator.context(project: scope, policy: Policy(projects: [scope]))
+    let watch = try #require(BrainMCP.paseoReceiptWatch(page, root: root, task: "meter", decisions: ["local"]))
+    #expect(BrainMCP.paseoReceiptWatch(page, root: root, task: "meter", decisions: ["missing"]) == nil)
+    #expect(BrainMCP.paseoReceiptWatch(page, root: nested.path, task: "meter", decisions: []) == nil)
+    #expect(watch.read(paths: paths, policy: Policy(projects: [scope])) == nil)
     let prompt = try BrainMCP.handoffPrompt(paths: paths, cwd: root, project: project, snapshot: snapshot,
                                             task: "meter", decisions: ["local"], viaPaseo: true)
     #expect(prompt.contains("paseo_dispatch_codex") && prompt.contains("paseo_codex_status"))
@@ -2855,6 +2860,48 @@ private func brainHashes(_ brain: URL) throws -> [String: String] {
         try save(changed)
         #expect(throws: ContextError.denied) { try check() }
     }
+}
+
+@Test func paseoReceiptMatchesNodeAndNeverTreatsAcknowledgementAsCompletion() throws {
+    // Shared vector with scripts/paseo-handoff.test.mjs. All writes stay inside Fixture.
+    let f = try Fixture(), root = "/tmp/MOCK Project", project = "p_1e667d88"
+    let paths = RuntimePaths(environment: ["INOTCH_SUPPORT": f.dir.path, "INOTCH_BRAIN": f.brain.path])
+    var scope = Policy.Project(root: root)
+    scope.terminalReadAllowed = true
+    scope.paseoHandoffAllowed = true
+    let policy = Policy(projects: [scope])
+    func make(_ keys: [String]) throws -> PaseoReceipt.Watch {
+        try PaseoReceipt.Watch(root: root, project: project, snapshot: "s_0123456789abcdef", task: "meter",
+                               decisions: keys, taskID: "t_0123456789abcdef1234", source: "d_111")
+    }
+    let watch = try make(["store"])
+    #expect(try PaseoReceipt.Watch.hash([root, "/tmp/Brain", project]) == "0b4dee52081f0cb0b2e2af72044baee2b052d0ddeb0a2ee52ff616cc6c13ccec")
+    #expect(watch.reference == "5ebe67d93a2ec40fa769122106be2e896739f01ddf3002dbff1a80aa9d2f8a5f")
+    #expect(watch.selectionHash == "f4c447e29dccd122664ffd0e8e30fc922f7531570dc06e39fce3e2c5ca59a885")
+    let group = try PaseoReceipt.Watch.hash([root, f.brain.path, project])
+    func directory(_ path: URL) throws {
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    var folder = paths.support
+    for part in ["paseo-handoffs-v1", group, watch.reference] {
+        folder.appendPathComponent(part)
+        try directory(folder)
+    }
+    #expect(watch.read(paths: paths, policy: policy)?.phase == .reserved)
+    try directory(folder.appendingPathComponent(watch.selectionHash))
+    for phase in [PaseoReceipt.Phase.uncertain, .created, .read, .acknowledged] {
+        try directory(folder.appendingPathComponent(phase.rawValue))
+        let result = try #require(watch.read(paths: paths, policy: policy))
+        #expect(result.phase == phase && result.matchesSelection && result.sessionTitle == "Notch 5ebe67d93a2e")
+    }
+    let other = try make([])
+    #expect(other.read(paths: paths, policy: policy)?.matchesSelection == false)
+    #expect(watch.read(paths: paths, policy: Policy(paused: true, projects: [scope])) == nil)
+    scope.terminalReadAllowed = false
+    #expect(watch.read(paths: paths, policy: Policy(projects: [scope])) == nil)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+    #expect(watch.read(paths: paths, policy: policy) == nil)
 }
 
 @Test func autoSnapWaitsForAQuietMomentAfterAnAgentStops() throws {

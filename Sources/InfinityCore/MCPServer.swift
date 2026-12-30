@@ -293,6 +293,20 @@ public enum BrainMCP {
                 "mock": mock, "task": row(task), "decisions": decisions.map(row)]
     }
 
+    /// Derive the same reference as Hermes from the newest user evidence, never
+    /// from a project name or the task's text. This only observes local metadata.
+    public static func paseoReceiptWatch(_ page: ContextResult, root: String, task: String,
+                                         decisions: [String]) -> PaseoReceipt.Watch? {
+        guard let snapshot = page.snapshot, ProjectIdentity.projectId(root: root) == page.project else { return nil }
+        let selection: [String: Any] = ["project": page.project, "snapshot": snapshot,
+                                         "task_key": task, "decision_keys": decisions]
+        guard let packet = try? handoffPayload(page, arguments: selection, dispatch: true),
+              let item = packet["task"] as? [String: Any], let id = item["id"] as? String,
+              let source = (item["src"] as? [String])?.first else { return nil }
+        return try? PaseoReceipt.Watch(root: root, project: page.project, snapshot: snapshot, task: task,
+                                       decisions: decisions, taskID: id, source: source)
+    }
+
     /// A clipboard transfer carries only the lookup arguments. Re-run the same
     /// read gate as a recipient, even if the window was opened before revocation.
     public static func handoffPrompt(paths: RuntimePaths, cwd: String, project: String, snapshot: String,

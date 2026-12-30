@@ -38,7 +38,7 @@ export function fixture(t) {
       return { async connect() {}, async close() {},
         agents: { async create(request) {
           calls.push(request);
-          return { id: "MOCK-agent", current: () => ({ provider: "codex", id: "MOCK-agent", cwd: root, status: "running" }) };
+          return { id: "MOCK-agent", current: () => ({ provider: "codex", id: "MOCK-agent", cwd: ctx.root, status: "running" }) };
         } } };
     },
     deny() { this.scope = () => { throw new HandoffError("denied"); }; }
