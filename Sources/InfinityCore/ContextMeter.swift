@@ -130,6 +130,11 @@ public struct ContextSample: Codable, Equatable, Sendable {
 /// contribute to the wiki, or reset the quiet-turn timer.
 public struct ContextMeter {
     private var latest: [String: ContextSample] = [:]
+    /// The last fresh value of a session at the moment it ended. Ending clears the live
+    /// value, yet the save scheduled by that same ending still has to know how full it was.
+    private var parting: [String: ContextSample] = [:]
+    /// The end-of-session save runs after the quiet moment, so the value outlives it by a little.
+    public static let partingLifetime: TimeInterval = 300
     public init() {}
     public var isEmpty: Bool { latest.isEmpty }
     @discardableResult
@@ -137,6 +142,9 @@ public struct ContextMeter {
         var changed = false
         let count = latest.count
         latest = latest.filter { $0.value.fresh(at: now) && (paseoEnabled || $0.value.source != .paseo) }
+        parting = parting.filter {
+            now.timeIntervalSince($0.value.measuredAt) < Self.partingLifetime && (paseoEnabled || $0.value.source != .paseo)
+        }
         if count != latest.count { changed = true }
         for sample in samples where sample.fresh(at: now) && sample.key.utf8.count == 64 {
             guard sample.source == .claude || sample.source == .codex || (sample.source == .paseo && paseoEnabled),
@@ -169,7 +177,14 @@ public struct ContextMeter {
         switch event.eventType {
         case .promptSubmitted, .sessionStarted, .compactStarted, .compactCompleted, .sessionEnded, .sessionDisconnected:
             let key = ContextSample.key(root: event.projectRoot, agent: event.agentType, session: event.sessionId)
-            if let sample = latest[key], sample.measuredAt <= event.timestamp { latest[key] = nil }
+            parting[key] = nil
+            if let sample = latest[key], sample.measuredAt <= event.timestamp {
+                latest[key] = nil
+                if event.eventType == .sessionEnded, sample.percent != nil, sample.fresh(at: event.timestamp),
+                   parting.count < 64 {
+                    parting[key] = sample
+                }
+            }
         default: break
         }
     }
@@ -188,6 +203,17 @@ public struct ContextMeter {
         guard let sample = candidate, (sample.example == true) == session.hasMockEvents,
               sample.fresh(at: now), let value = sample.percent,
               (0...100).contains(value) else { return nil }
+        return sample
+    }
+
+    /// What an ended session last reported, for the one save its ending scheduled.
+    /// Never shown as a live gauge: only a completed, exactly matching session gets it.
+    public func partingReading(for session: SessionInfo, now: Date) -> ContextSample? {
+        guard session.status == .completed, !session.unconfirmed else { return nil }
+        let key = ContextSample.key(root: session.projectRoot, agent: session.agentType, session: session.sessionId)
+        guard let sample = parting[key], (sample.example == true) == session.hasMockEvents,
+              let value = sample.percent, (0...100).contains(value),
+              (0..<Self.partingLifetime).contains(now.timeIntervalSince(sample.measuredAt)) else { return nil }
         return sample
     }
 

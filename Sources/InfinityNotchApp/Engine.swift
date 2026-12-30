@@ -36,6 +36,10 @@ final class Engine {
         meter.reading(for: session, now: Date())
     }
 
+    func partingReading(_ session: SessionInfo) -> ContextSample? {
+        meter.partingReading(for: session, now: Date())
+    }
+
     func clearMeter() {
         _ = contextPipe?.drain()
         meter = ContextMeter()
@@ -528,8 +532,9 @@ final class PanelModel: ObservableObject {
         withStorage { [weak self] engine in
             let disk = try? Policy.current(at: engine.paths.policy)
             let changed = engine.readMeter()
-            let pending = !engine.paths.spool.pending().isEmpty
+            let pending = engine.paths.spool.arriving()
             let reading = engine.nativeReading(scheduled.session)
+            let parting = engine.partingReading(scheduled.session)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingAutoSnap = false
@@ -537,14 +542,20 @@ final class PanelModel: ObservableObject {
                 // The setting may have been turned off, the session excluded or saved by hand, while it waited.
                 guard let disk, !disk.paused, let card = self.cards.first(where: match), card.session.unsnappedContent > 0,
                       let project = disk.project(containing: card.session.projectRoot),
-                      project.allowsQuietSnap(percent: reading?.percent),
+                      project.allowsQuietSnap(percent: (reading ?? parting)?.percent),
                       disk.showsSession(agent: card.session.agentType, sessionId: card.session.sessionId,
                                         projectRoot: card.session.projectRoot) else { return }
                 if project.highContextOnly == true {
                     let now = Date()
-                    guard let reading, reading.fresh(at: now), !SessionFreshness.stale(card.session, now: now),
-                          self.displayCards.first(where: match)?.session.unconfirmed == false,
-                          reading.source != .paseo || (self.paseoLink.enabled && !self.paseoLink.isStale(now: now)) else { return }
+                    if let reading {
+                        guard reading.fresh(at: now), !SessionFreshness.stale(card.session, now: now),
+                              self.displayCards.first(where: match)?.session.unconfirmed == false,
+                              reading.source != .paseo || (self.paseoLink.enabled && !self.paseoLink.isStale(now: now)) else { return }
+                    } else {
+                        // The session ended at 90% or more: its ending cleared the live value,
+                        // and this is the one save that ending scheduled.
+                        guard parting != nil, card.session.status == .completed else { return }
+                    }
                 }
                 guard !pending, self.ready, !self.busy, !self.processing, self.sequence == nil else {
                     self.autoSnap.postpone(session, until: Date().addingTimeInterval(2)); return

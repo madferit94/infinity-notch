@@ -68,6 +68,41 @@ private struct MeterFixture {
     #expect(f.claude(policy: policy) == nil)
 }
 
+@Test func endedSessionKeepsItsLastValueOnlyForTheSaveItsEndingScheduled() throws {
+    let f = MeterFixture()
+    var meter = ContextMeter()
+    func event(_ type: EventType, after: TimeInterval) -> CommonEvent {
+        CommonEvent(agentType: .claude, sessionId: "abc", projectId: "p_test", projectRoot: f.root,
+                    eventType: type, timestamp: f.now.addingTimeInterval(after), origin: .hook, sourceName: "test")
+    }
+    meter.receive([try #require(f.claude())], now: f.now)
+    var ended = f.session
+    ended.status = .completed
+    // A live session never gets a parting value, and an ended one never gets a live gauge.
+    #expect(meter.partingReading(for: ended, now: f.now) == nil)
+    meter.invalidate(event(.sessionEnded, after: 5))
+    #expect(meter.isEmpty && meter.percent(for: f.session, now: f.now) == nil)
+    #expect(meter.percent(for: ended, now: f.now.addingTimeInterval(25)) == nil)
+    #expect(meter.partingReading(for: f.session, now: f.now.addingTimeInterval(25)) == nil)
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(25))?.percent == 90)
+    var other = ended
+    other.sessionId = "other"
+    #expect(meter.partingReading(for: other, now: f.now.addingTimeInterval(25)) == nil)
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(ContextMeter.partingLifetime)) == nil)
+    // The same session starting again drops it.
+    meter.invalidate(event(.sessionStarted, after: 30))
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(31)) == nil)
+
+    // A value that had already expired, or a compaction, leaves nothing behind.
+    meter.receive([try #require(f.claude())], now: f.now)
+    meter.invalidate(event(.sessionEnded, after: 121))
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(122)) == nil)
+    meter.receive([try #require(f.claude("95", after: 200))], now: f.now.addingTimeInterval(200))
+    meter.invalidate(event(.compactStarted, after: 201))
+    meter.invalidate(event(.sessionEnded, after: 202))
+    #expect(meter.partingReading(for: ended, now: f.now.addingTimeInterval(203)) == nil)
+}
+
 @Test func meterSessionIsolationExpirationAndReset() throws {
     let f = MeterFixture()
     var meter = ContextMeter()

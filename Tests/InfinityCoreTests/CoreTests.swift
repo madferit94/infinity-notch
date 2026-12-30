@@ -4523,6 +4523,18 @@ private struct TwoProjects {
     #expect(throws: (any Error).self) { try SnapPresentation.load(from: support) }
 }
 
+@Test func aRecordThatCannotBeReadDoesNotLookLikeOneAboutToArrive() throws {
+    let f = try Fixture()
+    let spool = Spool(dir: f.dir.appendingPathComponent("spool-arriving"))
+    #expect(!spool.arriving())
+    let waiting = try spool.write(f.event("방금 도착한 기록"))
+    #expect(spool.arriving())
+    // The app leaves a file it could not take in. Automatic saving waited on it forever.
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: waiting.path)
+    #expect(spool.pending().count == 1 && !spool.arriving())
+    #expect(spool.arriving(now: Date().addingTimeInterval(-55)))
+}
+
 @Test func temporaryFilesAStoppedHookLeftAreRemovedAndWaitingRecordsAreNot() throws {
     let f = try Fixture()
     let spool = Spool(dir: f.dir.appendingPathComponent("spool-sweep"))

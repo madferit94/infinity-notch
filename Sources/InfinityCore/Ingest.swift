@@ -468,6 +468,16 @@ public struct Spool {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    /// Whether an observation has just arrived and is about to be taken in. A file that
+    /// cannot be read stays in the folder on purpose; it is old, and must not hold up saving forever.
+    public func arriving(now: Date = Date(), within seconds: TimeInterval = 10) -> Bool {
+        pending().contains { url in
+            guard let written = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            else { return false }
+            return now.timeIntervalSince(written) < seconds
+        }
+    }
+
     public func read(_ url: URL) throws -> CommonEvent {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
