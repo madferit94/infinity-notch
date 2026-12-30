@@ -438,3 +438,46 @@ func aBodyReceivedBeforeTextWasTurnedOffStaysInTheLedgerUntilAllowedOrErased(era
         #expect(try lab.store.db.query("SELECT snap_id FROM snapshots").count == 2)
     }
 }
+
+/// 보류됐던 세대가 공용 색인을 새로 바꿔 넣는 바로 그 순간 사용자가 색인을 고쳤다면, 그 편집은 보존되고
+/// 사용자는 두 가지 처리(내 파일 유지, 편집본 보관 후 다시 공개) 어느 쪽으로도 충돌을 끝낼 수 있다.
+@Test(arguments: [false, true])
+func anEditRacingTheRecoveredSharedPageIsPreservedAndCanBeResolved(archive: Bool) throws {
+    let two = try TwoProjects()
+    let lab = two.lab, coordinator = two.coordinator
+    try lab.send()
+    try two.sendOther("MOCK-SECOND")
+    var active = two.full
+    coordinator.publicationPolicyReader = { active }
+    coordinator.hooks.fault = { if $0 == .afterCommitBeforePublish { active = Policy(projects: [two.other]) } }
+    #expect(try coordinator.snap(projectId: lab.project).status == .failed)
+    coordinator.hooks = SnapHooks()
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+
+    active = two.full
+    let edited = Data("MOCK-EXTERNAL-INDEX".utf8)
+    coordinator.hooks.beforeSwap = { url in
+        if url.path.hasSuffix("wiki/index.md") { try? edited.write(to: url) }
+    }
+    try coordinator.recover()
+    coordinator.hooks = SnapHooks()
+    #expect(try coordinator.heldSnapshots(projectId: lab.project) == 1)
+    let conflict = try #require(coordinator.publicationConflicts().first)
+    #expect(conflict.path == "wiki/index.md" && conflict.detail.hasPrefix("external_edit_preserved:"))
+    let preserved = URL(fileURLWithPath: String(conflict.detail.dropFirst("external_edit_preserved:".count)))
+    #expect(try Data(contentsOf: preserved) == edited)
+
+    let resolved = archive ? try coordinator.archiveEditAndRepublish(conflict) : try coordinator.keepUserFile(conflict)
+    #expect(resolved.status == .verified)
+    try coordinator.recover()
+    #expect(try coordinator.publicationConflicts().isEmpty && coordinator.heldSnapshots(projectId: lab.project) == 0)
+    // 편집본은 사라지지 않았다.
+    var found = false
+    let walk = try #require(FileManager.default.enumerator(at: lab.brain.appendingPathComponent(".inotch"), includingPropertiesForKeys: nil))
+    for case let url as URL in walk where !url.hasDirectoryPath {
+        if (try? Data(contentsOf: url)) == edited { found = true }
+    }
+    #expect(found)
+    try two.sendOther("MOCK-THIRD", session: "MOCK-other-2")
+    #expect(try coordinator.snap(projectId: two.otherID).status == .verified)
+}

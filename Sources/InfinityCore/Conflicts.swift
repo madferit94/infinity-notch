@@ -39,7 +39,18 @@ public extension SnapCoordinator {
 extension SnapCoordinator {
     private func retainDisplaced(_ conflict: PublicationConflict) throws {
         if conflict.detail.hasPrefix("external_edit_preserved:") {
-            let rel = conflict.snap + "/" + conflict.path
+            var rel = conflict.snap + "/" + conflict.path
+            // 공용 문서를 원장에서 다시 만들어 공개한 경우 보존 자리는 "<스냅>+<해시>" 폴더다.
+            // 기록된 자리가 이 브레인의 보존 폴더 안, 같은 스냅의 같은 경로일 때만 그 자리를 쓴다.
+            let base = brain.appendingPathComponent(".inotch/displaced").path + "/"
+            let recorded = String(conflict.detail.dropFirst("external_edit_preserved:".count))
+            if recorded.hasPrefix(base), recorded.hasSuffix("/" + conflict.path) {
+                let folder = String(recorded.dropFirst(base.count).dropLast(conflict.path.count + 1))
+                let suffix = folder.dropFirst(conflict.snap.count + 1)
+                if folder.hasPrefix(conflict.snap + "+"), !suffix.isEmpty, suffix.allSatisfy(\.isHexDigit) {
+                    rel = folder + "/" + conflict.path
+                }
+            }
             let old = brain.appendingPathComponent(".inotch/displaced/" + rel)
             let keep = brain.appendingPathComponent(".inotch/kept-edits/" + rel)
             try FileManager.default.createDirectory(at: keep.deletingLastPathComponent(), withIntermediateDirectories: true)
