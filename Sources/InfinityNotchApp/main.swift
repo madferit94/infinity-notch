@@ -218,7 +218,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     exit(1)
                 }
                 guard let start = playback.dissolveStart(reduced: reduced) else { exit(1) }
-                for (offset, name) in [(0.27, "stone-fade"), (0.82, "stone-saved")] {
+                for (offset, name) in [(-0.09, "hand-intact"), (GauntletDissolve.duration * 0.45, "stone-fade"),
+                                       (GauntletDissolve.duration + 0.23, "stone-saved")] {
                     let delay = max(0, start + offset - ProcessInfo.processInfo.systemUptime)
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
                         guard let action = actionWindow, action.started == playback.started else { exit(1) }

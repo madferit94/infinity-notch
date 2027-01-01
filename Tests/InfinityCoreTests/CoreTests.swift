@@ -4680,12 +4680,12 @@ private struct TwoProjects {
             #expect(start > finished)
             let before = playback.actionFrame(at: start - 0.05, reduced: reduced)
             #expect(before.phase == .complete && before.dissolve == nil)
-            let middle = try #require(playback.actionFrame(at: start + 0.28, reduced: reduced).dissolve)
+            let middle = try #require(playback.actionFrame(at: start + GauntletDissolve.duration / 2, reduced: reduced).dissolve)
             #expect(abs(middle.progress - 0.5) < 0.001)
-            #expect(middle.grains.count == (reduced ? 0 : 12))
+            #expect(middle.particleLimit == (reduced ? 0 : 96 * 160))
             #expect(middle.opacity > 0 && middle.opacity < 1)
-            let end = try #require(playback.actionFrame(at: start + 0.6, reduced: reduced).dissolve)
-            #expect(end.opacity == 0 && end.grains.isEmpty)
+            let end = try #require(playback.actionFrame(at: start + GauntletDissolve.duration + 0.01, reduced: reduced).dissolve)
+            #expect(end.opacity == 0 && end.particleLimit == 0)
             #expect(playback.frame(at: 20, reduced: reduced).dissolve == nil)
         }
     }

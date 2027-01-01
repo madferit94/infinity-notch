@@ -170,33 +170,6 @@ final class GauntletScene {
     private let reflectedLight = SCNNode()
     private var energy: GauntletEnergy?
     private var sparks: [SCNNode] = []
-    private var dust: [Stone: [SCNNode]] = [:]
-
-    // 한 창에서 스톤당 최대 12개만 만든 뒤 같은 노드를 재사용한다.
-    private func scatter(_ effect: StoneDissolve, at anchor: Point3, stone: Stone) {
-        if dust[stone] == nil {
-            dust[stone] = (0..<StoneDissolve.count).map { i in
-                let shape = SCNSphere(radius: 1)
-                shape.segmentCount = 6
-                let material = SCNMaterial()
-                material.lightingModel = .constant
-                material.diffuse.contents = i % 4 == 0 ? NSColor.white : NSColor(stone.tint)
-                material.writesToDepthBuffer = false
-                shape.firstMaterial = material
-                let node = SCNNode(geometry: shape)
-                node.castsShadow = false
-                node.renderingOrder = 5
-                hand.addChildNode(node)
-                return node
-            }
-        }
-        for (node, grain) in zip(dust[stone] ?? [], effect.grains) {
-            node.isHidden = false
-            node.simdPosition = anchor + Point3(Float(grain.x), Float(grain.y), 0.24 + Float(effect.progress)*0.44)
-            node.simdScale = Point3(repeating: Float(grain.size))
-            node.opacity = CGFloat(grain.alpha)
-        }
-    }
     private var nodes: [String: SCNNode] = [:]
     private let mesh: GauntletMesh
 
@@ -346,7 +319,11 @@ final class GauntletScene {
         }
     }
 
-    func update(_ sample: HandSample) {
+    func update(_ sample: HandSample, erodesSurface: Bool = false) {
+        // 동작 줄이기 또는 Metal 효과 미지원 시에도 손과 보석을 하나로 처리한다.
+        let alpha = sample.frame?.dissolve?.opacity ?? 1
+        hand.isHidden = alpha == 0
+        hand.opacity = erodesSurface ? 1 : CGFloat(alpha)
         let phase = sample.frame?.phase
         let p = Float(sample.frame?.progress ?? 1)
         let grip = Float(sample.frame?.gripProgress ?? 1)
@@ -421,7 +398,6 @@ final class GauntletScene {
         hand.simdScale = Point3(repeating: 1)
         let pivot = sample.emerges ? Self.restWrist - hand.simdOrientation.act(Self.wrist) : .zero
         hand.simdPosition = Point3(-0.16,0.13,0) + shift + pivot
-        for group in dust.values { for node in group { node.isHidden = true } }
         for (index, stone) in Stone.allCases.enumerated() {
             let name = stone.rawValue
             guard let s = start.anchors[name], let e = end.anchors[name], let gem = nodes["gem-"+name] else { continue }
@@ -433,12 +409,7 @@ final class GauntletScene {
                 gem.isHidden = true
                 continue
             }
-            let effect = sample.frame?.dissolve
-            gem.opacity = CGFloat(effect?.opacity ?? 1)
-            gem.isHidden = gem.opacity == 0
-            if travel == 1, !sample.reduced, let effect, !effect.grains.isEmpty {
-                scatter(effect, at: anchor, stone: stone)
-            }
+            gem.isHidden = false
             let amount = Float(travel)
             let side: Float = index < 3 ? -1 : 1
             let home = Point3(side*(2.05+Float(index%3)*0.08), Float(1-index%3)*1.25, 1.1)

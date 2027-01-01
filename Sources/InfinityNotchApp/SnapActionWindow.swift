@@ -92,7 +92,7 @@ final class SnapActionWindow {
         }
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let start = sequence.dissolveStart(reduced: reduced) {
-            scheduleClose(after: max(1.0, start + StoneDissolve.duration + 0.80 - now))
+            scheduleClose(after: max(1.0, start + GauntletDissolve.duration + 0.80 - now))
         } else {
             scheduleClose(after: 1.05)
         }

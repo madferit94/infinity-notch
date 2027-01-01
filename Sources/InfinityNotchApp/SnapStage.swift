@@ -50,29 +50,33 @@ struct SnapStage: View {
         let center = CGPoint(x: size.width/2, y: available/2)
         let art = GauntletArt.poses[(frame?.gauntletPose ?? .rest).rawValue]
         return ZStack {
-            Ellipse()
-                .fill(RadialGradient(colors: [Color(red: 0.44, green: 0.29, blue: 0.13).opacity(0.22), .clear],
-                                     center: .center, startRadius: 0, endRadius: side * 0.52))
-                .frame(width: side*1.38, height: side).position(center)
-            if let art {
-                Image(nsImage: art.empty).resizable().interpolation(.high)
-                    .frame(width: side, height: side).position(center)
-            } else {
-                Image(systemName: "hand.raised.fill").resizable().scaledToFit()
-                    .foregroundStyle(Color(red: 0.61, green: 0.44, blue: 0.23))
-                    .frame(width: side, height: side).position(center)
+            ZStack {
+                Ellipse()
+                    .fill(RadialGradient(colors: [Color(red: 0.44, green: 0.29, blue: 0.13).opacity(0.22), .clear],
+                                         center: .center, startRadius: 0, endRadius: side * 0.52))
+                    .frame(width: side*1.38, height: side).position(center)
+                if let art {
+                    Image(nsImage: art.empty).resizable().interpolation(.high)
+                        .frame(width: side, height: side).position(center)
+                } else {
+                    Image(systemName: "hand.raised.fill").resizable().scaledToFit()
+                        .foregroundStyle(Color(red: 0.61, green: 0.44, blue: 0.23))
+                        .frame(width: side, height: side).position(center)
+                }
+                ForEach(Array(Stone.allCases.enumerated()), id: \.element) { i, stone in
+                    stoneLayer(stone, index: i, art: art, center: center, side: side, width: size.width, frame: frame, time: time)
+                }
+                if let progress = frame?.energyProgress, !reduced {
+                    energyTrails(progress, art: art)
+                        .frame(width:side,height:side).position(center)
+                }
+                if let frame, frame.phase == .flash || frame.phase == .returning {
+                    let contact = GauntletArt.fingerContact
+                    sparks(frame, at: CGPoint(x: center.x + side*(contact.x-0.5), y: center.y + side*(contact.y-0.5)), side: side)
+                }
             }
-            ForEach(Array(Stone.allCases.enumerated()), id: \.element) { i, stone in
-                stoneLayer(stone, index: i, art: art, center: center, side: side, width: size.width, frame: frame, time: time)
-            }
-            if let progress = frame?.energyProgress, !reduced {
-                energyTrails(progress, art: art)
-                    .frame(width:side,height:side).position(center)
-            }
-            if let frame, frame.phase == .flash || frame.phase == .returning {
-                let contact = GauntletArt.fingerContact
-                sparks(frame, at: CGPoint(x: center.x + side*(contact.x-0.5), y: center.y + side*(contact.y-0.5)), side: side)
-            }
+            .frame(width: size.width, height: size.height)
+            .modifier(HandErosion(effect: frame?.dissolve))
             if rehearsal {
                 Text("동작 미리보기").font(.caption).position(x: center.x, y: size.height-8)
             } else if let frame {
@@ -133,33 +137,20 @@ struct SnapStage: View {
             let inset = min(width*0.42, side*0.34 + 24 + CGFloat(index%3)*6)
             let home = CGPoint(x: center.x+sign*inset, y: center.y+CGFloat(index%3-1)*min(36,side*0.28))
             let settle = max(0, min(1, (travel-0.84)/0.16))
-            let visible = settle * (frame?.dissolve?.opacity ?? 1)
-            if visible > 0 {
+            if settle > 0 {
                 if let gem = art?.gems[stone] {
                     Image(decorative: gem, scale: 1).resizable().interpolation(.high)
                         .frame(width: bounds.width*side, height: bounds.height*side)
-                        .opacity(visible).position(target)
+                        .opacity(settle).position(target)
                     Ellipse()
                         .fill(RadialGradient(colors: [stone.tint.opacity(0.16), stone.tint.opacity(0.07), .clear],
                                              center: .center, startRadius: 0, endRadius: bounds.width*side*0.90))
                         .frame(width: bounds.width*side*1.9, height: bounds.height*side*1.8)
-                        .blendMode(.screen).opacity(visible).position(target)
+                        .blendMode(.screen).opacity(settle).position(target)
                 } else {
                     Image(systemName: "diamond.fill").resizable().scaledToFit().foregroundStyle(stone.tint)
-                        .frame(width: bounds.width*side, height: bounds.height*side).opacity(visible).position(target)
+                        .frame(width: bounds.width*side, height: bounds.height*side).opacity(settle).position(target)
                 }
-            }
-            if settle == 1, let dust = frame?.dissolve, !dust.grains.isEmpty {
-                Canvas { context, _ in
-                    let scale = side / 7
-                    for (i, grain) in dust.grains.enumerated() {
-                        let r = grain.size * scale
-                        let rect = CGRect(x: target.x + grain.x * scale - r, y: target.y - grain.y * scale - r,
-                                          width: 2*r, height: 2*r)
-                        let tint: Color = i % 4 == 0 ? .white : stone.tint
-                        context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(grain.alpha)))
-                    }
-                }.accessibilityHidden(true)
             }
             if travel < 1 {
                 let failed = selected && (frame?.phase == .attention || frame?.phase == .failed)
@@ -204,4 +195,43 @@ struct SnapStage: View {
         }.font(.system(size: 10, weight: .medium)).foregroundStyle(tint)
     }
 
+}
+
+/// Metal을 쓸 수 없는 대체 그림도 자막과 분리해 손끝부터 지운다.
+private struct HandErosion: ViewModifier {
+    let effect: GauntletDissolve?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let effect, effect.particleLimit > 0 {
+            content.mask {
+                Canvas { ctx, size in
+                    let step = max(2, size.width / 100)
+                    let edge = (effect.progress * 1.32 - 0.16) * size.height
+                    var keep = Path()
+                    for x in stride(from: 0.0, to: size.width, by: step) {
+                        let y = edge + size.height * (0.06*sin(x/step*0.32) + 0.025*sin(x/step*7.8))
+                        keep.addRect(CGRect(x: x, y: y, width: step+0.5, height: max(0, size.height-y)))
+                    }
+                    ctx.fill(keep, with: .color(.white))
+                }
+            }
+            .overlay {
+                Canvas { ctx, size in
+                    let p = effect.progress
+                    for i in 0..<180 {
+                        let n = Double(i)
+                        let age = (p - 0.75 * n / 180) / 0.25
+                        guard age > 0, age < 1 else { continue }
+                        let x = 0.5 + 0.17*sin(n*4.1) + (0.22+0.1*sin(n))*age
+                        let y = 0.04 + 0.91*n/180 - (0.18+0.12*cos(n))*age
+                        let r = size.width * 0.006 * (1-age)
+                        let rect = CGRect(x: x*size.width, y: y*size.height, width: r, height: r)
+                        ctx.fill(Path(ellipseIn: rect), with: .color(.orange.opacity(0.8*(1-age))))
+                    }
+                }.accessibilityHidden(true)
+            }
+        } else {
+            content.opacity(effect?.opacity ?? 1)
+        }
+    }
 }

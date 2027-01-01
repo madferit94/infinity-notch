@@ -10,7 +10,23 @@ final class GauntletViewport: MTKView, MTKViewDelegate {
     private let renderer: SCNRenderer
     private let queue: MTLCommandQueue?
     var cadence: RenderCadence?
-    var dissolveProgress: Double?
+    private var dissolve: GauntletDissolve?
+    private lazy var ash: GauntletAsh? = {
+        guard let device else { return nil }
+        do { return try GauntletAsh(device: device) }
+        catch {
+            if cadence != nil { print("ashShaderError=\(error)") }
+            return nil
+        }
+    }()
+
+    func display(_ sample: HandSample) {
+        dissolve = sample.frame?.dissolve
+        let useAsh = sample.emerges && !sample.reduced && ash != nil
+        handScene?.update(sample, erodesSurface: useAsh)
+        needsDisplay = true
+    }
+
     init() {
         let gpu = MTLCreateSystemDefaultDevice()
         queue = gpu?.makeCommandQueue()
@@ -43,6 +59,11 @@ final class GauntletViewport: MTKView, MTKViewDelegate {
         let w = drawable.texture.width, h = drawable.texture.height
         renderer.render(atTime: ProcessInfo.processInfo.systemUptime,
                         viewport: CGRect(x:0,y:0,width:w,height:h), commandBuffer:command, passDescriptor:descriptor)
+        if let dissolve, dissolve.particleLimit > 0, let ash {
+            if !ash.draw(dissolve, over: drawable.texture, command: command), cadence != nil {
+                print("ashRenderFailed=true")
+            }
+        }
         let stride = (w*4+255)/256*256
         var pixels: MTLBuffer?
         if copyPixels, let buffer = device?.makeBuffer(length:stride*h,options:.storageModeShared),
@@ -54,7 +75,7 @@ final class GauntletViewport: MTKView, MTKViewDelegate {
             pixels = buffer
         }
         if let probe = cadence {
-            let progress = dissolveProgress
+            let progress = dissolve?.progress
             command.addCompletedHandler { buffer in
                 if buffer.status == .completed {
                     probe.record(progress: progress, gpuMS: (buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
@@ -80,9 +101,7 @@ struct NativeGauntlet: NSViewRepresentable {
     func makeNSView(context: Context) -> GauntletViewport { GauntletViewport() }
     func updateNSView(_ view: GauntletViewport, context: Context) {
         view.cadence = cadence
-        view.dissolveProgress = sample.frame?.dissolve?.progress
-        view.handScene?.update(sample)
-        view.needsDisplay = true
+        view.display(sample)
     }
 }
 

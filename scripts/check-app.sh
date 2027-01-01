@@ -15,7 +15,7 @@ grep -qx 'checkActionWindow=true' "$dir/launch.log"
 test -s "$dir/snap-action-window.png"
 test -s "$dir/stone-fade.png"
 test -s "$dir/stone-saved.png"
-! cmp -s "$dir/stone-fade.png" "$dir/stone-saved.png" || exit 1
+if grep -Eq 'ashShaderError=|ashRenderFailed=' "$dir/launch.log"; then exit 1; fi
 test -s "$dir/verified-window.png"
 test -s "$dir/gauntlet-window.png"
 test -s "$dir/gauntlet-preview-window.png"
@@ -37,6 +37,17 @@ from pathlib import Path
 import json, statistics, sys
 from PIL import Image
 root=Path(sys.argv[1])
+def footprint(name):
+    with Image.open(root/name) as frame:
+        a = frame.convert("RGBA").getchannel("A")
+        cut = int(frame.height*.90)
+        return (sum(a.crop((0,0,frame.width,cut)).histogram()[24:]),
+                sum(a.crop((0,cut,frame.width,frame.height)).histogram()[180:]))
+before, _ = footprint("hand-intact.png")
+during, _ = footprint("stone-fade.png")
+after, caption = footprint("stone-saved.png")
+assert before > 0 and 0 < during <= before and after == 0 and caption > 0, (before,during,after,caption)
+print(f"장갑 영역 픽셀 {before} → {during} → {after} · 자막 {caption}")
 with Image.open(root/"snap-action-window.png") as frame:
     alpha=frame.convert("RGBA").getchannel("A")
     assert all(alpha.getpixel(pt)==0 for pt in [(0,0),(frame.width-1,0),(0,frame.height-1)])
