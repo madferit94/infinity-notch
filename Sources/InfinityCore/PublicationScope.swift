@@ -76,9 +76,10 @@ struct PublicationAccess: Codable {
     }
 }
 
-private extension CommonEvent {
+extension CommonEvent {
+    static let publicationKeys: Set<String> = ["text", "last_assistant_message", "command"]
     var includesPublicationText: Bool {
-        payload["text"] != nil || payload["last_assistant_message"] != nil || payload["command"] != nil
+        !Self.publicationKeys.isDisjoint(with: payload.keys)
     }
 }
 
@@ -87,7 +88,7 @@ extension SnapCoordinator {
     public static let heldBeforeSaving = """
         현재 허용하지 않은 본문이나 세션의 기록이 포함된 스냅을 보류했습니다. 허용한 다른 세션은 따로 저장할 수 있습니다. \
         그 기록은 이 Mac의 원장에만 남아 있으며 위키·인계 문서·검색에는 나오지 않습니다. \
-        다시 허용한 뒤 스냅하면 한 번만 저장됩니다. "기록 지우기"는 이 프로젝트의 기존 기록도 함께 지웁니다.
+        다시 허용한 뒤 스냅하면 한 번만 저장됩니다. 메타데이터만 수집할 때 설정에서 허용한 세션의 미저장 본문만 버릴 수 있습니다. "기록 지우기"는 이 프로젝트의 기존 기록도 함께 지웁니다.
         """
     public static let publicationDenied = "현재 권한으로 이전 기록을 공개할 수 없습니다. 원본은 유지되며 권한 복원 후 다시 시도할 수 있습니다."
 

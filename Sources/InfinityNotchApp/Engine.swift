@@ -1011,3 +1011,54 @@ extension Engine {
                                  handoffNote: note)
     }
 }
+
+extension PanelModel {
+    func discardPendingText(root: String, confirm: ((PendingTextPlan) -> Bool)? = nil) {
+        guard ready, !busy, !processing, sequence == nil else { message = Self.busyNote; return }
+        withStorage { [weak self] engine in
+            let result = Result { () throws -> PendingTextPlan in
+                guard let store = engine.coordinator?.store else { throw CocoaError(.fileReadUnknown) }
+                return try store.previewTextDiscard(root: root, policyURL: engine.paths.policy)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard case .success(let plan) = result else {
+                    self.message = "미저장 본문을 확인하지 못했습니다. 수집 설정을 확인하세요."
+                    return
+                }
+                guard plan.count > 0 else {
+                    self.message = "현재 원장에 버릴 본문이 없습니다. 수신 대기 중인 기록은 처리 후 다시 확인하세요."
+                    return
+                }
+                let agreed = confirm?(plan) ?? (Self.discardAlert(plan).runModal() == .alertSecondButtonReturn)
+                guard agreed else { return }
+                guard !self.busy, !self.processing, self.sequence == nil else { self.message = Self.busyNote; return }
+                self.run { engine in
+                    guard let store = engine.coordinator?.store else { throw CocoaError(.fileReadUnknown) }
+                    do {
+                        try store.discardText(plan, policyURL: engine.paths.policy)
+                        return "미저장 본문 \(plan.count)건을 버렸습니다. 기록 시각과 종류는 남았습니다."
+                    } catch {
+                        return "본문을 버리지 않았습니다. 설정과 미저장 건수를 다시 확인하세요."
+                    }
+                }
+            }
+        }
+    }
+
+    static func discardAlert(_ plan: PendingTextPlan) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "미저장 본문 \(plan.count)건만 버릴까요?"
+        alert.informativeText = """
+        \(plan.root)
+
+        현재 허용된 세션에서 아직 스냅하지 않은 요청·응답·명령의 본문을 원장에서 지웁니다. 되돌릴 수 없습니다.
+
+        시각·종류·파일 경로 등은 남습니다. 수신 대기 파일, 제외된 세션, 기존 스냅과 위키는 그대로 둡니다.
+        """
+        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: "본문만 버리기").hasDestructiveAction = true
+        return alert
+    }
+}

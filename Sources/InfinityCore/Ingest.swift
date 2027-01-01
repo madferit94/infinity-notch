@@ -85,16 +85,22 @@ public struct Policy: Codable, Equatable, Sendable {
 
     @discardableResult
     public static func update(at url: URL, _ edit: (inout Self) throws -> Void) throws -> Self {
+        try withLockedPolicy(at: url) { current in
+            var policy = current
+            try edit(&policy)
+            try policy.save(to: url)
+            return policy
+        }
+    }
+
+    static func withLockedPolicy<T>(at url: URL, _ work: (Policy) throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let fd = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileLocking) }
-        var policy = try current(at: url)
-        try edit(&policy)
-        try policy.save(to: url)
-        return policy
+        return try work(current(at: url))
     }
 
     /// Whether a stored session may still be shown (notch list, status view). Same rules as collection,

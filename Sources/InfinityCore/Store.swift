@@ -150,7 +150,7 @@ public final class Store {
         }
     }
 
-    private func indexStones(event: CommonEvent, seq: Int64) throws {
+    func indexStones(event: CommonEvent, seq: Int64) throws {
         for stone in Stone.triggered(by: event) {
             try db.run("INSERT OR IGNORE INTO event_stones VALUES (?,?)", [.int(seq), .text(stone.rawValue)])
         }

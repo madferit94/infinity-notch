@@ -60,6 +60,28 @@ extension Delegate {
                 _ = try await control("erase-project")
                 try require("both projects have their own line", model.unlisted.isEmpty && panel.diagnosticControl("erase-unlisted") == nil)
 
+                let event = CommonEvent(agentType: .codex, sessionId: "MOCK-kept",
+                    projectId: ProjectIdentity.projectId(root: kept), projectRoot: kept,
+                    eventType: .promptSubmitted, origin: .devMock, sourceName: "MOCK", payload: ["text": "MOCK-discard"])
+                _ = try paths.spool.write(event)
+                try await until("pending text") {
+                    settled() && model.cards.contains { $0.session.lastPrompt == "MOCK-discard" }
+                }
+                model.updatePolicy { $0.projects[0].textMode = .metadataOnly }
+                try await until("metadata only") { settled() && model.policy.projects.first?.textMode == .metadataOnly }
+                _ = try await control("discard-pending-text")
+                var preview: PendingTextPlan?
+                model.discardPendingText(root: kept) { preview = $0; return false }
+                try await until("cancel discard") { preview != nil && settled() }
+                let discard = PanelModel.discardAlert(preview!)
+                try require("safe default", preview?.count == 1 && discard.buttons[0].keyEquivalent == "\r"
+                    && discard.buttons[1].hasDestructiveAction && discard.buttons[1].keyEquivalent.isEmpty)
+                model.discardPendingText(root: kept) { $0 == preview }
+                try await until("discard confirmed") { settled() && model.message.contains("미저장 본문 1건을 버렸습니다") }
+                model.discardPendingText(root: kept) { _ in false }
+                try await until("discard once") { settled() && model.message.contains("버릴 본문이 없습니다") }
+                print("discardPendingText=true")
+
                 // What `inotch disconnect` does to the policy: the line goes, the records stay.
                 // (The model drops a change made while it is busy, so each step starts from an idle model.)
                 try await until("idle before disconnecting") { settled() }

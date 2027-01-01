@@ -310,6 +310,11 @@ struct ProjectSettingsRow: View {
                     set: { on in update { $0.highContextOnly = on ? true : nil } }))
                     .help("응답 후 20초 동안 새 작업이 없고 최근 사용량이 90% 이상일 때 저장합니다. Codex 추정치와 Unknown은 제외합니다.")
             }
+            if project.textMode == .metadataOnly, project.excluded != true {
+                Button("미저장 본문만 버리기…", role: .destructive) {
+                    model.discardPendingText(root: project.root)
+                }.accessibilityIdentifier("discard-pending-text")
+            }
             Button("기록 지우기…", role: .destructive) { model.eraseProject(projectRoot: project.root) }
                 .help("이 프로젝트에 대해 저장한 위키·메모·인계 문서·스냅·원본 기록을 휴지통으로 옮기고 원장에서 지웁니다. 무엇이 지워지는지 먼저 보여 줍니다. 연결(허용·훅)은 그대로입니다.")
                 .accessibilityIdentifier("erase-project")

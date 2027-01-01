@@ -45,7 +45,7 @@ def main():
         send("claude", "MOCK-gone", "Gone", "연결을 끊을 프로젝트의 요청\n[결정 gone] 기록을 지운다 이유: 개발용 예시")
         code = process.wait(timeout=120)
     log = (root / "app.log").read_text()
-    assert code == 0 and "eraseFlow=true" in log, log + (root / "errors.log").read_text()
+    assert code == 0 and "discardPendingText=true" in log and "eraseFlow=true" in log, log + (root / "errors.log").read_text()
 
     with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
         for table in ["projects", "sessions", "events", "event_stones", "snapshots", "snapshot_ranges",
@@ -75,7 +75,9 @@ def main():
     index, journal = (brain / "wiki/index.md").read_text(), (brain / "wiki/log.md").read_text()
     for name in ["kept", "gone", "Kept", "Gone"]:
         assert name not in index and name not in journal, name
-    assert journal.count("erase | 프로젝트 1개의 기록을 지움 | 스냅 1개 · 기록 1건") == 2, journal
+    assert journal.count("erase | 프로젝트 1개의 기록을 지움 | 스냅 1개 · 기록 1건") == 1, journal
+    # 본문을 버려도 수신 시각과 종류를 담은 행은 남는다.
+    assert journal.count("erase | 프로젝트 1개의 기록을 지움 | 스냅 1개 · 기록 2건") == 1, journal
     assert index.endswith("## 프로젝트\n저장한 프로젝트가 없습니다.\n"), index
     policy = json.loads((support / "policy.json").read_text())
     assert [nfc(project["root"]) for project in policy["projects"]] == [nfc(support / "Kept")], policy

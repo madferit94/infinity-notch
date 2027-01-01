@@ -903,3 +903,51 @@ func auditErasePageReceiptInterruption(edit: Bool) throws {
     #expect(try !two.text(two.index).contains("mock-journal"))
     try two.checkPublishedHashes()
 }
+
+@Test func discardOnlyUnsnappedTextAfterExplicitReview() throws {
+    let lab = try PublicationLab()
+    let snap = SnapCoordinator(store: lab.store, brain: lab.brain)
+    let policy = lab.brain.appendingPathComponent("policy.json")
+    try lab.send("MOCK-preserve")
+    #expect(try snap.snap(projectId: lab.project, publicationPolicy: lab.full).status == .verified)
+    let original = try Data(contentsOf: lab.page)
+    let saved = try lab.store.allEvents(project: lab.project)
+    try lab.send("[할일 private] MOCK-drop")
+    try lab.send("MOCK-denied", sessionId: "MOCK-denied")
+    let spool = Spool(dir: lab.brain.appendingPathComponent("spool"))
+    for (type, key) in [(EventType.turnStopped, "last_assistant_message"), (.toolCompleted, "command")] {
+        _ = try spool.write(CommonEvent(agentType: .codex, sessionId: "MOCK-journal",
+            projectId: lab.project, projectRoot: lab.root, eventType: type, origin: .devMock,
+            sourceName: "MOCK", payload: [key: "MOCK-drop", key + "_length": "9"]))
+    }
+    var restricted = lab.full
+    restricted.projects[0].textMode = .metadataOnly
+    restricted.sessionsDeny = ["codex:MOCK-denied"]
+    try restricted.save(to: policy)
+    #expect(spool.drain(into: lab.store) == 0)
+    let plan = try lab.store.previewTextDiscard(root: lab.root, policyURL: policy)
+    #expect(plan.count == 3)
+    try lab.full.save(to: policy)
+    #expect(throws: Error.self) { try lab.store.discardText(plan, policyURL: policy) }
+    try restricted.save(to: policy)
+    try lab.send("MOCK-drop")
+    #expect(throws: Error.self) { try lab.store.discardText(plan, policyURL: policy) }
+    let updated = try lab.store.previewTextDiscard(root: lab.root, policyURL: policy)
+    #expect(updated.count == 4)
+    try lab.store.db.exec("CREATE TRIGGER reject_last BEFORE UPDATE ON events WHEN OLD.seq=6 BEGIN SELECT RAISE(ABORT,'MOCK'); END")
+    #expect(throws: Error.self) { try lab.store.discardText(updated, policyURL: policy) }
+    #expect(try lab.store.previewTextDiscard(root: lab.root, policyURL: policy) == updated)
+    try lab.store.db.exec("DROP TRIGGER reject_last")
+    try lab.store.discardText(updated, policyURL: policy)
+    #expect(try lab.store.previewTextDiscard(root: lab.root, policyURL: policy).count == 0)
+    #expect(try Data(contentsOf: lab.page) == original)
+    let events = try lab.store.allEvents(project: lab.project)
+    #expect(events.count == 6 && events.first?.event == saved.first?.event)
+    #expect(events[2].event.payload["text"] == "MOCK-denied")
+    #expect(events[3].event.payload == ["last_assistant_message_length": "9"])
+    #expect(events[4].event.payload == ["command_length": "9"])
+    #expect(try lab.store.db.query("SELECT 1 FROM events WHERE instr(event_json,'MOCK-drop')>0").isEmpty)
+    #expect(try lab.store.stoneStates(session: lab.session)[.mind] != .active)
+    #expect(try snap.snap(projectId: lab.project, sessionKeys: [lab.session], publicationPolicy: restricted).status == .verified)
+    #expect(try snap.snap(projectId: lab.project, sessionKeys: [lab.session], publicationPolicy: lab.full).status == .noop)
+}
