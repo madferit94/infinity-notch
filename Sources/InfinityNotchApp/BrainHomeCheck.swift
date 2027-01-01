@@ -235,24 +235,22 @@ extension Delegate {
         model.snapProject(card.session.projectId)
         try await wait("A conflict") { !model.busy && model.sequence?.outcome == .needsAttention && !model.conflicts.isEmpty }
         try await pressWhenEnabled("home-project-snap")
-        try await wait("B waiting for A") { !model.busy && model.sequence?.outcome == .waiting && model.waitingNotice != nil }
-        guard let waiting = model.waitingNotice else { throw ContextError.invalid }
         let portfolio = ProjectIdentity.projectId(root: support.appendingPathComponent("Portfolio").path)
-        try require(model.failedSession == nil && home.page?.state == "no_snapshot" && waiting.project == portfolio)
-        // 요청한 프로젝트와 다음 행동은 보이되, 다른 프로젝트의 이름과 경로는 안내에서 제외한다.
-        try require(waiting.message.hasPrefix("Portfolio 저장 대기") && waiting.message.contains("다시 스냅"))
-        let otherName = URL(fileURLWithPath: card.session.projectRoot).lastPathComponent
-        try require(!waiting.message.contains(otherName) && !waiting.message.contains("/"))
-        try await capture("brain-project-wait.png")
-        print("waitingProjectPrivacy=true")
+        try await wait("independent B save") {
+            !model.busy && model.sequence?.outcome == .verified && home.page?.state == "verified"
+        }
+        try require(home.page?.project == portfolio && model.failedSession == nil && model.waitingNotice == nil)
+        try require(!model.message.contains(card.session.projectRoot))
         guard let conflict = model.conflicts.first else { throw ContextError.invalid }
+        let edited = paths.brain.appendingPathComponent(conflict.path)
+        try require((try? Data(contentsOf: edited)) == Data("개발용 예시(MOCK) 외부 편집".utf8))
+        try await capture("brain-independent-save.png")
+        print("independentSavePrivacy=true")
         model.keep(conflict)
-        try await wait("conflict resolved") { !model.busy && model.conflicts.isEmpty && model.waitingNotice == nil && home.page != nil }
-        try await pressWhenEnabled("home-project-snap")
-        try await wait("selected project snap") { home.page?.state == "verified" && !model.busy }
-        try require(home.page?.project == ProjectIdentity.projectId(root: support.appendingPathComponent("Portfolio").path))
+        try await wait("conflict resolved") { !model.busy && model.conflicts.isEmpty && home.page?.state == "verified" }
+        try require((try? Data(contentsOf: edited)) == Data("개발용 예시(MOCK) 외부 편집".utf8))
         print("homeProjectSnap=true")
-        print("otherProjectWaitAndRetry=true")
+        print("otherProjectSavedDuringEdit=true")
         guard let candidate = home.page?.entries.first(where: \.isInferredCandidate),
               candidate.title == "패스 성공률의 분모는 전체 시도로 고정하기로 했습니다",
               candidate.reason == "경기별로 같은 기준을 쓰기 위해서입니다", let citation = candidate.citations.first

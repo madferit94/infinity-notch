@@ -96,14 +96,14 @@ def main():
     assert "paseoDispatchGate=true" in (root/"home.log").read_text()
     assert "manualHandoffGate=true" in (root/"home.log").read_text()
     assert "lateReceiptInOpenSheet=true" in (root/"home.log").read_text()
-    assert "waitingProjectPrivacy=true" in (root/"home.log").read_text()
+    assert "independentSavePrivacy=true" in (root/"home.log").read_text()
     assert not (support / "hermes-buttons-v1").exists()
     receipts = list((support / "paseo-handoffs-v1").glob("*/*"))
     assert len(receipts) == 1 and (receipts[0] / "read").is_dir() and (receipts[0] / "acknowledged").is_dir()
     assert not (receipts[0] / "created").exists()
-    for gate in ["ringStoneButtons=6", "ringMouseClicks=12", "ringFallbackButtons=6", "smallWindowRecords=true", "projectSearch=true", "reviewQuestionSources=true", "reviewCopyButton=true", "homeProjectSnap=true", "otherProjectWaitAndRetry=true", "savedTodoPower=true", "decisionRunSource=true", "taskHandoffCopy=true", "naturalDecisionSource=true", "liveSourceRevocation=true"]:
+    for gate in ["ringStoneButtons=6", "ringMouseClicks=12", "ringFallbackButtons=6", "smallWindowRecords=true", "projectSearch=true", "reviewQuestionSources=true", "reviewCopyButton=true", "homeProjectSnap=true", "otherProjectSavedDuringEdit=true", "savedTodoPower=true", "decisionRunSource=true", "taskHandoffCopy=true", "naturalDecisionSource=true", "liveSourceRevocation=true"]:
         assert gate in (root/"home.log").read_text()
-    for name in ["brain-home","brain-detail","brain-terminal","brain-home-small","brain-stone-source","brain-portfolio","brain-project-wait","brain-ring-fallback","brain-search","brain-review","brain-review-copy","brain-linked-run","brain-task-handoff","brain-decision-candidate","brain-revoked-source"]:
+    for name in ["brain-home","brain-detail","brain-terminal","brain-home-small","brain-stone-source","brain-portfolio","brain-independent-save","brain-ring-fallback","brain-search","brain-review","brain-review-copy","brain-linked-run","brain-task-handoff","brain-decision-candidate","brain-revoked-source"]:
         with Image.open(root/(name+".png")) as img:
             assert img.width >= 740 and img.height >= 490
     with sqlite3.connect((brain/"memory.db").as_uri()+"?mode=ro", uri=True) as db:

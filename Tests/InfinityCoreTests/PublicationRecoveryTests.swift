@@ -983,3 +983,40 @@ func shortenedLogReturnsSafelyAfterSwapInterruption(edit: Bool) throws {
         #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == user)
     }
 }
+
+@Test(arguments: ["page", "index", "log"])
+func anotherProjectCanSaveWithoutTakingOverAnEdit(target: String) throws {
+    for archive in [false, true] {
+        let two = try TwoProjects()
+        let lab = two.lab, c = two.coordinator
+        c.publicationPolicyReader = { two.full }
+        try lab.send()
+        #expect(try c.snap(projectId: lab.project).status == .verified)
+        let path = target == "page" ? lab.page : (target == "index" ? two.index : two.log)
+        let edit = Data("MOCK-external-edit".utf8)
+        try edit.write(to: path)
+        try lab.send("MOCK-HELD")
+        let held = try c.snap(projectId: lab.project)
+        #expect(held.status == .needsAttention)
+        let conflict = try #require(c.publicationConflicts().first)
+        for i in 1...2 {
+            try two.sendOther("MOCK-other-\(i)")
+            let result = try c.snap(projectId: two.otherID)
+            #expect(result.status == .verified && result.waitingForProject == nil && result.conflicts.isEmpty)
+            #expect(result.generationOnly == (target == "page" ? [] : [conflict.path]))
+            #expect(try Data(contentsOf: path) == edit)
+            #expect(try c.publicationConflicts() == [conflict])
+            #expect(try c.heldSnapshots(projectId: lab.project) == 1)
+        }
+        try c.recover()
+        #expect(try c.publicationConflicts() == [conflict])
+        let done = try archive ? c.archiveEditAndRepublish(conflict) : c.keepUserFile(conflict)
+        #expect(done.status == .verified)
+        #expect(try two.verified() == 4)
+        #expect(try two.copies(of: "MOCK-external-edit", under: "wiki").count == 1)
+        if archive || target != "log" {
+            #expect(try two.text(two.log).components(separatedBy: "] snap |").count == 5)
+        }
+        try two.checkPublishedHashes()
+    }
+}

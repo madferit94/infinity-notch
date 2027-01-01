@@ -1353,15 +1353,17 @@ func recoverTwice(_ point: FaultPoint) throws {
     if userReaffirmed { #expect(entries.first(where: { $0.title == "DuckDB" })?.state == "pending") }
 }
 
-@Test func waitingProjectRetainsItsRangeAndHasNoSuccessOrErrorReceipt() throws {
+@Test func aBrokenPendingManifestStillWaitsWithoutConsumingAnotherRange() throws {
     let f = try Fixture(), first = f.event()
     try f.store.insert(first); let firstSnap = try f.save()
-    let slug = try #require(f.store.project(first.projectId)?.slug)
-    let page = f.brain.appendingPathComponent("wiki/projects/" + slug + ".md")
-    try Data("개발용 예시(MOCK) 외부 편집".utf8).write(to: page)
     try f.store.insert(f.event("추가된 개발용 예시(MOCK)", at: 200))
-    let conflict = try f.save()
-    #expect(firstSnap.status == .verified && conflict.status == .needsAttention)
+    f.snap.hooks.fault = { if $0 == .afterCommitBeforePublish { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try f.save() }
+    f.snap.hooks = SnapHooks()
+    let folder = try #require(f.store.db.query("SELECT gen_dir FROM snapshots WHERE status='committed'").first?.str("gen_dir"))
+    let manifest = f.brain.appendingPathComponent("snapshots/" + folder + "/manifest.json")
+    let original = try Data(contentsOf: manifest)
+    try Data("MOCK-broken".utf8).write(to: manifest)
     var other = f.event()
     other.projectId = "p_other"; other.projectRoot = "/MOCK_B"; other.sessionId = "MOCK_B"
     try f.store.insert(other)
@@ -1373,10 +1375,9 @@ func recoverTwice(_ point: FaultPoint) throws {
     var playback = SnapSequence(started: 0, session: other.sessionKey, participants: [.soul])
     playback.finish(blocked, ledger: f.snap, at: 1)
     #expect(playback.actionFrame(at: 10, reduced: false).phase == .waiting && playback.snapSoundTime(reducedMotion: false) == nil)
-    for item in try f.snap.publicationConflicts() { _ = try f.snap.keepUserFile(item) }
+    try original.write(to: manifest)
     let retry = try f.snap.snap(projectId: other.projectId)
-    #expect(retry.status == .verified && retry.eventCount == 1 && retry.snapId != conflict.snapId)
-    #expect(try String(contentsOf: page) == "개발용 예시(MOCK) 외부 편집")
+    #expect(retry.status == .verified && retry.eventCount == 1 && retry.snapId != firstSnap.snapId)
 }
 
 @Test func powerTracksTodoWithoutInventingToolExecutionAndBackfillsOldLedger() throws {

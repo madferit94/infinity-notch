@@ -306,14 +306,17 @@ public final class SnapCoordinator {
                 let result = try publishAndVerify(snapId: pending, policy: policy)
                 if result.status != .verified { return result }
             } else if !ranges.isEmpty {
+                // 다른 프로젝트의 편집 결정은 그대로 둔다. 공용 파일도 충돌 주체를 바꾸지 않는다.
+                if try publicationConflicts().contains(where: { $0.snap == pending }) { continue }
                 let status: SnapStatus?
                 do { status = try publishAndVerify(snapId: pending, policy: policy).status }
                 catch let crash as SimulatedCrash { throw crash }
                 catch ContextError.denied {
-                    // 권한 보류만 건너뛴다. 미해결 편집이 함께 있으면 사용자 선택을 기다린다.
+                    // 공개 도중 중단된 공용 파일도 재대조한다.
                     if try reconcileHeldSharedPages(pending) { continue }
                     status = .needsAttention
                 } catch { status = nil }
+                if status == .needsAttention, try publicationConflicts().contains(where: { $0.snap == pending }) { continue }
                 if status != .verified {
                     // 다른 프로젝트의 터미널과 노치에 보류 중인 프로젝트의 경로를 전달하지 않는다.
                     let unscoped = policy == nil && publicationPolicyReader == nil
@@ -515,6 +518,7 @@ public final class SnapCoordinator {
                             INSERT INTO publications(path, pending_snap, pending_sha, state) VALUES (?,?,?,'pending')
                             ON CONFLICT(path) DO UPDATE SET pending_snap = excluded.pending_snap, pending_sha = excluded.pending_sha, state = 'pending'
                             WHERE publications.state != 'local_only'
+                              AND NOT (publications.state='conflict' AND publications.path IN ('wiki/index.md','wiki/log.md'))
                             """, [.text(t), .text(snapId), .text(f.sha)])
                     }
                 }
@@ -627,6 +631,8 @@ public final class SnapCoordinator {
                     """, [.text(target), .text(snapId), .text(f.sha)])
             }
             guard let pub = try store.db.query("SELECT * FROM publications WHERE path = ?", [.text(target)]).first else { continue }
+            // 편집 중인 공용 문서는 예약·파일을 모두 유지한다. 해결할 때 최신 원장으로 다시 만든다.
+            if (target == "wiki/index.md" || target == "wiki/log.md"), pub.str("state") == "conflict" { continue }
             let mine = pub.str("pending_snap") == snapId
             var refreshed: Data?
             if let page = target == "wiki/index.md" ? current.index : target == "wiki/log.md" ? current.log : nil {
@@ -712,6 +718,11 @@ public final class SnapCoordinator {
             guard let t = f.target else { continue }
             let pub = try store.db.query("SELECT state, published_sha, published_snap, pending_snap FROM publications WHERE path = ?", [.text(t)]).first
             if pub?.str("state") == "local_only" { generationOnly.append(t); continue }
+            if (t == "wiki/index.md" || t == "wiki/log.md"), pub?.str("state") == "conflict",
+               let owner = pub?.str("pending_snap") ?? pub?.str("published_snap"), owner != snapId {
+                generationOnly.append(t)
+                continue
+            }
             if let sha = wanted[t] {
                 // 공용 문서: 지금의 원장으로 만든 내용과 같아야 한다. 뒤에 온 다른 세대가 대기 중이거나
                 // 같은 내용을 이미 기록했을 수 있으므로 기록의 소유자는 따지지 않는다.
