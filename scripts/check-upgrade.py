@@ -152,7 +152,7 @@ def main():
     # 이전 모드에서 대기 중이던 본문을 임의로 고쳐 원본과 다른 출처를 만들면 안 된다.
     text_mode("scanned")
     marker = "MOCK-must-wait"
-    send(marker)
+    send("[결정 gated] " + marker + " 이유: 전환 경계 확인")
 
     def copies_in(folder):
         return sum(marker.encode() in f.read_bytes() for f in folder.rglob("*") if f.is_file())
@@ -163,7 +163,8 @@ def main():
     print("전환 전 대기 파일 1건, 원장 신규 0건")
     text_mode("metadata_only")
     with running(new, "deferred"):
-        tool(new, "snap", "--wait", "30", expected=1)
+        reply = tool(new, "snap", "--wait", "30", expected=1)
+        assert marker not in reply and "보류" in reply and "기록 지우기" in reply
     with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone() == (3,)
         assert db.execute("SELECT last_snapped_seq FROM sessions").fetchall() == [(3,)]
@@ -173,8 +174,8 @@ def main():
     # 보존 위치와 공개 범위를 분리해 확인한다. 권한 복원 뒤 출처는 한 번만 저장되어야 한다.
     pending = copies_in(support / "spool")
     print("전환 후 대기 파일", pending, "원장 본문", ledger)
-    assert pending + ledger == 1
-    for folder in ("wiki", "handoffs", "snapshots"):
+    assert (pending, ledger) == (0, 1)
+    for folder in ("wiki", "handoffs", "snapshots", "raw", ".inotch"):
         assert copies_in(brain / folder) == 0, folder
     search = tool(new, "context", "search", "--expect-project", project_id, "--text", marker)
     assert marker not in search and json.loads(search)["entries"] == []
@@ -193,7 +194,18 @@ def main():
     text_mode("scanned")
     with running(new, "restored"):
         assert "위키 저장 완료" in tool(new, "snap", "--wait", "30")
-    assert check(4)[:3] == third
+    published = check(4)
+    assert published[:3] == third
+    # 음성 대조만으로는 빈 검색기가 통과한다. 같은 표식이 복원 후에는 실제로 검색되어야 한다.
+    restored = tool(new, "context", "search", "--expect-project", project_id, "--text", marker)
+    assert len(json.loads(restored)["entries"]) == 1 and marker in restored
+    restored_mcp = tool(new, "mcp", payload="".join(json.dumps(frame) + "\n" for frame in frames))
+    search_reply, = [row for row in map(json.loads, restored_mcp.splitlines()) if row["id"] == 2]
+    assert search_reply["result"]["isError"] is False and marker in search_reply["result"]["content"][0]["text"]
+    with running(new, "restored-again"):
+        assert tool(new, "snap", "--wait", "30") == "새로운 내용 없음"
+    assert check(4) == published and copies_in(brain / "raw") == 1
+    print("권한 복원 후 같은 결정이 터미널·MCP에서 검색되고 재시작 뒤 추가 저장 0건")
     assert "MOCK SQLite" in page.read_text() and "MOCK-must-wait" in page.read_text()
     print("메타데이터 전환 후 새 문서의 과거 본문 0건, 미저장 본문 보류, 다시 허용한 뒤 한 번만 저장")
 

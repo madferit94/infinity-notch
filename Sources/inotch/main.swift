@@ -237,8 +237,8 @@ case "connect":
             }
             if flags.contains("--metadata-only"), existing.textMode == .scanned {
                 print("  저장 범위를 메타데이터만으로 좁힙니다(이제부터 요청·응답 문장을 저장하지 않음, 이미 저장된 기록은 그대로).")
-                print("  이미 받았지만 아직 스냅하지 않은 요청·응답은 지워지지 않고 이 Mac의 원장에만 남습니다(위키·인계·검색에는 나오지 않음).")
-                print("  그 기록이 있으면 이 프로젝트의 스냅은 보류됩니다. 앱 설정에서 본문 저장을 다시 켜면 한 번 저장되고, 남기지 않으려면 inotch erase 를 쓰세요.")
+                print("  전환 전 받은 미저장 요청·응답·명령은 이 Mac의 대기 폴더나 원장에 남습니다. 위키·인계·검색에는 나오지 않습니다.")
+                print("  그 기록을 포함한 스냅은 보류됩니다. 허용한 다른 세션은 따로 저장할 수 있습니다. 다시 허용한 뒤 스냅하면 한 번만 저장됩니다. inotch erase는 프로젝트 기록 전체를 지웁니다.")
             }
         } else {
             guard flags.contains("--text") || flags.contains("--metadata-only") else {
