@@ -6,7 +6,7 @@ public struct SimulatedCrash: Error {}
 public enum FaultPoint: String, Sendable {
     case prepareMidWrite, afterPrepareBeforeCommit, afterCommitBeforePublish,
          betweenPublishFiles, afterPublishRenameBeforeRecord, beforeVerified, afterEditArchive,
-         afterEraseCommit
+         afterEraseCommit, afterErasePageRecord
 }
 
 public struct SnapHooks {
@@ -167,7 +167,10 @@ public final class SnapCoordinator {
                 let id = r.str("snap_id")!
                 do { _ = try publishAndVerify(snapId: id) }
                 catch let crash as SimulatedCrash { throw crash }
-                catch ContextError.denied { recoveryNotes.append(Self.publicationDenied) }
+                catch ContextError.denied {
+                    _ = try reconcileHeldSharedPages(id)
+                    recoveryNotes.append(Self.publicationDenied)
+                }
                 catch { recoveryNotes.append(try setAside(id, after: error)) }
             }
         }
@@ -258,9 +261,9 @@ public final class SnapCoordinator {
                 do { status = try publishAndVerify(snapId: pending, policy: policy).status }
                 catch let crash as SimulatedCrash { throw crash }
                 catch ContextError.denied {
-                    // 그 프로젝트의 권한이 줄어 공개가 보류된 세대다. 보류는 그대로 두고 이 프로젝트는 저장한다.
-                    // 새 색인·로그에는 그 세대를 넣지 않으며, 그 세대는 공개될 때 원장에서 공용 문서를 다시 만든다.
-                    continue
+                    // 권한 보류만 건너뛴다. 미해결 편집이 함께 있으면 사용자 선택을 기다린다.
+                    if try reconcileHeldSharedPages(pending) { continue }
+                    status = .needsAttention
                 } catch { status = nil }
                 if status != .verified {
                     // 다른 프로젝트의 터미널과 노치에 보류 중인 프로젝트의 경로를 전달하지 않는다.
@@ -503,8 +506,59 @@ public final class SnapCoordinator {
         return (genDir, manifest, access, root)
     }
 
+    private static func republicationSlot(_ snap: String, _ sha: String, previous: String?) -> String {
+        snap + "+" + String(Hashing.sha256Hex(sha + "|" + (previous ?? "")).prefix(12))
+    }
+
+    /// 파일 교체 직후 중단되고 권한이 철회된 경우 실제 바이트가 그 세대의 공용 문서와
+    /// 일치할 때만 교체 기록을 맞춘다. 어떤 파일도 쓰지 않고, 세대 자체는 계속 보류한다.
+    func reconcileHeldSharedPages(_ snap: String) throws -> Bool {
+        var shared: (index: Data, log: Data)?
+        var clear = true
+        for row in try store.db.query("SELECT * FROM publications WHERE path IN ('wiki/index.md','wiki/log.md')") {
+            guard let path = row.str("path"), row.str("state") != "local_only" else { continue }
+            if row.str("state") == "conflict" {
+                clear = false
+                continue
+            }
+            guard let bytes = try? Data(contentsOf: brain.appendingPathComponent(path)),
+                  String(decoding: bytes.prefix(256), as: UTF8.self).contains("inotch_generation: \(snap)\n") else { continue }
+            let sha = Hashing.sha256Hex(bytes)
+            guard sha != row.str("published_sha") else { continue }
+            if shared == nil { shared = try sharedPages(generation: snap) }
+            guard let pages = shared, bytes == (path == "wiki/log.md" ? pages.log : pages.index) else { continue }
+            // 도중에 편집한 원본이 교체 위치에 남았다면 그 사실까지 기록하고 다음 공개를 차단한다.
+            let slots = row.str("pending_snap") == snap ? [snap, snap + "+" + String(sha.prefix(12))]
+                : [Self.republicationSlot(snap, sha, previous: row.str("published_sha"))]
+            let displaced = slots.map {
+                brain.appendingPathComponent(".inotch/displaced/\($0)/\(path)")
+            }.first { url in
+                guard let old = Publisher.sha(url) else { return false }
+                return old != row.str("published_sha")
+            }
+            if let displaced {
+                clear = false
+                try store.db.run("""
+                    UPDATE publications SET state='conflict', published_sha=?, published_snap=?, pending_snap=NULL,
+                        pending_sha=NULL, detail=? WHERE path=?
+                    """, [.text(sha), .text(snap), .text("external_edit_preserved:" + displaced.path), .text(path)])
+            } else {
+                try store.db.run("UPDATE publications SET published_sha=?, published_snap=? WHERE path=?",
+                                 [.text(sha), .text(snap), .text(path)])
+            }
+        }
+        return clear
+    }
+
     func publishAndVerify(snapId: String, policy: Policy? = nil, shared: (index: Data, log: Data)? = nil) throws -> SnapResult {
         let (genDir, manifest, access, root) = try authorizedGeneration(snapId, policy: policy)
+        // 복구한 세대는 공용 문서를 다시 만들더라도 원본 전체가 온전해야 한다.
+        // 첫 공개는 방금 준비한 파일을 사용한다. 대체되는 공용 사본도 별도로 대조한다.
+        for file in manifest.files where shared == nil || file.target == "wiki/log.md" || file.target == "wiki/index.md" {
+            guard Publisher.sha(genDir.appendingPathComponent(file.gen)) == file.sha else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
         try finishEditRepairs(manifest: manifest, generation: genDir)
         let publisher = Publisher(brain: brain)
         var conflicts: [String] = []
@@ -515,8 +569,15 @@ public final class SnapCoordinator {
         let current = try shared ?? sharedPages(generation: snapId)
         var wanted: [String: String] = [:]
         for f in manifest.files {
-            guard let target = f.target,
-                  let pub = try store.db.query("SELECT * FROM publications WHERE path = ?", [.text(target)]).first else { continue }
+            guard let target = f.target else { continue }
+            if target == "wiki/index.md" || target == "wiki/log.md" {
+                // 아직 한 번도 공개하지 않은 두 세대 중 마지막 예약자가 지워지면 경로의 행도 사라진다.
+                // 행만 복원한다. 디스크에 사용자가 만든 파일이 있으면 통상적인 충돌 처리를 거친다.
+                try store.db.run("""
+                    INSERT OR IGNORE INTO publications(path,pending_snap,pending_sha,state) VALUES (?,?,?,'pending')
+                    """, [.text(target), .text(snapId), .text(f.sha)])
+            }
+            guard let pub = try store.db.query("SELECT * FROM publications WHERE path = ?", [.text(target)]).first else { continue }
             let mine = pub.str("pending_snap") == snapId
             var refreshed: Data?
             if let page = target == "wiki/index.md" ? current.index : target == "wiki/log.md" ? current.log : nil {
@@ -544,6 +605,11 @@ public final class SnapCoordinator {
             } else {
                 data = try Data(contentsOf: genDir.appendingPathComponent(f.gen))
                 guard Hashing.sha256Hex(data) == f.sha else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            // 같은 스냅의 색인이 같아도 사이에 다른 세대가 공개됐다면 보존할 이전 파일은 다르다.
+            // 복구 중 같은 이름을 재사용해 첫 보존본과 부딪히지 않도록 이전 공개 해시도 구분한다.
+            if !mine, let sha = wanted[target] {
+                staging = Self.republicationSlot(snapId, sha, previous: pub.str("published_sha"))
             }
             // A prior crash may have happened after rename but before recording: target == pending → done.
             let outcome = try publisher.publish(rel: target, data: data, expected: pub.str("published_sha"), snapId: staging) { [self] url in
@@ -577,7 +643,10 @@ public final class SnapCoordinator {
                     try store.db.run("UPDATE publications SET published_sha = ?, published_snap = ?, state = 'conflict', detail = ?, pending_snap = NULL WHERE path = ?",
                                      [.opt(nowSha), .text(snapId), .text(detail), .text(target)])
                 } else {
-                    try store.db.run("UPDATE publications SET state = 'conflict', detail = ? WHERE path = ?", [.text(detail), .text(target)])
+                    // 이전에 공개한 쪽과 지금 복구 중인 쪽은 다를 수 있다. 사용자의 선택은 이 세대를 마쳐야 한다.
+                    try store.db.run("""
+                        UPDATE publications SET state='conflict', detail=?, pending_snap=?, pending_sha=? WHERE path=?
+                        """, [.text(detail), .text(snapId), .text(Hashing.sha256Hex(data)), .text(target)])
                 }
                 conflicts.append("\(target): \(detail)")
             }
@@ -592,13 +661,14 @@ public final class SnapCoordinator {
         var allGood = conflicts.isEmpty
         for f in manifest.files {
             guard let t = f.target else { continue }
-            let pub = try store.db.query("SELECT state, published_snap, pending_snap FROM publications WHERE path = ?", [.text(t)]).first
+            let pub = try store.db.query("SELECT state, published_sha, published_snap, pending_snap FROM publications WHERE path = ?", [.text(t)]).first
             if pub?.str("state") == "local_only" { generationOnly.append(t); continue }
             if let sha = wanted[t] {
                 // 공용 문서: 지금의 원장으로 만든 내용과 같아야 한다. 뒤에 온 다른 세대가 대기 중이거나
                 // 같은 내용을 이미 기록했을 수 있으므로 기록의 소유자는 따지지 않는다.
                 let held = pub?.str("state") == "pending" && pub?.str("pending_snap") != nil && pub?.str("pending_snap") != snapId
-                if (pub?.str("state") != "done" && !held) || Publisher.sha(brain.appendingPathComponent(t)) != sha {
+                if (pub?.str("state") != "done" && !held) || pub?.str("published_sha") != sha ||
+                    Publisher.sha(brain.appendingPathComponent(t)) != sha {
                     allGood = false; conflicts.append("\(t): verify_mismatch")
                 }
                 continue

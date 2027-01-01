@@ -28,7 +28,8 @@ public extension SnapCoordinator {
             _ = try authorizedGeneration(conflict.snap)
             try retainDisplaced(conflict)
             try store.db.run("""
-                UPDATE publications SET state='local_only',detail='user_kept_fixed_path',pending_snap=NULL,pending_sha=NULL
+                UPDATE publications SET state='local_only',detail='user_kept_fixed_path',published_sha=NULL,
+                    published_snap=NULL,pending_snap=NULL,pending_sha=NULL
                 WHERE path=? AND state='conflict'
                 """, [.text(conflict.path)])
             return try publishAndVerify(snapId: conflict.snap)

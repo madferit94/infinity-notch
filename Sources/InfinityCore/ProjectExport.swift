@@ -31,7 +31,7 @@ public enum ProjectExport {
     public static func export(store: Store, brain: URL, projectId: String, to parent: URL, now: Date = Date()) throws -> Result {
         guard let project = try store.project(projectId) else { throw ExportError.unknownProject }
         let snaps = try store.locked {
-            try store.db.query("SELECT snap_id, gen_dir FROM snapshots WHERE project_id=? ORDER BY created_at", [.text(projectId)])
+            try store.db.query("SELECT snap_id, gen_dir, manifest_sha FROM snapshots WHERE project_id=? ORDER BY created_at", [.text(projectId)])
         }
         guard let slug = project.slug, !snaps.isEmpty else { throw ExportError.nothingToExport }
         let fm = FileManager.default
@@ -66,14 +66,26 @@ public enum ProjectExport {
         where name.hasPrefix(slug + ".edited-") { add("wiki/projects/" + name, required: false) }
         addTree("handoffs/\(slug)")
         var containsMock = false
+        let reader = SnapCoordinator(store: store, brain: brain)
+        var expected: [String: String] = [:]
         for snap in snaps {
-            guard let gen = snap.str("gen_dir") else { continue }
+            guard let gen = snap.str("gen_dir"), CommonEvent.safeIdentifier(gen) else { throw CocoaError(.fileReadCorruptFile) }
             let genRel = "snapshots/" + gen
-            guard regular(genRel + "/manifest.json") else { skipped.append(genRel); continue }
-            addTree(genRel)
-            if let data = try? Data(contentsOf: brain.appendingPathComponent(genRel + "/manifest.json")),
-               let manifest = try? JSONDecoder().decode(Manifest.self, from: data) {
-                for file in manifest.files { if let target = file.target, target.hasPrefix("raw/") { add(target) } }
+            let meta = genRel + "/manifest.json"
+            guard regular(meta) else { skipped.append(genRel); continue }
+            let manifest = try reader.verifiedManifest(at: brain.appendingPathComponent(meta), row: snap, project: projectId)
+            relatives.append(meta)
+            expected[meta] = snap.str("manifest_sha")
+            // 다른 프로젝트의 이름이 포함된 이전 형식도 검증한 원본 그대로 내보낸다.
+            for file in manifest.files {
+                let rel = genRel + "/" + file.gen
+                guard SnapCoordinator.safeRelative(rel), regular(rel),
+                      Publisher.sha(brain.appendingPathComponent(rel)) == file.sha else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                relatives.append(rel)
+                expected[rel] = file.sha
+                if let target = file.target, target.hasPrefix("raw/"), SnapCoordinator.safeRelative(target) { add(target) }
             }
         }
         containsMock = try store.locked {
@@ -87,6 +99,7 @@ public enum ProjectExport {
         var total = 0
         for rel in relatives {
             let data = try Data(contentsOf: brain.appendingPathComponent(rel))
+            if let sha = expected[rel], Hashing.sha256Hex(data) != sha { throw CocoaError(.fileReadCorruptFile) }
             let target = folder.appendingPathComponent(rel)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try AtomicFile.write(data, to: target, permissions: 0o600)

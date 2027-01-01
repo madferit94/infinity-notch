@@ -20,6 +20,8 @@ public struct ErasePlan: Equatable, Sendable {
     public var notesWritten = false
     /// Past snapshot generations of other projects whose copy of the index names this project. Not rewritten.
     public var mentionedIn = 0
+    /// 다른 프로젝트의 충돌 사본, 손으로 보존한 편집 등 앱이 임의로 지우지 않는 기록.
+    public var preservedMentions = 0
 
     public var isEmpty: Bool { sessions == 0 && events == 0 && snapshots == 0 && paths.isEmpty }
 }
@@ -32,10 +34,9 @@ public struct EraseResult: Equatable, Sendable {
     public var keptAt: URL?
     /// Paths that could not be moved out or rewritten.
     public var leftovers: [String] = []
-    /// index.md / log.md that the user took over earlier ("keep my file"). Left exactly as they are.
+    /// 직접 관리하거나 마지막 공개 뒤에 사용자가 편집한 공용 문서. 제자리에 보존한다.
     public var pagesLeftToUser: [String] = []
-    /// index.md / log.md had been edited by hand. The page was replaced, and the edited text waits at these
-    /// Brain-relative paths for seven days, like any page a snap replaces.
+    /// 파일 교체 순간에 저장된 외부 편집은 임시 사본 정리 대상에서 제외한다.
     public var editsKept: [String] = []
     /// Finished at a later start, after an interruption: the counts come from the ledger's note of the erase.
     public var resumed = false
@@ -69,6 +70,9 @@ public extension ErasePlan {
         if mentionedIn > 0 {
             out.append("다른 프로젝트의 지난 스냅 \(mentionedIn)개에 들어 있는 색인 사본에는 이 프로젝트의 이름과 경로가 남습니다(내용은 남지 않습니다).")
         }
+        if preservedMentions > 0 {
+            out.append("다른 프로젝트의 편집·충돌 보존 사본 \(preservedMentions)개에 이 이름이나 경로가 남습니다. 원본 보호를 위해 함께 지우지 않습니다.")
+        }
         return out
     }
 }
@@ -82,9 +86,10 @@ public extension EraseResult {
                 + " 휴지통에 있습니다(\(movedTo.lastPathComponent.precomposedStringWithCanonicalMapping))"
         }
         if let keptAt { s += " · 파일을 휴지통으로 옮기지 못해 \(keptAt.path.precomposedStringWithCanonicalMapping) 에 두었습니다. 직접 지우세요" }
+        if plan.preservedMentions > 0 { s += " · 다른 프로젝트의 보존 사본 \(plan.preservedMentions)개에 이름이나 경로가 남습니다" }
         if !leftovers.isEmpty { s += " · 옮기거나 고치지 못한 항목 \(leftovers.count)개: " + leftovers.joined(separator: ", ") }
-        if !pagesLeftToUser.isEmpty { s += " · 직접 관리하는 \(pagesLeftToUser.joined(separator: ", "))는 고치지 않았습니다" }
-        if !editsKept.isEmpty { s += " · 손으로 고친 색인·로그의 이전 내용은 7일 동안 \(editsKept.joined(separator: ", ")) 에 둡니다" }
+        if !pagesLeftToUser.isEmpty { s += " · 직접 편집한 \(pagesLeftToUser.joined(separator: ", "))는 고치지 않았습니다. 지운 프로젝트의 이름이나 경로가 남을 수 있습니다" }
+        if !editsKept.isEmpty { s += " · 교체 중 들어온 편집본은 이름·경로를 포함할 수 있어 직접 확인하세요. 보존 위치 \(editsKept.joined(separator: ", "))" }
         return s
     }
 }
@@ -116,8 +121,7 @@ public extension SnapCoordinator {
     func erase(projectId: String) throws -> EraseResult {
         lock.lock(); defer { lock.unlock() }
         return try store.locked {
-            // The index and the log have one pending publication each. A generation of another project that is
-            // still waiting was rendered before this erase and would publish the old list afterwards.
+            // 권한 보류는 유지하되 편집 충돌을 다른 프로젝트의 삭제로 덮지 않는다.
             for row in try store.db.query("""
                 SELECT n.snap_id, p.root_path FROM snapshots n JOIN projects p ON p.project_id=n.project_id
                 WHERE n.status IN ('committed','needs_attention') AND n.project_id != ? ORDER BY n.rowid
@@ -126,9 +130,8 @@ public extension SnapCoordinator {
                 let status: SnapStatus?
                 do { status = try publishAndVerify(snapId: pending).status }
                 catch ContextError.denied {
-                    // 권한 때문에 보류된 세대는 공용 문서에 들어가지 않으며 공개될 때 스스로 다시 추가한다.
-                    // 이 프로젝트의 삭제를 그 권한이 돌아올 때까지 묶어 두지 않는다.
-                    continue
+                    if try reconcileHeldSharedPages(pending) { continue }
+                    status = .needsAttention
                 } catch { status = nil }
                 if status != .verified {
                     throw EraseError.waiting(publicationPolicyReader == nil ? root : nil)
@@ -265,6 +268,45 @@ extension SnapCoordinator {
                 }
             }
         }
+        if let slug = project.slug {
+            // A를 지울 때 B가 바꿔 놓은 이전 공용 페이지도 A를 가리킬 수 있다.
+            // 사용자가 보관한 편집과 충돌 사본은 이동하지 않는다. 원장이 만드는 문장만으로
+            // 구성된 공용 사본인지 대조하고 삭제 일지에 실제 파일 경로만 추가한다.
+            let owned = Set(candidates)
+            let protected = Set(try publicationConflicts().map(\.snap))
+            let ids = Set(try store.db.query("SELECT snap_id FROM snapshots").compactMap { $0.str("snap_id") })
+            let generations = ids.union(try store.db.query("SELECT erase_id FROM erasures").compactMap { $0.str("erase_id") })
+            let pages = try sharedPages(generation: "audit")
+            for (rel, body, token) in [("wiki/index.md", pages.index, "](projects/\(slug).md)"),
+                                      ("wiki/log.md", pages.log, "snap | \(slug) |")] {
+                let reference = String(decoding: body, as: UTF8.self).components(separatedBy: "\n")
+                let rows = Set(reference.dropFirst(5))
+                for (parent, names) in aside {
+                    for name in names {
+                        let base = parent + "/" + name
+                        let path = base + "/" + rel
+                        guard !owned.contains(base), Self.safeRelative(path) else { continue }
+                        let url = brain.appendingPathComponent(path)
+                        guard url.resolvingSymlinksInPath().path == url.path,
+                              let text = try? String(contentsOf: url, encoding: .utf8),
+                              text.contains(token) else { continue }
+                        let owner = String(name.prefix { $0 != "+" })
+                        let lines = text.components(separatedBy: "\n")
+                        let suffix = name.dropFirst(owner.count)
+                        guard parent == ".inotch/displaced", ids.contains(owner), !protected.contains(owner),
+                              suffix.isEmpty || (suffix.first == "+" && suffix.count == 13 && suffix.dropFirst().allSatisfy(\.isHexDigit)),
+                              lines.count >= 5, lines.prefix(3).elementsEqual(reference.prefix(3)),
+                              lines[3].hasPrefix("inotch_generation: "), lines[4] == "---",
+                              generations.contains(String(lines[3].dropFirst("inotch_generation: ".count))),
+                              lines.dropFirst(5).allSatisfy(rows.contains) else {
+                            plan.preservedMentions += 1
+                            continue
+                        }
+                        candidates.append(path)
+                    }
+                }
+            }
+        }
         for row in try store.db.query("""
             SELECT r.snap_id, s.agent_type, s.session_id FROM snapshot_ranges r JOIN snapshots n ON n.snap_id=r.snap_id
             JOIN sessions s ON s.session_key=r.session_key WHERE n.project_id=?
@@ -332,24 +374,42 @@ extension SnapCoordinator {
             guard let pub = try store.db.query("SELECT state, published_sha FROM publications WHERE path=?", [.text(rel)]).first else { continue }
             if pub.str("state") == "local_only" { result.pagesLeftToUser.append(rel); continue }
             let target = brain.appendingPathComponent(rel), sha = Hashing.sha256Hex(data)
-            // The erase was asked for by the user, and the old page names the project: replace whatever is there.
-            // The swap leaves the previous bytes under .inotch/displaced/<erase id>/.
-            // A page that cannot be replaced (an edit landing this instant, a folder that refuses writes) is reported,
-            // not thrown: startup must not fail over it, and the next snap of any project writes the page again
-            // from the ledger.
-            if Publisher.sha(target) != sha {
-                _ = try? Publisher(brain: brain).publish(rel: rel, data: data, expected: Publisher.sha(target), snapId: eraseId)
+            // 삭제 요청은 사람이 별도로 편집한 공용 파일까지 바꾸겠다는 뜻이 아니다.
+            // 다음 공개에서 사용자가 직접 보관 또는 유지를 선택하도록 소유권을 비운다.
+            let existing = Publisher.sha(target)
+            if existing != nil, existing != sha, existing != pub.str("published_sha") {
+                try store.db.run("""
+                    UPDATE publications SET published_sha=NULL, published_snap=NULL WHERE path=?
+                    """, [.text(rel)])
+                result.pagesLeftToUser.append(rel)
+                continue
+            }
+            if existing != sha {
+                _ = try? Publisher(brain: brain).publish(rel: rel, data: data, expected: existing, snapId: eraseId, beforeSwap: hooks.beforeSwap)
             }
             guard Publisher.sha(target) == sha else { result.leftovers.append(rel); continue }
+            // 원장의 이전 해시를 잃기 전에 보존본을 정리한다. 여기서 중단돼도 새 문서가 이미
+            // 자리 잡았으면 다시 교체하지 않는다. 교체 직전에 끼어든 편집은 기한 없이 보존한다.
+            let aside = ".inotch/displaced/\(eraseId)/\(rel)", displaced = brain.appendingPathComponent(aside)
+            let archive = ".inotch/kept-edits/\(eraseId)/\(rel)", kept = brain.appendingPathComponent(archive)
+            if let old = Publisher.sha(displaced) {
+                do {
+                    if old == pub.str("published_sha") || old == sha {
+                        try fm.removeItem(at: displaced)
+                    } else {
+                        try fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        guard renamex_np(displaced.path, kept.path, UInt32(RENAME_EXCL)) == 0 else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                    }
+                } catch { result.leftovers.append(aside) }
+            }
+            if fm.fileExists(atPath: kept.path) { result.editsKept.append(archive) }
             try store.db.run("""
                 UPDATE publications SET published_sha=?, published_snap=?, pending_snap=NULL, pending_sha=NULL, state='done', detail=NULL
                 WHERE path=?
                 """, [.text(sha), .text(eraseId), .text(rel)])
-            // Keep the displaced copy only if it is not a page this app wrote (then it is somebody's edit).
-            let aside = ".inotch/displaced/\(eraseId)/\(rel)", displaced = brain.appendingPathComponent(aside)
-            if let old = Publisher.sha(displaced) {
-                if old == pub.str("published_sha") || old == sha { try? fm.removeItem(at: displaced) } else { result.editsKept.append(aside) }
-            }
+            try hooks.fault?(.afterErasePageRecord)
         }
         rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)/wiki").path)
         rmdir(brain.appendingPathComponent(".inotch/displaced/\(eraseId)").path)
@@ -365,7 +425,7 @@ extension SnapCoordinator {
         // 이 색인·로그에 넣지 않는다. 그 세대는 공개될 때 원장에서 공용 문서를 다시 만들어 자신을 추가한다.
         var entries = try store.db.query("""
             SELECT s.created_at, s.snap_id, p.slug, s.counts_json FROM snapshots s JOIN projects p ON p.project_id = s.project_id
-            WHERE p.slug IS NOT NULL AND (s.status NOT IN ('committed','needs_attention') OR s.snap_id = ?)
+            WHERE p.slug IS NOT NULL AND (s.status = 'verified' OR s.snap_id = ?)
             """, [.text(generation)]).map { (ts: ISOTime.date($0.str("created_at")!) ?? .distantPast, slug: $0.str("slug")!, snapId: $0.str("snap_id")!,
                         hasMock: $0.str("counts_json")?.contains("\"mock\":true") ?? false) }
         let listed = Set(entries.map(\.slug))

@@ -3945,26 +3945,24 @@ private struct TwoProjects {
     #expect(try t.saveA().status == .verified)
 }
 
-@Test func eraseLeavesAUserManagedIndexAloneAndKeepsAnEditAside() throws {
+@Test func eraseLeavesEditedAndUserManagedIndexesInPlace() throws {
     let t = try TwoProjects(), f = t.f
     try f.store.insert(t.first("첫 요청", at: 10))
     #expect(try t.saveA().status == .verified)
     let index = f.brain.appendingPathComponent("wiki/index.md")
-    // (1) An index the user edited after the last publish: the erase replaces it and keeps the edit aside.
+    // (1) 공용 편집은 휴지통이나 7일 임시 보관함에 보내지 않고 제자리에 둔다.
     try Data("내가 고친 색인 mock-project".utf8).write(to: index)
     let first = try f.snap.erase(projectId: t.a)
-    #expect(first.leftovers.isEmpty && first.pagesLeftToUser.isEmpty)
-    #expect(try !t.text("wiki/index.md").contains("mock-project"))
-    let asideDirs = try FileManager.default.contentsOfDirectory(atPath: f.brain.appendingPathComponent(".inotch/displaced").path)
-    let aside = try #require(asideDirs.first { $0.hasPrefix("e_") })
-    #expect(try t.text(".inotch/displaced/\(aside)/wiki/index.md") == "내가 고친 색인 mock-project")
-    // The log was the app's own page: no copy of it is kept, and only the edited index is mentioned.
-    #expect(first.editsKept == [".inotch/displaced/\(aside)/wiki/index.md"])
-    #expect(first.summary.contains("손으로 고친 색인·로그의 이전 내용은 7일 동안 .inotch/displaced/\(aside)/wiki/index.md 에 둡니다"))
+    #expect(first.leftovers.isEmpty && first.pagesLeftToUser == ["wiki/index.md"])
+    #expect(try t.text("wiki/index.md") == "내가 고친 색인 mock-project")
+    #expect(first.editsKept.isEmpty && first.summary.contains("이름이나 경로가 남을 수 있습니다"))
+    #expect(try !t.text("wiki/log.md").contains("mock-project"))
 
     // (2) An index the user took over for good ("keep my file"): never rewritten, and said so.
     try f.store.insert(t.first("다시 첫 요청", at: 20))
-    #expect(try t.saveA().status == .verified)
+    #expect(try t.saveA().status == .needsAttention)
+    let preserved = try #require(f.snap.publicationConflicts().first)
+    #expect(try f.snap.archiveEditAndRepublish(preserved).status == .verified)
     try Data("내 색인".utf8).write(to: index)
     try f.store.insert(t.first("다음", at: 30))
     #expect(try t.saveA().status == .needsAttention)
