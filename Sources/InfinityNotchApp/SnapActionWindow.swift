@@ -90,8 +90,12 @@ final class SnapActionWindow {
            let time = sequence.snapSoundTime(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
             cancelScheduledSound = scheduleSnapSound?(max(time, seatingSound?.endsAt ?? time))
         }
-        let reveal = max(sequence.earliestActionRelease, sequence.finished ?? now)
-        scheduleClose(after: sequence.outcome == .verified ? max(1.0,reveal+1.95-now) : 1.05)
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if let start = sequence.dissolveStart(reduced: reduced) {
+            scheduleClose(after: max(1.0, start + StoneDissolve.duration + 0.80 - now))
+        } else {
+            scheduleClose(after: 1.05)
+        }
     }
     private func scheduleClose(after delay: TimeInterval) {
         closeWork?.cancel()
@@ -124,7 +128,12 @@ final class SnapActionWindow {
         seatingSound = nil
         cancelScheduledSound = nil
         closeWork?.cancel()
-        if !isRehearsal, content.sequence.outcome == .verified, let intervals = content.cadence?.intervals {
+        if !isRehearsal, content.sequence.outcome == .verified, let probe = content.cadence {
+            let intervals = probe.intervals
+            let gpu = probe.dissolveGPU.sorted()
+            if let peak = gpu.last {
+                print("dissolveGPU frames=\(gpu.count) medianMS=\(gpu[gpu.count / 2]) maxMS=\(peak)")
+            }
             let out = RuntimePaths().support.deletingLastPathComponent().appendingPathComponent("action-cadence.json")
             if let data = try? JSONEncoder().encode(intervals) { try? data.write(to: out, options: .withoutOverwriting) }
         }

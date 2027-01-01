@@ -53,11 +53,12 @@ struct VisualClock<Content: View>: View {
     @ReducedVisualMotion private var reduced
     let moving: Bool
     let fps: Double
+    var allowOpacityFade = false
     @ViewBuilder let content: (TimeInterval) -> Content
 
     var body: some View {
         if let sample { content(sample) }
-        else if moving && !reduced {
+        else if moving && (!reduced || allowOpacityFade) {
             TimelineView(.animation(minimumInterval: 1 / fps)) { _ in content(ProcessInfo.processInfo.systemUptime) }
         } else { content(ProcessInfo.processInfo.systemUptime) }
     }

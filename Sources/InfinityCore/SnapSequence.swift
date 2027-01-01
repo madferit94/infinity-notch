@@ -8,7 +8,36 @@ public enum GauntletPose: String, Sendable {
     case rest, receive, closing, hold, flick, release
 }
 
+/// 검증된 저장의 마지막 장면. 노치의 실제 스톤 상태에는 영향을 주지 않는다.
+public struct StoneDissolve: Sendable {
+    public struct Grain: Sendable {
+        public let x, y, size, alpha: Double
+    }
+    public static let duration = 0.56
+    public static let count = 12
+    public let progress: Double
+    public let grains: [Grain]
+    public var opacity: Double { 1 - progress * progress * (3 - 2 * progress) }
+
+    init(elapsed: Double, reduced: Bool) {
+        let p = min(1, max(0, elapsed / Self.duration))
+        progress = p
+        guard !reduced, p > 0, p < 1 else { grains = []; return }
+        // 같은 시각에는 같은 조각을 그린다. 작은 조각부터 떠오르며 옆으로 흩어진다.
+        grains = (0..<Self.count).map { i in
+            let angle = Double(i) * 2.39996
+            let speed = 0.65 + Double(i % 5) * 0.14
+            let radius = 0.10 + p * speed * 0.48
+            let x = cos(angle) * radius + p * p * 0.38
+            let y = sin(angle) * radius + p * speed * 0.97
+            return Grain(x: x, y: y, size: (0.026 + 0.009 * Double(i % 3)) * (1 - 0.6 * p),
+                         alpha: min(1, p * 5) * (1 - p * p))
+        }
+    }
+}
+
 public struct SnapFrame: Sendable {
+    public internal(set) var dissolve: StoneDissolve? = nil
     public let phase: SnapPhase
     public let progress: Double
     public internal(set) var energyProgress: Double? = nil
@@ -89,13 +118,23 @@ public struct SnapSequence: Sendable {
         finished = max(started, time); outcome = .failed
     }
 
+    /// 손이 돌아오고 완료 문구를 먼저 보여 준다. 미리보기에는 검증 결과가 없다.
+    public func dissolveStart(reduced: Bool) -> TimeInterval? {
+        guard !rehearsal, let release = snapSoundTime(reducedMotion: reduced) else { return nil }
+        return release + (reduced ? 0 : 0.60 * Self.actionPace) + 0.20
+    }
+
     /// Give the out-of-panel gesture more screen time. Map the receipt onto the
     /// same clock so a slow write can hold indefinitely and a failure interrupts immediately.
     public func actionFrame(at time: TimeInterval, reduced: Bool) -> SnapFrame {
         let pace = Self.actionPace
         var playback = self
         playback.finished = finished.map { started + ($0-started)/pace }
-        return playback.frame(at: started+(time-started)/pace, reduced: reduced)
+        var frame = playback.frame(at: started+(time-started)/pace, reduced: reduced)
+        if frame.phase == .complete, let start = dissolveStart(reduced: reduced), time >= start {
+            frame.dissolve = StoneDissolve(elapsed: time - start, reduced: reduced)
+        }
+        return frame
     }
 
     public func frame(at time: TimeInterval, reduced: Bool) -> SnapFrame {

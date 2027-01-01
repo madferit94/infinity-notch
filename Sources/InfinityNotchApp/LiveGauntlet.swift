@@ -10,6 +10,7 @@ final class GauntletViewport: MTKView, MTKViewDelegate {
     private let renderer: SCNRenderer
     private let queue: MTLCommandQueue?
     var cadence: RenderCadence?
+    var dissolveProgress: Double?
     init() {
         let gpu = MTLCreateSystemDefaultDevice()
         queue = gpu?.makeCommandQueue()
@@ -52,9 +53,14 @@ final class GauntletViewport: MTKView, MTKViewDelegate {
             blit.endEncoding()
             pixels = buffer
         }
-        if let probe = cadence { command.addCompletedHandler { buffer in
-            if buffer.status == .completed { probe.record() }
-        } }
+        if let probe = cadence {
+            let progress = dissolveProgress
+            command.addCompletedHandler { buffer in
+                if buffer.status == .completed {
+                    probe.record(progress: progress, gpuMS: (buffer.gpuEndTime - buffer.gpuStartTime) * 1000)
+                }
+            }
+        }
         command.present(drawable)
         command.commit()
         guard let pixels else { return nil }
@@ -74,6 +80,7 @@ struct NativeGauntlet: NSViewRepresentable {
     func makeNSView(context: Context) -> GauntletViewport { GauntletViewport() }
     func updateNSView(_ view: GauntletViewport, context: Context) {
         view.cadence = cadence
+        view.dissolveProgress = sample.frame?.dissolve?.progress
         view.handScene?.update(sample)
         view.needsDisplay = true
     }
@@ -94,7 +101,8 @@ struct LiveGauntlet: View {
     var body: some View {
         if GauntletScene.available && diagnosticClock == nil {
             let loose = states.values.contains { $0 == .active || $0 == .collecting }
-            VisualClock(moving: sequence != nil || loose, fps: sequence == nil ? 12 : 30) { time in
+            VisualClock(moving: sequence != nil || loose, fps: sequence == nil ? 12 : 30,
+                        allowOpacityFade: outside && sequence?.outcome == .verified) { time in
                 let frame = outside ? sequence?.actionFrame(at: time, reduced: reduced) : sequence?.frame(at: time, reduced: reduced)
                 VStack(spacing: 0) {
                     NativeGauntlet(sample: HandSample(frame: frame, participants: sequence?.participants ?? [],
@@ -144,11 +152,18 @@ struct SnapSizeControl: View {
 final class RenderCadence {
     private let lock = NSLock()
     private var times: [TimeInterval] = []
-    func record() {
+    private var gpu: [Double] = []
+    func record(progress: Double?, gpuMS: Double) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         defer { lock.unlock() }
         times.append(now)
+        if let progress, progress > 0, progress < 1, gpuMS > 0 { gpu.append(gpuMS) }
+    }
+    var dissolveGPU: [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return gpu
     }
     var intervals: [Double] {
         lock.lock()

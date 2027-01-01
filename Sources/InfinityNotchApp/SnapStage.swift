@@ -18,7 +18,10 @@ extension SnapPhase {
 }
 
 extension SnapFrame {
-    var displayTitle: String { energyProgress == nil ? phase.title : "여섯 스톤 연결" }
+    var displayTitle: String {
+        if dissolve?.progress == 1 { return "위키에 저장됨" }
+        return energyProgress == nil ? phase.title : "여섯 스톤 연결"
+    }
 }
 
 struct SnapStage: View {
@@ -31,7 +34,8 @@ struct SnapStage: View {
     var rehearsal = false
 
     var body: some View {
-        VisualClock(moving: sequence != nil || states.values.contains(where: \.moves), fps: sequence == nil ? 12 : 30) { time in
+        VisualClock(moving: sequence != nil || states.values.contains(where: \.moves), fps: sequence == nil ? 12 : 30,
+                        allowOpacityFade: outside && sequence?.outcome == .verified) { time in
             let frame = outside ? sequence?.actionFrame(at: time, reduced: reduced) : sequence?.frame(at: time, reduced: reduced)
             GeometryReader { geometry in
                 stage(size: geometry.size, time: time, frame: frame)
@@ -129,20 +133,33 @@ struct SnapStage: View {
             let inset = min(width*0.42, side*0.34 + 24 + CGFloat(index%3)*6)
             let home = CGPoint(x: center.x+sign*inset, y: center.y+CGFloat(index%3-1)*min(36,side*0.28))
             let settle = max(0, min(1, (travel-0.84)/0.16))
-            if settle > 0 {
+            let visible = settle * (frame?.dissolve?.opacity ?? 1)
+            if visible > 0 {
                 if let gem = art?.gems[stone] {
                     Image(decorative: gem, scale: 1).resizable().interpolation(.high)
                         .frame(width: bounds.width*side, height: bounds.height*side)
-                        .opacity(settle).position(target)
+                        .opacity(visible).position(target)
                     Ellipse()
                         .fill(RadialGradient(colors: [stone.tint.opacity(0.16), stone.tint.opacity(0.07), .clear],
                                              center: .center, startRadius: 0, endRadius: bounds.width*side*0.90))
                         .frame(width: bounds.width*side*1.9, height: bounds.height*side*1.8)
-                        .blendMode(.screen).opacity(settle).position(target)
+                        .blendMode(.screen).opacity(visible).position(target)
                 } else {
                     Image(systemName: "diamond.fill").resizable().scaledToFit().foregroundStyle(stone.tint)
-                        .frame(width: bounds.width*side, height: bounds.height*side).opacity(settle).position(target)
+                        .frame(width: bounds.width*side, height: bounds.height*side).opacity(visible).position(target)
                 }
+            }
+            if settle == 1, let dust = frame?.dissolve, !dust.grains.isEmpty {
+                Canvas { context, _ in
+                    let scale = side / 7
+                    for (i, grain) in dust.grains.enumerated() {
+                        let r = grain.size * scale
+                        let rect = CGRect(x: target.x + grain.x * scale - r, y: target.y - grain.y * scale - r,
+                                          width: 2*r, height: 2*r)
+                        let tint: Color = i % 4 == 0 ? .white : stone.tint
+                        context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(grain.alpha)))
+                    }
+                }.accessibilityHidden(true)
             }
             if travel < 1 {
                 let failed = selected && (frame?.phase == .attention || frame?.phase == .failed)

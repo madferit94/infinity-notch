@@ -4657,3 +4657,36 @@ private struct TwoProjects {
     #expect(rows.first { $0.projectRoot == a }?.status == .waitingApproval)
     #expect(rows.first { $0.projectRoot == b }?.status == .running)
 }
+
+@Test func onlyVerifiedActionDissolvesAfterCompletion() throws {
+    let f = try Fixture(), event = f.event("MOCK 저장 연출")
+    try f.store.insert(event)
+    let receipt = try f.snap.snap(projectId: event.projectId, sessionKeys: [event.sessionKey])
+    let initial = SnapSequence(started: 0, session: event.sessionKey, participants: Stone.allCases)
+    let preview = SnapSequence(started: 0, session: event.sessionKey, participants: Stone.allCases, rehearsal: true)
+    for reduced in [false, true] {
+        #expect(initial.actionFrame(at: 10, reduced: reduced).dissolve == nil)
+        #expect(preview.actionFrame(at: 10, reduced: reduced).dissolve == nil)
+        for outcome in [SnapStatus.failed, .waiting, .needsAttention, .noop, .verified] {
+            var rejected = initial
+            rejected.finish(SnapResult(status: outcome), ledger: f.snap, at: 0.2)
+            #expect(rejected.actionFrame(at: 10, reduced: reduced).dissolve == nil)
+        }
+        for finished in [0.2, 5.0] {
+            var playback = initial
+            playback.finish(receipt, ledger: f.snap, at: finished)
+            let start = try #require(playback.dissolveStart(reduced: reduced))
+            #expect(start > finished)
+            let before = playback.actionFrame(at: start - 0.05, reduced: reduced)
+            #expect(before.phase == .complete && before.dissolve == nil)
+            let middle = try #require(playback.actionFrame(at: start + 0.28, reduced: reduced).dissolve)
+            #expect(abs(middle.progress - 0.5) < 0.001)
+            #expect(middle.grains.count == (reduced ? 0 : 12))
+            #expect(middle.opacity > 0 && middle.opacity < 1)
+            let end = try #require(playback.actionFrame(at: start + 0.6, reduced: reduced).dissolve)
+            #expect(end.opacity == 0 && end.grains.isEmpty)
+            #expect(playback.frame(at: 20, reduced: reduced).dissolve == nil)
+        }
+    }
+    #expect(try f.store.eventCount() == 1)
+}

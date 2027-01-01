@@ -217,6 +217,15 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     print("verifiedPlaybackMissing outcome=\(model.sequence?.outcome?.rawValue ?? "none")")
                     exit(1)
                 }
+                guard let start = playback.dissolveStart(reduced: reduced) else { exit(1) }
+                for (offset, name) in [(0.27, "stone-fade"), (0.82, "stone-saved")] {
+                    let delay = max(0, start + offset - ProcessInfo.processInfo.systemUptime)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+                        guard let action = actionWindow, action.started == playback.started else { exit(1) }
+                        do { try captureAppWindow(action.panel, name: name + ".png") }
+                        catch { exit(1) }
+                    }
+                }
                 // A bundled or user-supplied seating sound changes the release time.
                 let delay = max(0, release + 0.68 - ProcessInfo.processInfo.systemUptime)
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
