@@ -11,5 +11,6 @@ done
     --env "INOTCH_SUPPORT=$run_dir/Support" --env "INOTCH_BRAIN=$run_dir/Brain" \
     "$app" --args --audition-sounds
 cat "$run_dir/app.log"
+grep -q '^repeatInputRecorded=true$' "$run_dir/app.log"
 grep -q '^verifiedAudioAudition=true' "$run_dir/app.log"
 test ! -e "$run_dir/Support/Sounds"

@@ -23,6 +23,34 @@ extension Delegate {
         throw NSError(domain: "PanelControlNotPressed/" + id, code: 1)
     }
 
+    @MainActor private func noticeFits() -> Bool {
+        guard let host = panel.contentView else { return false }
+        host.layoutSubtreeIfNeeded()
+        func locate(_ key: String, in view: NSView) -> NSView? {
+            if view.identifier?.rawValue == "notice-probe-" + key { return view }
+            for child in view.subviews {
+                if let found = locate(key, in: child) { return found }
+            }
+            return nil
+        }
+        guard let below = locate("below", in: host) else { return false }
+        // 창 기준 좌표의 y 값은 아래에서 위로 증가한다.
+        var previous = host.convert(host.bounds, to: nil).maxY
+        let bottom = below.convert(below.bounds, to: nil).maxY
+        for (i, text) in CollectionNotice.lines.enumerated() {
+            guard let view = locate(String(i), in: host) else { return false }
+            let frame = view.convert(view.bounds, to: nil)
+            let expected = NSHostingView(rootView: Text(text).font(.caption)
+                .fixedSize(horizontal: false, vertical: true).frame(width: frame.width)).fittingSize.height
+            print("noticeLine=\(i) height=\(frame.height) required=\(expected) visible=\(view.visibleRect.height)")
+            guard frame.width > 0, frame.height >= expected - 1, expected > 0,
+                  view.visibleRect.insetBy(dx: -1, dy: -1).contains(view.bounds),
+                  frame.maxY <= previous + 1, frame.minY >= bottom - 1 else { return false }
+            previous = frame.minY
+        }
+        return true
+    }
+
     /// 프로젝트가 하나도 없는 첫 실행의 설정 화면: 수집 안내의 모든 줄이 있고, 화면 사본을 남긴다.
     func checkFirstRun() {
         afterStorage { [self] in
@@ -37,6 +65,8 @@ extension Delegate {
                     _ = try await control("collection-notice")
                     try await Task.sleep(for: .milliseconds(250))
                     captureVisiblePanel(as: "first-run-notice.png")
+                    guard noticeFits() else { print("firstRunClipped=true"); exit(1) }
+                    print("firstRunLayout=true")
                     print("firstRunNotice=\(CollectionNotice.lines.count)")
                     exit(0)
                 } catch {
@@ -138,6 +168,7 @@ extension Delegate {
             try await Task.sleep(for: .milliseconds(350))
             for (type, payload, stones) in steps {
                 let prior = started.count
+                await storageSettled()
                 model.run { engine in
                     let root = engine.paths.support.appendingPathComponent("MOCK_Project").path
                     let event = CommonEvent(agentType: .codex, sessionId: "MOCK_seating", projectId: ProjectIdentity.projectId(root: root),
@@ -155,6 +186,7 @@ extension Delegate {
             while completed.count < 6 && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
             guard started.count == 6, Set(completed) == activationCues else { exit(1) }
             guard let card = model.current else { exit(1) }
+            await storageSettled()
             model.run { engine in
                 let s = card.session
                 let repeatEvent = CommonEvent(agentType: s.agentType, sessionId: s.sessionId, projectId: s.projectId,
@@ -164,7 +196,10 @@ extension Delegate {
                 return nil
             }
             await storageSettled()
-            guard started.count == 6 else { exit(1) }
+            // 효과음이 늘지 않은 것만으로는 입력이 실제 처리됐다는 증거가 되지 않는다.
+            guard started.count == 6, model.current?.id == card.id,
+                  model.current?.session.unsnappedCount == card.session.unsnappedCount + 1 else { exit(1) }
+            print("repeatInputRecorded=true")
             model.snap()
             await storageSettled()
             receipt = model.sequence

@@ -9,5 +9,6 @@ mkdir -m 700 "$d/Support" "$d/Brain"
 /usr/bin/open -g -n -W --stdout "$d/app.log" --stderr "$d/errors.log" \
     --env "INOTCH_SUPPORT=$d/Support" --env "INOTCH_BRAIN=$d/Brain" build/InfinityNotch.app --args --check-first-run
 cat "$d/app.log"
-if ! grep -q '^firstRunNotice=7$' "$d/app.log" || [ ! -s "$d/first-run-notice.png" ]; then cat "$d/errors.log" >&2; exit 1; fi
+if ! grep -q '^firstRunNotice=7$' "$d/app.log" || ! grep -q '^firstRunLayout=true$' "$d/app.log" ||
+   [ ! -s "$d/first-run-notice.png" ]; then cat "$d/errors.log" >&2; exit 1; fi
 echo "$d"

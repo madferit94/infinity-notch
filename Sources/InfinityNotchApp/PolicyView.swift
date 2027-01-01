@@ -76,6 +76,7 @@ struct PolicyView: View {
                 }
                 Divider()
                 Text("앱 설정").font(.subheadline.weight(.semibold))
+                    .background { if NoticeProbe.enabled { NoticeProbe(key: "below") } }
                 Button {
                     showsCompactSupport.toggle()
                     // The answer opens below the button, which may be the last thing in view: bring it in.
@@ -233,11 +234,27 @@ struct CollectionNotice: View {
     ]
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(Self.lines, id: \.self) { Text($0).font(.caption).fixedSize(horizontal: false, vertical: true) }
+            ForEach(Self.lines.indices, id: \.self) { i in
+                Text(Self.lines[i]).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    .background { if NoticeProbe.enabled { NoticeProbe(key: String(i)) } }
+            }
         }
         .padding(8).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
         .accessibilityIdentifier("collection-notice")
     }
+}
+
+/// 개발 앱의 첫 실행 검사에서만 실제 문단과 다음 항목의 위치를 측정한다.
+struct NoticeProbe: NSViewRepresentable {
+    static let enabled = CommandLine.arguments.contains("--check-first-run")
+    let key: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.identifier = NSUserInterfaceItemIdentifier("notice-probe-" + key)
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 /// One registered project in the settings list. Two rows of buttons: six in one row did not fit the 420 pt panel.
