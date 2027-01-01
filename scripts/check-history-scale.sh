@@ -86,3 +86,4 @@ with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
           WHERE s.last_snapped_seq=e.hi""", [(100,)])
 print(f"합성 세션 100개, 요청 {count:,}건, 검증 스냅 {snaps}개, 작업·출처·저장 범위 대조 통과")
 PY
+if [[ "$mode" == series ]]; then python3 -I -B scripts/dev/retention-preview.py; fi
