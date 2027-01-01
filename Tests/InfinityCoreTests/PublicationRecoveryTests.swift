@@ -951,3 +951,35 @@ func auditErasePageReceiptInterruption(edit: Bool) throws {
     #expect(try snap.snap(projectId: lab.project, sessionKeys: [lab.session], publicationPolicy: restricted).status == .verified)
     #expect(try snap.snap(projectId: lab.project, sessionKeys: [lab.session], publicationPolicy: lab.full).status == .noop)
 }
+
+@Test(arguments: [false, true])
+func shortenedLogReturnsSafelyAfterSwapInterruption(edit: Bool) throws {
+    let lab = try PublicationLab()
+    let snap = SnapCoordinator(store: lab.store, brain: lab.brain)
+    try lab.send()
+    _ = try snap.snap(projectId: lab.project)
+    try lab.send("MOCK-next")
+    let result = try snap.snap(projectId: lab.project)
+    let log = lab.brain.appendingPathComponent("wiki/log.md")
+    let full = try Data(contentsOf: log)
+    let line = try Data(contentsOf: #require(result.genDir).appendingPathComponent("log.md"))
+    #expect(full != line)
+    try line.write(to: log)
+    try lab.store.db.run("UPDATE publications SET published_sha=? WHERE path='wiki/log.md'", [.text(Hashing.sha256Hex(line))])
+    let user = Data("MOCK-edited".utf8)
+    if edit { snap.hooks.beforeSwap = { try? user.write(to: $0) } }
+    snap.hooks.fault = { if $0 == .afterPublishRenameBeforeRecord { throw SimulatedCrash() } }
+    #expect(throws: SimulatedCrash.self) { try snap.recover() }
+    let restart = SnapCoordinator(store: lab.store, brain: lab.brain)
+    try restart.recover()
+    try restart.recover()
+    #expect(try Data(contentsOf: log) == full)
+    #expect(try lab.store.db.query("SELECT published_sha FROM publications WHERE path='wiki/log.md'").first?.str("published_sha") == Hashing.sha256Hex(full))
+    let conflicts = try restart.publicationConflicts()
+    #expect(conflicts.count == (edit ? 1 : 0))
+    if edit {
+        let conflict = try #require(conflicts.first)
+        let path = String(conflict.detail.dropFirst("external_edit_preserved:".count))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == user)
+    }
+}

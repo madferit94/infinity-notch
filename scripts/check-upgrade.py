@@ -210,5 +210,45 @@ def main():
     print("메타데이터 전환 후 새 문서의 과거 본문 0건, 미저장 본문 보류, 다시 허용한 뒤 한 번만 저장")
 
 
+    # 마지막 공개 직전의 중단을 합성한다. 구버전은 새 세대 로그를 어떻게 해석하는가?
+    log = brain / "wiki/log.md"
+    full = log.read_bytes()
+    latest, directory, _ = published[-1][0]
+    line = (brain / "snapshots" / directory / "log.md").read_bytes()
+    assert full.count(b"] snap |") == 4 and line.count(b"] snap |") == 1
+    log.rename(root / "before-downgrade.md")
+    with sqlite3.connect(brain / "memory.db") as db:
+        assert db.execute("UPDATE snapshots SET status='committed', verified_at=NULL WHERE snap_id=?", (latest,)).rowcount == 1
+        assert db.execute("""UPDATE publications SET pending_snap=?,pending_sha=?,published_snap=NULL,
+            published_sha=NULL,state='pending' WHERE path='wiki/log.md'""",
+            (latest, hashlib.sha256(line).hexdigest())).rowcount == 1
+    with running(old, "downgrade"):
+        tool(old, "snap", "--wait", "30")
+    assert check(4) == published
+    print("역방향 복구 후 공개 로그",log.read_bytes().count(b"] snap |"),"원장 4", flush=True)
+    # 구버전은 바꿀 수 없다. 최신 앱으로 돌아왔을 때 원장과 같은 전체 로그인지 확인한다.
+    assert log.read_bytes() in (line, full)
+    if log.read_bytes() == line:
+        policy.write_text(json.dumps(denied))
+        with running(new, "return-denied"):
+            tool(new, "snap", "--wait", "30")
+        assert log.read_bytes() == line
+        policy.write_bytes(original)
+        edited = line + b"MOCK-user-edit\n"
+        log.write_bytes(edited)
+        with running(new, "return-edited"):
+            tool(new, "snap", "--wait", "30")
+        assert log.read_bytes() == edited
+        log.write_bytes(line)
+    for label in ("return-current", "return-again"):
+        with running(new, label):
+            assert tool(new, "snap", "--wait", "30") == "새로운 내용 없음"
+        assert log.read_bytes() == full and check(4) == published
+        with sqlite3.connect((brain / "memory.db").as_uri() + "?mode=ro", uri=True) as db:
+            assert db.execute("SELECT state,published_sha FROM publications WHERE path='wiki/log.md'").fetchone() == (
+                "done", hashlib.sha256(full).hexdigest())
+    print("최신 앱 복귀 후 공개 로그 4건, 재시작 중복 0건, 원장 일치")
+
+
 if __name__ == "__main__":
     main()

@@ -173,8 +173,57 @@ public final class SnapCoordinator {
                 }
                 catch { recoveryNotes.append(try setAside(id, after: error)) }
             }
+            do { try repairLegacyLog() }
+            catch let crash as SimulatedCrash { throw crash }
+            catch ContextError.denied { recoveryNotes.append(Self.publicationDenied) }
+            catch { recoveryNotes.append("구버전 공개 로그를 복구하지 못했습니다. 다음 시작 때 다시 확인합니다.") }
         }
         Publisher(brain: brain).pruneDisplaced(now: now(), protecting: Set(try publicationConflicts().map(\.snap)))
+    }
+
+    /// 구버전이 최신 세대의 한 줄짜리 사본을 전체 로그로 검증한 경우만 복구한다.
+    /// 다른 공개 경로나 이미 검증된 스냅의 상태를 다시 쓰지 않는다.
+    private func repairLegacyLog() throws {
+        let path = "wiki/log.md"
+        guard let row = try store.db.query("""
+            SELECT n.snap_id,n.gen_dir,n.manifest_sha,n.project_id,p.published_sha
+            FROM publications p JOIN snapshots n ON n.snap_id=p.published_snap
+            WHERE p.path='wiki/log.md' AND p.state='done' AND p.pending_snap IS NULL AND n.status='verified'
+            """).first, let id = row.str("snap_id"), let old = row.str("published_sha"),
+            let dir = row.str("gen_dir"), CommonEvent.safeIdentifier(dir),
+            let project = row.str("project_id") else { return }
+        let folder = snapshotsDir.appendingPathComponent(dir)
+        guard let manifest = try? verifiedManifest(at: folder.appendingPathComponent("manifest.json"), row: row, project: project),
+              let file = manifest.files.first(where: { $0.target == path }), file.gen == "log.md", file.sha == old,
+              let line = try? Data(contentsOf: folder.appendingPathComponent(file.gen)), Hashing.sha256Hex(line) == old,
+              String(decoding: line, as: UTF8.self).components(separatedBy: "\n## [").count == 2 else { return }
+        let full = try sharedPages(generation: id).log
+        let sha = Hashing.sha256Hex(full)
+        guard sha != old else { return }
+        let current = Publisher.sha(brain.appendingPathComponent(path))
+        guard current == old || current == sha else {
+            recoveryNotes.append("공개 로그가 원장과 다릅니다. 직접 고친 파일일 수 있어 그대로 두었습니다.")
+            return
+        }
+        let (_, _, access, root) = try authorizedGeneration(id)
+        let slot = Self.republicationSlot(id, sha, previous: old)
+        let result = try Publisher(brain: brain).publish(rel: path, data: full, expected: old, snapId: slot) { url in
+            self.hooks.beforeSwap?(url)
+            try self.checkPublication(access, root: root, fallback: nil)
+        }
+        try hooks.fault?(.afterPublishRenameBeforeRecord)
+        switch result {
+        case .done:
+            guard Publisher.sha(brain.appendingPathComponent(path)) == sha else { throw CocoaError(.fileWriteUnknown) }
+            try store.db.run("UPDATE publications SET published_sha=? WHERE path=?", [.text(sha), .text(path)])
+            recoveryNotes.append("구버전에서 짧아진 공개 로그를 원장으로 복구했습니다.")
+        case .conflict(let detail):
+            if detail.hasPrefix("external_edit_preserved:") {
+                try store.db.run("UPDATE publications SET published_sha=?,state='conflict',detail=? WHERE path=?",
+                                 [.text(sha), .text(detail), .text(path)])
+            }
+            recoveryNotes.append("로그 복구 중 편집을 감지했습니다. 보존된 파일을 확인하세요.")
+        }
     }
 
     /// A committed snapshot whose publish throws must not keep the storage from opening. Before 2026-12-30 the error
