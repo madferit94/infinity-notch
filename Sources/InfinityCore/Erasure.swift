@@ -121,6 +121,7 @@ public extension SnapCoordinator {
     func erase(projectId: String) throws -> EraseResult {
         lock.lock(); defer { lock.unlock() }
         return try store.locked {
+            history = SnapHistory()
             // 권한 보류는 유지하되 편집 충돌을 다른 프로젝트의 삭제로 덮지 않는다.
             for row in try store.db.query("""
                 SELECT n.snap_id, p.root_path FROM snapshots n JOIN projects p ON p.project_id=n.project_id

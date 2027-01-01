@@ -130,6 +130,12 @@ public final class SnapCoordinator {
     /// erased files that still wait inside the Brain). Empty in the normal case.
     public private(set) var recoveryNotes: [String] = []
     let lock = NSLock()
+    var history = SnapHistory()
+
+    public func invalidateHistory() {
+        lock.lock(); defer { lock.unlock() }
+        history = SnapHistory()
+    }
 
     public init(store: Store, brain: URL, hooks: SnapHooks = SnapHooks(),
                 extractors: [KnowledgeExtractor] = [RuleFactsExtractor(), ExplicitMarkerExtractor()],
@@ -144,6 +150,7 @@ public final class SnapCoordinator {
     /// Call on startup: drops uncommitted generations, resumes publishing of committed ones.
     public func recover() throws {
         lock.lock(); defer { lock.unlock() }
+        history = SnapHistory()
         // An erase that committed but did not finish moves its files out first; the sweep below would delete them.
         recoveryNotes = try finishErasures()
         let fm = FileManager.default
@@ -269,12 +276,13 @@ public final class SnapCoordinator {
                      publicationPolicy: Policy? = nil) throws -> SnapResult {
         lock.lock(); defer { lock.unlock() }
         do {
-            return try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind, policy: publicationPolicy) }
-        } catch let e as SimulatedCrash {
-            throw e
-        } catch ContextError.denied {
-            return SnapResult(status: .failed, error: Self.publicationDenied)
+            let result = try store.locked { try snapLocked(projectId: projectId, only: only, kind: kind, policy: publicationPolicy) }
+            if result.status != .verified && result.status != .noop { history = SnapHistory() }
+            return result
         } catch {
+            history = SnapHistory()
+            if let crash = error as? SimulatedCrash { throw crash }
+            if error as? ContextError == .denied { return SnapResult(status: .failed, error: Self.publicationDenied) }
             return SnapResult(status: .failed, error: String(describing: error))
         }
     }
@@ -289,7 +297,12 @@ public final class SnapCoordinator {
         }
         let store = self.store
         guard let proj = try store.project(projectId) else { return SnapResult(status: .failed, error: "unknown project") }
-        let publication = try PublicationScope(policy: currentPublicationPolicy(fallback: policy), root: proj.root)
+        let current = try currentPublicationPolicy(fallback: policy)
+        let publication = try PublicationScope(policy: current, root: proj.root)
+        let scope = current?.project(containing: proj.root)
+        let reuse = scope?.textMode == .scanned && scope?.mode == .allSessions && current?.sessionsDeny.isEmpty == true
+        if !reuse || history.project != projectId { history = SnapHistory(project: projectId) }
+        let memo = reuse ? history : nil
         var ranges: [(session: String, from: Int64, to: Int64)] = []
         for s in try store.sessionKeys(project: projectId) where only == nil || only!.contains(s) {
             let from = try store.watermark(session: s), to = try store.maxSeq(session: s)
@@ -336,7 +349,7 @@ public final class SnapCoordinator {
         var chunks: [String: (from: Int64, indices: Range<Int>)] = [:]
         var rangeInfo: [(session: String, from: Int64, to: Int64, count: Int)] = []
         for r in ranges {
-            let evs = try store.events(session: r.session, after: r.from, upTo: r.to)
+            let evs = try store.events(session: r.session, after: r.from, upTo: r.to, history: memo)
             guard !evs.isEmpty, evs.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
             // 새 원본은 원장과 바이트 단위로 대조한다. 다시 마스킹해 다른 원본을 만들지 않는다.
             guard evs.allSatisfy(publication.permits) else {
@@ -355,7 +368,7 @@ public final class SnapCoordinator {
         for s in try store.sessionKeys(project: projectId) {
             let chunk = chunks[s]
             let watermark = try chunk?.from ?? store.watermark(session: s)
-            let history = try store.events(session: s, after: 0, upTo: watermark)
+            let history = try store.events(session: s, after: 0, upTo: watermark, history: memo)
             guard history.allSatisfy({ $0.event.projectId == projectId }) else { throw CocoaError(.fileReadCorruptFile) }
             decisionEvents += history
             if let chunk { decisionEvents += rangeEvents[chunk.indices] }

@@ -145,6 +145,7 @@ final class Engine {
             let e = try store.events(session: s.id, after: seq - 1).last?.event
             return Card(session: s, source: [e?.sourceName, e?.deliveryId].compactMap { $0 }.joined(separator: " · "), states: states)
         }
+        if panelPolicy != disk { coordinator?.invalidateHistory() }
         panelPolicy = disk
         return visible
     }

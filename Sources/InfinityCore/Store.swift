@@ -58,6 +58,33 @@ public struct StoredEvent: Sendable, Equatable {
     public let dupStatus: String
 }
 
+/// 최근 한 프로젝트의 디코딩 결과만 메모리에 둔다. 원장 행과 권한은 매 스냅에서 다시 검사한다.
+final class SnapHistory {
+    let project: String
+    private var entries: [Int64: (json: String, event: CommonEvent)] = [:]
+    private var bytes = 0
+    private(set) var hits = 0
+    var count: Int { entries.count }
+
+    init(project: String = "") { self.project = project }
+
+    func decode(_ json: String, seq: Int64) throws -> CommonEvent {
+        // Swift 문자열 동등성은 유니코드 정규화 차이를 무시하므로 UTF-8 바이트를 비교한다.
+        if let previous = entries[seq], json.utf8.count == previous.json.utf8.count,
+           json.withCString({ a in previous.json.withCString { b in memcmp(a, b, json.utf8.count) == 0 } }) {
+            hits += 1
+            return previous.event
+        }
+        let event = try Spool.decoder.decode(CommonEvent.self, from: Data(json.utf8))
+        if let old = entries.removeValue(forKey: seq) { bytes -= old.json.utf8.count }
+        if entries.count < 24_000, bytes + json.utf8.count <= 16 * 1024 * 1024 {
+            entries[seq] = (json, event)
+            bytes += json.utf8.count
+        }
+        return event
+    }
+}
+
 /// SQLite ledger: events, sessions, knowledge, decisions, snapshots, publications (DATA_MODEL v2 §2).
 /// Single writer: only the app process opens it. The hook helper never does.
 public final class Store {
@@ -338,12 +365,12 @@ public final class Store {
         }
     }
 
-    func decodeEvents(_ rows: [[String: SQLValue]]) throws -> [StoredEvent] {
+    func decodeEvents(_ rows: [[String: SQLValue]], history: SnapHistory? = nil) throws -> [StoredEvent] {
         try rows.map { r in
             guard let json = r.str("event_json"), let seq = r.int("seq"), let key = r.str("session_key") else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            let e = try Spool.decoder.decode(CommonEvent.self, from: Data(json.utf8))
+            let e = try history?.decode(json, seq: seq) ?? Spool.decoder.decode(CommonEvent.self, from: Data(json.utf8))
             guard e.deliveryId == r.str("delivery_id"), e.projectId == r.str("project_id"),
                   key == e.sessionKey || key == e.sessionKey + "#" + e.projectId else { throw CocoaError(.fileReadCorruptFile) }
             return StoredEvent(sessionKey: key, seq: seq, event: EditCapture.sanitized(e), dupGroupId: r.str("dup_group_id"), dupStatus: r.str("dup_status") ?? "none")
@@ -351,9 +378,13 @@ public final class Store {
     }
 
     public func events(session: String, after: Int64, upTo: Int64 = .max) throws -> [StoredEvent] {
+        try events(session: session, after: after, upTo: upTo, history: nil)
+    }
+
+    func events(session: String, after: Int64, upTo: Int64, history: SnapHistory?) throws -> [StoredEvent] {
         try locked {
             try decodeEvents(db.query("SELECT seq,session_key,delivery_id,project_id,event_json,dup_group_id,dup_status FROM events WHERE session_key = ? AND seq > ? AND seq <= ? ORDER BY seq",
-                                      [.text(session), .int(after), .int(upTo)]))
+                                      [.text(session), .int(after), .int(upTo)]), history: history)
         }
     }
 

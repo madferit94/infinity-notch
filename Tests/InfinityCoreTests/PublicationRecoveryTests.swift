@@ -1020,3 +1020,31 @@ func anotherProjectCanSaveWithoutTakingOverAnEdit(target: String) throws {
         try two.checkPublishedHashes()
     }
 }
+
+@Test func historyReuseRequiresUnchangedLedgerAndPermission() throws {
+    let two = try TwoProjects()
+    let lab = two.lab, c = two.coordinator
+    var policy = two.full
+    c.publicationPolicyReader = { policy }
+    try lab.send()
+    #expect(try c.snap(projectId: lab.project).status == .verified)
+    try lab.send("MOCK-second")
+    #expect(try c.snap(projectId: lab.project).status == .verified)
+    #expect(c.history.hits == 1)
+    let original = try #require(lab.store.db.query("SELECT event_json FROM events WHERE seq=1").first?.str("event_json"))
+    try lab.store.db.run("UPDATE events SET event_json='broken' WHERE seq=1")
+    try lab.send("MOCK-next")
+    #expect(try c.snap(projectId: lab.project).status == .failed)
+    #expect(c.history.count == 0)
+    try lab.store.db.run("UPDATE events SET event_json=? WHERE seq=1", [.text(original)])
+    #expect(try c.snap(projectId: lab.project).status == .verified)
+    policy = lab.denied
+    #expect(try c.snap(projectId: lab.project).status == .noop)
+    #expect(c.history.count == 0)
+    policy = two.full
+    try two.sendOther("MOCK-OTHER")
+    #expect(try c.snap(projectId: two.otherID).status == .verified)
+    #expect(c.history.count == 1)
+    _ = try c.erase(projectId: two.otherID)
+    #expect(c.history.count == 0)
+}
